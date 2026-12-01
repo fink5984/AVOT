@@ -7,8 +7,9 @@ export const metadata = { title: "משתמשים" };
 export default async function UsersPage() {
   const admin = await requirePageUser("user.manage");
   const [users, invites, houses] = await Promise.all([
-    db.user.findMany({ where: { organizationId: admin.organizationId }, orderBy: [{ status: "asc" }, { name: "asc" }], include: { houseAccess: true } }),
-    db.invite.findMany({ where: { organizationId: admin.organizationId, acceptedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" } }),
+    // staff only: consignor portal accounts are managed from their consignor card ("גישה לפורטל המפקיד")
+    db.user.findMany({ where: { organizationId: admin.organizationId, role: { not: "CONSIGNOR" } }, orderBy: [{ status: "asc" }, { name: "asc" }], include: { houseAccess: true } }),
+    db.invite.findMany({ where: { organizationId: admin.organizationId, role: { not: "CONSIGNOR" }, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: "desc" } }),
     db.auctionHouse.findMany({ where: { organizationId: admin.organizationId }, orderBy: { sortOrder: "asc" } }),
   ]);
   return (
@@ -21,13 +22,13 @@ export default async function UsersPage() {
           id: u.id,
           name: u.name,
           email: u.email,
-          role: u.role,
+          role: u.role as Exclude<typeof u.role, "CONSIGNOR">,
           status: u.status,
           lastActiveAt: u.lastActiveAt?.toISOString() ?? null,
           houseIds: u.houseAccess.map((h) => h.auctionHouseId),
           canApprove: u.extraPermissions.includes("item.review.approve"),
         }))}
-        invites={invites.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role, expiresAt: i.expiresAt.toISOString() }))}
+        invites={invites.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role as Exclude<typeof i.role, "CONSIGNOR">, expiresAt: i.expiresAt.toISOString() }))}
       />
     </>
   );

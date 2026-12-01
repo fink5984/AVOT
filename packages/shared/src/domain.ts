@@ -15,8 +15,12 @@ export const CATEGORY_SLUG: Record<PhotoCategory, string> = {
   EXTERIOR: "exterior",
 };
 
-export const ROLES = ["ADMIN", "EDITOR", "PHOTOGRAPHER", "WAREHOUSE", "VIEWER"] as const;
+/** staff roles (the internal system) and CONSIGNOR: an outside depositor who only ever sees the consignor portal */
+export const ROLES = ["ADMIN", "EDITOR", "PHOTOGRAPHER", "WAREHOUSE", "VIEWER", "CONSIGNOR"] as const;
 export type Role = (typeof ROLES)[number];
+/** the roles of people who work in the house (user management offers only these; CONSIGNOR is created from a consignor card) */
+export const STAFF_ROLES = ["ADMIN", "EDITOR", "PHOTOGRAPHER", "WAREHOUSE", "VIEWER"] as const satisfies readonly Role[];
+export type StaffRole = (typeof STAFF_ROLES)[number];
 
 export const LOT_STATUSES = [
   "NOT_STARTED",

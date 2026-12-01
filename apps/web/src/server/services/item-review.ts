@@ -48,6 +48,37 @@ export async function reviewAfterHumanEdit(tx: Tx, user: UserPrincipal, item: { 
   return null;
 }
 
+/**
+ * The one exception to "a material change withdraws the approval": a person who holds the final-approval permission
+ * explicitly approved exactly the new values (a consignor's correction they reviewed). The book stays APPROVED, now at
+ * the new version, by that person; the previous approval is kept in the status event and the audit entry. The caller
+ * (updateItem with opts.reapprove) is reached only after the permission was checked; it is checked again here.
+ */
+export async function reapproveAfterEdit(
+  tx: Tx,
+  user: UserPrincipal,
+  item: { id: string; approvedVersion: number | null; approvedById: string | null; approvedAt: Date | null },
+  newVersion: number,
+  changed: AiWritable[],
+  ref: { reason: string; refType: string; refId?: string },
+) {
+  if (!canUser(user, "item.review.approve")) throw forbidden();
+  const now = new Date();
+  await tx.inventoryItem.update({ where: { id: item.id }, data: { approvedVersion: newVersion, approvedAt: now, approvedById: user.userId, reviewChangedAt: now, reviewChangedById: user.userId } });
+  const org = await tx.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { organizationId: true } });
+  await tx.inventoryStatusEvent.create({
+    data: { organizationId: org.organizationId, inventoryItemId: item.id, dimension: "REVIEW", fromStatus: "APPROVED", toStatus: "APPROVED", userId: user.userId, reason: ref.reason, refType: ref.refType, refId: ref.refId ?? null },
+  });
+  await audit(user, {
+    action: "item_review.reapproved",
+    entityType: "inventory",
+    entityId: item.id,
+    inventoryItemId: item.id,
+    data: { fields: changed, detailsVersion: newVersion, previousApprovedVersion: item.approvedVersion, previousApprovedById: item.approvedById, previousApprovedAt: item.approvedAt?.toISOString() ?? null, via: ref.refType, refId: ref.refId ?? null },
+  }, tx);
+  return "reapproved" as const;
+}
+
 export async function startReview(user: UserPrincipal, itemId: string) {
   await getItemOrThrow(user.organizationId, itemId);
   return db.$transaction(async (tx) => {

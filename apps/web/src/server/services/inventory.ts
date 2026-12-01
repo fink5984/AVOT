@@ -11,7 +11,7 @@ import { canSeeHouse } from "../auth/houses";
 import { changeStatus } from "./item-status";
 import { locationLabel, locationInclude } from "./location-label";
 import { requireConsignor } from "./consignors";
-import { changedMaterialFields, reviewAfterHumanEdit } from "./item-review";
+import { changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from "./item-review";
 import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
@@ -207,10 +207,17 @@ function nextItemTextFormat(
 
 export async function updateItem(user: UserPrincipal, id: string, input: z.infer<typeof itemPatchSchema>, opts: {
   expectedVersion?: number;
-  /** how the values came: typed by a person, or an AI addition the person applied */
-  source?: "manual" | "ai";
+  /** how the values came: typed by a person, an AI addition the person applied, or a consignor's correction an editor approved */
+  source?: "manual" | "ai" | "consignor";
   /** runs inside the same transaction as the update, after it (a background job closes its run there: all or nothing) */
   inTx?: (tx: Tx, updated: InventoryItem) => Promise<void>;
+  /**
+   * An APPROVED book stays approved, at the new version, instead of losing its approval: ONLY for a caller that checked
+   * the final-approval permission (item.review.approve) and whose user explicitly approved exactly these values.
+   */
+  reapprove?: { reason: string; refType: string; refId?: string };
+  /** added to the "inventory.updated" audit entry (e.g. the consignor request id) */
+  auditData?: Record<string, unknown>;
 } = {}) {
   const item = await getItemOrThrow(user.organizationId, id);
   if (opts.expectedVersion !== undefined && opts.expectedVersion !== item.detailsVersion) {
@@ -260,7 +267,10 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
       },
     });
     if (opts.inTx) await opts.inTx(tx, u);
-    const review = await reviewAfterHumanEdit(tx, user, item, material);
+    const review =
+      opts.reapprove && item.reviewStatus === "APPROVED" && material.length
+        ? await reapproveAfterEdit(tx, user, { id, approvedVersion: item.approvedVersion, approvedById: item.approvedById, approvedAt: item.approvedAt }, u.detailsVersion, material, opts.reapprove)
+        : await reviewAfterHumanEdit(tx, user, item, material);
     if (review) Object.assign(u, await tx.inventoryItem.findUniqueOrThrow({ where: { id }, select: { reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true } }));
     // the lot the book is a member of (ordinary or combined)
     const activeMember = await tx.lotMember.findFirst({ where: { inventoryItemId: id, isActive: true, removedAt: null }, include: { lot: true } });
@@ -284,7 +294,7 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
   const { consignorId: _consignorId, textFormat: _format, ...textFields } = input;
   // the formatting segments are not logged (they repeat the text); only the fact that formatting was saved
   const otherFields = { ...textFields, ...(givenFormat !== undefined ? { textFormat: givenFormat === null ? null : true } : {}) };
-  if (Object.keys(otherFields).length) await audit(user, { action: "inventory.updated", entityType: "inventory", entityId: id, inventoryItemId: id, data: { ...otherFields, via: opts.source ?? "manual" } as object });
+  if (Object.keys(otherFields).length) await audit(user, { action: "inventory.updated", entityType: "inventory", entityId: id, inventoryItemId: id, data: { ...otherFields, via: opts.source ?? "manual", ...(opts.auditData ?? {}) } as object });
   if (consignorChange) {
     await audit(user, { action: "inventory.consignor_changed", entityType: "inventory", entityId: id, inventoryItemId: id, data: { consignorId: input.consignorId!, ...consignorChange } });
   }

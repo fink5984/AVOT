@@ -36,6 +36,7 @@ export const he = {
     PHOTOGRAPHER: "צלם",
     WAREHOUSE: "מחסנאי",
     VIEWER: "צופה",
+    CONSIGNOR: "מפקיד (פורטל)",
   } satisfies Record<Role, string>,
   /** photography status of a book (same keys as lotStatus) */
   photoStatus: {

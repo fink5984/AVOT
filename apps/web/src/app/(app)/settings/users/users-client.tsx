@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Copy, KeyRound, UserPlus } from "lucide-react";
-import { ROLES, type Role } from "@avot/shared";
+import { STAFF_ROLES as ROLES, type StaffRole as Role } from "@avot/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";

@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { ROLES } from "@avot/shared";
+import { STAFF_ROLES } from "@avot/shared";
 import { db } from "../db";
 import { randomToken, sha256Hex } from "../crypto";
 import { AppError, notFound } from "../errors";
@@ -17,7 +17,8 @@ const RESET_TTL_MS = 2 * 3600 * 1000;
 export const inviteSchema = z.object({
   email: z.string().trim().toLowerCase().email("כתובת אימייל לא תקינה"),
   name: z.string().trim().min(1, "שם נדרש").max(100),
-  role: z.enum(ROLES),
+  /** staff only: a consignor portal account is created from the consignor card (services/consignor-access.ts) */
+  role: z.enum(STAFF_ROLES),
 });
 
 /**
@@ -45,7 +46,7 @@ export async function inviteUser(admin: UserPrincipal, input: z.infer<typeof inv
 
 export async function findInvite(token: string) {
   const invite = await db.invite.findUnique({ where: { tokenHash: sha256Hex(token) } });
-  if (!invite || invite.acceptedAt || invite.expiresAt < new Date()) return null;
+  if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt < new Date()) return null;
   return invite;
 }
 
@@ -57,7 +58,8 @@ export async function acceptInvite(token: string, password: string) {
   const passwordHash = await hashPassword(password);
   return db.$transaction(async (tx) => {
     const user = await tx.user.create({
-      data: { organizationId: invite.organizationId, email: invite.email, name: invite.name, role: invite.role, passwordHash, status: "ACTIVE" },
+      // a portal invitation carries its consignor: the account is bound to it from the first moment (CHECK constraint on both tables)
+      data: { organizationId: invite.organizationId, email: invite.email, name: invite.name, role: invite.role, consignorId: invite.consignorId, passwordHash, status: "ACTIVE" },
     });
     await tx.invite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } });
     await tx.auditLog.create({
@@ -69,7 +71,7 @@ export async function acceptInvite(token: string, password: string) {
 
 export const userUpdateSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
-  role: z.enum(ROLES).optional(),
+  role: z.enum(STAFF_ROLES).optional(),
   status: z.enum(["ACTIVE", "DISABLED"]).optional(),
   /** auction houses whose commercial data the user may access; [] = all houses */
   houseIds: z.array(z.string().uuid()).max(20).optional(),
@@ -80,6 +82,8 @@ export const userUpdateSchema = z.object({
 export async function updateUser(admin: UserPrincipal, id: string, input: z.infer<typeof userUpdateSchema>) {
   const user = await db.user.findFirst({ where: { id, organizationId: admin.organizationId } });
   if (!user) throw notFound("המשתמש");
+  // a consignor account is managed only from its consignor card: it can never become staff, nor staff become a consignor
+  if (user.role === "CONSIGNOR") throw new AppError("VALIDATION", "חשבון של מפקיד מנוהל מכרטיס המפקיד (גישה לפורטל המפקיד).");
   if (id === admin.userId && (input.role && input.role !== "ADMIN" || input.status === "DISABLED")) {
     throw new AppError("VALIDATION", "לא ניתן להסיר הרשאות ניהול או להשבית את המשתמש שלך");
   }

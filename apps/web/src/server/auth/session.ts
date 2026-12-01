@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { db } from "../db";
 import { randomToken, sha256Hex } from "../crypto";
 import { env } from "../env";
+import type { Role } from "@avot/shared";
 
 export const SESSION_COOKIE = "avot_session";
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -14,7 +15,9 @@ export interface SessionUser {
   organizationId: string;
   name: string;
   email: string;
-  role: "ADMIN" | "EDITOR" | "PHOTOGRAPHER" | "WAREHOUSE" | "VIEWER";
+  role: Role;
+  /** role CONSIGNOR only: the consignor whose books the portal shows (read from the database on every request) */
+  consignorId: string | null;
   /** auction houses whose commercial data the user may see; null = all */
   houseIds: string[] | null;
   /** permissions granted to this user on top of the role's (see canUser) */
@@ -70,6 +73,7 @@ export async function resolveSessionToken(token: string | undefined): Promise<Se
     name: session.user.name,
     email: session.user.email,
     role: session.user.role,
+    consignorId: session.user.consignorId,
     extraPermissions: session.user.extraPermissions,
     // admins always see every house; an empty access list means "all houses"
     houseIds: session.user.role === "ADMIN" || session.user.houseAccess.length === 0 ? null : session.user.houseAccess.map((h) => h.auctionHouseId),

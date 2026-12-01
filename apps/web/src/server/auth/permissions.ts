@@ -113,6 +113,14 @@ export const PERMISSIONS = {
   "sale.finish": ["ADMIN", "EDITOR"],
   /** mark a book as sold in the old system (before AVOT), take the mark back, attach its buyer later */
   "sale.legacy": ["ADMIN", "EDITOR"],
+
+  /* consignor portal (CONSIGNOR accounts have no permission of this matrix: the portal has its own, narrower API) */
+  /** "גישה לפורטל המפקיד" on a consignor card: create portal accounts, invitation / reset links, disable access */
+  "consignorPortal.manage": ["ADMIN"],
+  /** see the consignors' proposed corrections ("שינויי המפקיד", "עדכוני מפקידים") */
+  "consignorChange.view": ["ADMIN", "EDITOR", "VIEWER"],
+  /** start handling, approve (all / per field / after editing) or reject a consignor's proposal: the same people who edit books */
+  "consignorChange.decide": ["ADMIN", "EDITOR"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -131,5 +139,7 @@ export const GRANTABLE_LABEL: Record<(typeof GRANTABLE_PERMISSIONS)[number], str
 
 /** The role's permissions plus the ones granted to this person. Use it for every check that can be granted individually. */
 export function canUser(user: { role: Role; extraPermissions?: readonly string[] }, permission: Permission): boolean {
+  // a consignor (portal) account never holds an internal permission, not even one granted by mistake
+  if (user.role === "CONSIGNOR") return false;
   return can(user.role, permission) || (user.extraPermissions ?? []).includes(permission);
 }

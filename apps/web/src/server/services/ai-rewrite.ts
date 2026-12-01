@@ -148,6 +148,7 @@ async function principalOf(userId: string | null, organizationId: string): Promi
     organizationId: u.organizationId,
     name: u.name,
     email: u.email,
+    consignorId: u.consignorId,
     role: u.role,
     extraPermissions: u.extraPermissions,
     houseIds: u.role === "ADMIN" || u.houseAccess.length === 0 ? null : u.houseAccess.map((h) => h.auctionHouseId),

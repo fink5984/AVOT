@@ -24,15 +24,25 @@ export const getCurrentUser = cache(async (): Promise<UserPrincipal | null> => {
   return user ? { ...user, kind: "user" } : null;
 });
 
+/*
+ * CONSIGNOR accounts (the consignor portal) are kept out of the internal system HERE, by default, and not by each route:
+ * every internal page goes through requirePageUser (a consignor is sent to /portal) and every internal API through
+ * authenticate / authenticateUser (a consignor gets 403), whatever permission the route asks for or forgets to ask for.
+ * canUser also never grants a consignor anything. The portal has its own entry points (requirePortalPage /
+ * authenticatePortal below) that return only the consignor's own books (services/consignor-portal.ts).
+ */
+export const isConsignorAccount = (u: { role: string }) => u.role === "CONSIGNOR";
+
 /** For pages: redirect to login when signed out, 403 page when not permitted. */
 export async function requirePageUser(permission?: Permission): Promise<UserPrincipal> {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  if (isConsignorAccount(user)) redirect("/portal");
   if (permission && !canUser(user, permission)) redirect("/?denied=1");
   return user;
 }
 
-/** For API route handlers. Accepts a session cookie or a device bearer token. */
+/** For API route handlers. Accepts a session cookie or a device bearer token. Never a consignor's session (portal only). */
 export async function authenticate(req: Request, opts: { allowDevice?: boolean } = {}): Promise<Principal> {
   const auth = req.headers.get("authorization");
   if (auth?.startsWith("Bearer ")) {
@@ -43,7 +53,35 @@ export async function authenticate(req: Request, opts: { allowDevice?: boolean }
   }
   const user = await getCurrentUser();
   if (!user) throw new AppError("UNAUTHENTICATED", "נדרשת התחברות");
+  if (isConsignorAccount(user)) throw forbidden();
   return user;
+}
+
+/** A signed-in consignor (portal) with the consignor they belong to. */
+export type PortalPrincipal = UserPrincipal & { role: "CONSIGNOR"; consignorId: string };
+
+function asPortal(user: UserPrincipal | null): PortalPrincipal | null {
+  if (!user || !isConsignorAccount(user) || !user.consignorId) return null;
+  return user as PortalPrincipal;
+}
+
+/** Portal pages: signed-out → login; a staff account → the internal system (it has no portal of its own). */
+export async function requirePortalPage(): Promise<PortalPrincipal> {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login?next=/portal");
+  const p = asPortal(user);
+  if (!p) redirect("/");
+  return p;
+}
+
+/** Portal API routes: only an active consignor account. The consignor scope is the one stored on the user, never a request value. */
+export async function authenticatePortal(req: Request): Promise<PortalPrincipal> {
+  if (req.headers.get("authorization")?.startsWith("Bearer ")) throw forbidden();
+  const user = await getCurrentUser();
+  if (!user) throw new AppError("UNAUTHENTICATED", "נדרשת התחברות");
+  const p = asPortal(user);
+  if (!p) throw forbidden();
+  return p;
 }
 
 export async function authenticateUser(req: Request, permission?: Permission): Promise<UserPrincipal> {

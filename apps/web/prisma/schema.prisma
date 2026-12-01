@@ -20,6 +20,9 @@ enum Role {
   VIEWER
   /// warehouse / handheld scanner staff
   WAREHOUSE
+  /// an outside person who deposited books: the consignor portal ONLY (/portal), never any internal screen or API.
+  /// Always linked to exactly one Consignor (User.consignorId; a CHECK constraint enforces it)
+  CONSIGNOR
 }
 
 /// Physical copy's place in the warehouse flow (independent of photo and sale status).
@@ -317,9 +320,13 @@ model User {
   /// permissions granted to this person on top of the role's (only those listed in GRANTABLE_PERMISSIONS, e.g. item.review.approve)
   extraPermissions String[]   @default([])
   lastActiveAt     DateTime?
+  /// role CONSIGNOR only (and always): the consignor whose books this person may see in the portal. The scope of every
+  /// portal request is read from here on the server, never from the browser (CHECK "User_consignor_role_check")
+  consignorId      String?    @db.Uuid
   createdAt        DateTime   @default(now())
   updatedAt        DateTime   @updatedAt
 
+  consignor       Consignor?           @relation(fields: [consignorId], references: [id], onDelete: Restrict)
   organization    Organization         @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   sessions        Session[]
   preferences     UserPreference[]
@@ -332,6 +339,7 @@ model User {
   houseAccess     UserHouseAccess[]
 
   @@index([organizationId])
+  @@index([consignorId])
 }
 
 /// An auction house / brand (אבות, טבין). Inventory is shared; catalogs and
@@ -460,21 +468,22 @@ model InventoryItem {
   createdAt                DateTime           @default(now())
   updatedAt                DateTime           @updatedAt
 
-  organization    Organization                @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  currentLocation StorageLocation?            @relation(fields: [currentLocationId], references: [id], onDelete: Restrict)
-  consignor       Consignor?                  @relation(fields: [consignorId], references: [id], onDelete: Restrict)
-  lots            Lot[]
-  assets          PhotoAsset[]
-  categoryNotes   InventoryCategoryNote[]
-  statusEvents    InventoryStatusEvent[]
-  movements       InventoryLocationMovement[]
-  analyses        InventoryAnalysis[]
-  reviewNotes     ItemReviewNote[]
-  pickTasks       PickTask[]
-  aliases         InventoryNumberAlias[]
-  lotMemberships  LotMember[]
-  shipmentItems   ShipmentItem[]
-  purchases       Purchase[]
+  organization            Organization                @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  currentLocation         StorageLocation?            @relation(fields: [currentLocationId], references: [id], onDelete: Restrict)
+  consignor               Consignor?                  @relation(fields: [consignorId], references: [id], onDelete: Restrict)
+  lots                    Lot[]
+  assets                  PhotoAsset[]
+  categoryNotes           InventoryCategoryNote[]
+  statusEvents            InventoryStatusEvent[]
+  movements               InventoryLocationMovement[]
+  analyses                InventoryAnalysis[]
+  reviewNotes             ItemReviewNote[]
+  pickTasks               PickTask[]
+  aliases                 InventoryNumberAlias[]
+  lotMemberships          LotMember[]
+  shipmentItems           ShipmentItem[]
+  purchases               Purchase[]
+  consignorChangeRequests ConsignorChangeRequest[]
 
   @@unique([organizationId, serial])
   @@unique([organizationId, inventoryNumber])
@@ -505,8 +514,12 @@ model Consignor {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  items        InventoryItem[]
+  organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  items          InventoryItem[]
+  /// portal accounts (role CONSIGNOR) and pending portal invitations of this consignor
+  portalUsers    User[]
+  portalInvites  Invite[]
+  changeRequests ConsignorChangeRequest[]
 
   @@index([organizationId, name])
   @@index([organizationId, archivedAt])
@@ -637,6 +650,125 @@ model ItemReviewNote {
   @@index([organizationId, status])
 }
 
+/**
+ * ─────────────────────────── Consignor portal ───────────────────────────
+ * A consignor (role CONSIGNOR) proposes corrections to the catalog headline / description of their own books. Three
+ * separate things, never mixed:
+ * ConsignorEditDraft      the text the consignor is still working on (autosaved, editable, never official)
+ * ConsignorChangeRequest  a submitted proposal: a FROZEN snapshot (base + proposed) and, once decided, the final text
+ * InventoryItem / Lot     the official text: changed only when an authorised editor approves (in one transaction)
+ * ConsignorChangeEvent is the decision history of a request. Nothing here is ever deleted when a new draft starts.
+ */
+
+enum ConsignorChangeStatus {
+  /// sent by the consignor, nobody started handling it (the consignor may still withdraw it)
+  SUBMITTED
+  /// an editor explicitly started handling it (the consignor can no longer withdraw it)
+  IN_REVIEW
+  APPROVED
+  /// some fields approved, others rejected
+  PARTIALLY_APPROVED
+  REJECTED
+  /// withdrawn by the consignor before handling started
+  CANCELLED
+}
+
+/// The consignor's working copy of one book's catalog text. One per book and consignor (several portal users of the same
+/// consignor share it; revision guards against two of them overwriting each other). Created from the official text on
+/// the first edit, with that official text kept as the base. Deleted when it is submitted (the request keeps it).
+model ConsignorEditDraft {
+  id                 String   @id @default(uuid()) @db.Uuid
+  organizationId     String   @db.Uuid
+  inventoryItemId    String   @db.Uuid
+  consignorId        String   @db.Uuid
+  /// the official text this draft was started from (InventoryItem.detailsVersion and the three values at that moment)
+  baseDetailsVersion Int
+  baseHeadline       String?
+  baseDescription    String?
+  /// formatting segments of baseDescription (lib/rich-text Segment[]), null = plain
+  baseFormat         Json?
+  headline           String?
+  description        String?
+  /// formatting segments of description, null = plain
+  format             Json?
+  /// grows on every save: a save based on an older revision is refused (two windows / two users of the consignor)
+  revision           Int      @default(1)
+  createdById        String?  @db.Uuid
+  updatedById        String?  @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([inventoryItemId, consignorId])
+  @@index([organizationId, consignorId])
+}
+
+/// A proposal the consignor sent for approval. base* and proposed* are written once at submission and never change;
+/// final* are written once by the decision. At most one open request (SUBMITTED / IN_REVIEW) per book: partial unique
+/// index "ConsignorChangeRequest_item_open_key" (raw SQL in the migration).
+model ConsignorChangeRequest {
+  id                    String                @id @default(uuid()) @db.Uuid
+  organizationId        String                @db.Uuid
+  inventoryItemId       String                @db.Uuid
+  consignorId           String                @db.Uuid
+  /// the portal user who sent it
+  submittedById         String                @db.Uuid
+  status                ConsignorChangeStatus @default(SUBMITTED)
+  baseDetailsVersion    Int
+  baseHeadline          String?
+  baseDescription       String?
+  baseFormat            Json?
+  proposedHeadline      String?
+  proposedDescription   String?
+  proposedFormat        Json?
+  /// "headline" | "description" (a formatting-only change of the description counts as "description")
+  changedFields         String[]
+  /// where the book stood when it was sent: lot / catalog / combined (for the reviewer; the decision re-reads it)
+  context               Json?
+  submittedAt           DateTime              @default(now())
+  reviewStartedAt       DateTime?
+  reviewStartedById     String?               @db.Uuid
+  cancelledAt           DateTime?
+  cancelledById         String?               @db.Uuid
+  decidedAt             DateTime?
+  decidedById           String?               @db.Uuid
+  /// per field: { headline?: "approved" | "edited" | "rejected", description?: … } and what happened to the book's approval
+  decision              Json?
+  /// the text that became official (null for a rejected field / request)
+  finalHeadline         String?
+  finalDescription      String?
+  finalFormat           Json?
+  /// InventoryItem.detailsVersion after the approved text was written
+  appliedDetailsVersion Int?
+  /// the official text had changed since the consignor's base and the reviewer resolved it by hand
+  conflictResolved      Boolean               @default(false)
+  rejectionReason       String?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  item      InventoryItem          @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  consignor Consignor              @relation(fields: [consignorId], references: [id], onDelete: Restrict)
+  events    ConsignorChangeEvent[]
+
+  @@index([organizationId, status, submittedAt])
+  @@index([inventoryItemId, submittedAt])
+  @@index([consignorId, submittedAt])
+}
+
+/// Immutable history of a request: SUBMITTED, CANCELLED, REVIEW_STARTED, APPROVED, PARTIALLY_APPROVED, REJECTED.
+model ConsignorChangeEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  requestId      String   @db.Uuid
+  kind           String
+  userId         String?  @db.Uuid
+  data           Json?
+  createdAt      DateTime @default(now())
+
+  request ConsignorChangeRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+}
+
 model Session {
   id         String   @id @default(uuid()) @db.Uuid
   userId     String   @db.Uuid
@@ -660,13 +792,18 @@ model Invite {
   email          String
   name           String
   role           Role
+  /// role CONSIGNOR only (and always): the consignor the account will belong to (copied to User.consignorId on acceptance)
+  consignorId    String?   @db.Uuid
   tokenHash      String    @unique
   expiresAt      DateTime
   acceptedAt     DateTime?
+  /// a portal invitation replaced by a newer link or withdrawn by an admin (it can no longer be used)
+  revokedAt      DateTime?
   createdById    String?   @db.Uuid
   createdAt      DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  consignor    Consignor?   @relation(fields: [consignorId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
 }
