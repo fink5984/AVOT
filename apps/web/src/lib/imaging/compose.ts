@@ -143,9 +143,12 @@ export interface ComposeInput extends PlaneInput {
 }
 
 /**
- * The item's own relation between green and the other channels (g - max(r, b)), taken from its INTERIOR (solid, far from any
- * boundary). Aged paper is yellowish: this is zero or negative. A green reflection from the backdrop raises it near an
- * edge or a hole - that excess, and only that, is what the local despill removes. null = not enough interior to know.
+ * The item's own relation between green and the other channels, taken from its INTERIOR (solid, far from any boundary), as a
+ * share of the pixel's brightness: (g - max(r, b)) / max(r, g, b). Aged paper is yellowish: this is zero or negative. A green
+ * reflection from the backdrop raises it near an edge or a hole - that excess, and only that, is what the local despill
+ * removes. A share, not a fixed number of levels: the same yellowish relation is 20 levels on light paper and 1 level in a
+ * near-black shadow, and a fixed offset taken from the paper pushed dark edge pixels below zero (they came out bright green).
+ * null = not enough interior to know.
  */
 export function paperGreenExcess(rgb: Pixels, w: number, h: number, ch: number, alpha: Uint8Array, edge: Uint8Array): number | null {
   const samples: number[] = [];
@@ -155,13 +158,21 @@ export function paperGreenExcess(rgb: Pixels, w: number, h: number, ch: number, 
       const i = y * w + x;
       if (alpha[i] !== 255 || edge[i]! > 12) continue;
       const o = i * ch;
-      samples.push(rgb[o + 1]! - Math.max(rgb[o]!, rgb[o + 2]!));
+      const r = rgb[o]!;
+      const g = rgb[o + 1]!;
+      const b = rgb[o + 2]!;
+      const v = Math.max(r, g, b);
+      if (v < 24) continue; // ink and deep shadow say nothing about the paper's colour
+      samples.push((g - Math.max(r, b)) / v);
     }
   }
   if (samples.length < 40) return null;
   samples.sort((a, b) => a - b);
   return samples[samples.length >> 1]!;
 }
+
+/** 0..255, rounded: the output arrays are Uint8Array, which WRAPS out-of-range values (-3 becomes 253) instead of clamping. */
+const byte = (x: number) => (x <= 0 ? 0 : x >= 255 ? 255 : Math.round(x));
 
 /** Removes the green cast near the boundary and composes the final pixels. */
 export function composeOutput(input: ComposeInput): { data: Uint8Array; width: number; height: number; channels: 3 | 4 } {
@@ -212,21 +223,24 @@ export function* composeOutputSteps(input: ComposeInput): Generator<void, { data
           if (g > limit) g -= (g - limit) * wgt;
         }
         // Light paper that took a green reflection near an edge or a hole is yellow-green, not the backdrop's hue, so the rule
-        // above misses it. Only the excess over the paper's own green relation is taken out (a local, gentle correction): the
-        // interior, the ink and the colour of the paper itself are not touched, and old paper is not whitened.
+        // above misses it. Only the excess over the paper's own green relation (scaled to this pixel's brightness) is taken out
+        // (a local, gentle correction): the interior, the ink and the colour of the paper itself are not touched, and old paper
+        // is not whitened. Green never goes below the lower of red and blue: that would turn a dark edge purple.
         if (paperE !== null && ss >= 0.1 && hh >= 55 && hh <= model.h + model.hueTol * 1.8) {
-          const e = g - Math.max(r, b);
-          if (e > paperE + 5) g -= (e - paperE - 2) * Math.min(1, prox * 3) * spillStrength;
+          const mx = Math.max(r, b);
+          const own = paperE * Math.max(mx, g);
+          const e = g - mx;
+          if (e > own + 5) g = Math.max(Math.min(g, r, b), g -(e - own - 2) * Math.min(1, prox * 3) * spillStrength);
         }
       }
       if (background) {
-        out[d] = Math.round(r * a + background[0] * (1 - a));
-        out[d + 1] = Math.round(g * a + background[1] * (1 - a));
-        out[d + 2] = Math.round(b * a + background[2] * (1 - a));
+        out[d] = byte(r * a + background[0] * (1 - a));
+        out[d + 1] = byte(g * a + background[1] * (1 - a));
+        out[d + 2] = byte(b * a + background[2] * (1 - a));
       } else {
-        out[d] = Math.round(r);
-        out[d + 1] = Math.round(g);
-        out[d + 2] = Math.round(b);
+        out[d] = byte(r);
+        out[d + 1] = byte(g);
+        out[d + 2] = byte(b);
         out[d + 3] = a8;
       }
     }

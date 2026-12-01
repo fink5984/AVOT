@@ -187,12 +187,45 @@ describe("green reflected onto the paper", () => {
     expect([b.out.data[i], b.out.data[i + 1], b.out.data[i + 2]]).toEqual([tinted.rgb[i], tinted.rgb[i + 1], tinted.rgb[i + 2]]);
   });
 
+  it("a near-black shadow at the edge stays dark: never wrapped to bright green, never turned purple", () => {
+    // regression (item 10000662): the paper's yellowish relation was subtracted as a fixed number of levels, which pushed the
+    // green of near-black edge pixels below zero; the Uint8Array output wrapped it to 250+ (a bright green stripe)
+    const s = sheet({ seed: 2 });
+    const r = seg(s);
+    const rgb = Uint8Array.from(s.rgb);
+    const alpha = r.alpha.map((v) => (v > 250 ? 255 : v));
+    const edge = Uint8Array.from(r.edge);
+    // a dark, slightly green-tinted strip inside the item along its right edge (the shadow between a cover and the pages)
+    const dark: number[] = [];
+    for (let y = 100; y < 440; y++) {
+      for (let x = 596; x < 604; x++) {
+        const i = y * W + x;
+        rgb[i * 3] = 11;
+        rgb[i * 3 + 1] = 16;
+        rgb[i * 3 + 2] = 12;
+        alpha[i] = 255;
+        edge[i] = 255;
+        dark.push(i);
+      }
+    }
+    const img = { rgb, width: W, height: H, channels: 3 as const };
+    for (const background of [[255, 255, 255] as [number, number, number], null]) {
+      const out = composeOutput({ ...img, alpha, edge, model: r.model, background, crop: { x: 0, y: 0, w: W, h: H } });
+      const oc = out.channels;
+      for (const i of dark) {
+        const [cr, cg, cb] = [out.data[i * oc]!, out.data[i * oc + 1]!, out.data[i * oc + 2]!];
+        expect(cg).toBeLessThanOrEqual(16);
+        expect(cg).toBeGreaterThanOrEqual(Math.min(cr, cb));
+      }
+    }
+  });
+
   it("the paper's own green relation is read from the interior only", () => {
     const s = sheet({ seed: 2 });
     const r = seg(s);
     const e = paperGreenExcess(s.rgb, W, H, 3, r.alpha.map((v) => (v > 250 ? 255 : v)), r.edge);
     expect(e).not.toBeNull();
-    expect(e!).toBeLessThan(2); // cream paper: green is not above red
+    expect(e!).toBeLessThan(0.01); // cream paper: green is not above red (a share of the brightness)
   });
 });
 
