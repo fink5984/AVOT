@@ -67,7 +67,7 @@ export async function loadEvents(orgId: string, r: Range): Promise<{ events: Ev[
              data->>'via' AS via, jsonb_exists(data, 'restoredVersionId') AS restored, data->>'auto' AS auto,
              data->>'requestId' AS request, data->>'noteId' AS note
       FROM "AuditLog"
-      WHERE "organizationId" = ${orgId}::uuid AND "createdAt" >= ${r.from} AND "createdAt" < ${r.to} AND "userId" IS NOT NULL
+      WHERE "organizationId" = ${orgId}::uuid AND "createdAt" >= (${r.from}::timestamptz AT TIME ZONE 'UTC') AND "createdAt" < (${r.to}::timestamptz AT TIME ZONE 'UTC') AND "userId" IS NOT NULL
         AND action = ANY(${AUDIT_ACTIONS as unknown as string[]})
       ORDER BY "createdAt" ASC LIMIT ${MAX_ROWS}`,
     db.photoAsset.findMany({ where: { organizationId: orgId, createdAt: { gte: r.from, lt: r.to }, createdById: { not: null } }, select: { createdById: true, inventoryItemId: true, createdAt: true, deletedAt: true }, take: MAX_ROWS }),
@@ -86,7 +86,7 @@ export async function loadEvents(orgId: string, r: Range): Promise<{ events: Ev[
   const approvalRows = audit.filter((a) => a.action === "item_review.approved" || a.action === "item_review.reapproved");
   const approvedItems = [...new Set(approvalRows.map((a) => a.item).filter((x): x is string => !!x))];
   const before = approvedItems.length
-    ? await db.$queryRaw<{ item: string }[]>`SELECT DISTINCT "inventoryItemId" AS item FROM "AuditLog" WHERE "organizationId" = ${orgId}::uuid AND "createdAt" < ${r.from} AND action IN ('item_review.approved','item_review.reapproved','item_review.approved_by_consignor') AND "inventoryItemId" = ANY(${approvedItems}::uuid[])`
+    ? await db.$queryRaw<{ item: string }[]>`SELECT DISTINCT "inventoryItemId" AS item FROM "AuditLog" WHERE "organizationId" = ${orgId}::uuid AND "createdAt" < (${r.from}::timestamptz AT TIME ZONE 'UTC') AND action IN ('item_review.approved','item_review.reapproved','item_review.approved_by_consignor') AND "inventoryItemId" = ANY(${approvedItems}::uuid[])`
     : [];
   const seen = new Set(before.map((b) => b.item));
 
@@ -280,13 +280,13 @@ export async function productivityReport(user: UserPrincipal, f: ProductivityFil
   // AI and consignors: separate from the employees
   const ai = await db.$queryRaw<{ action: string; auto: string | null; n: number }[]>`
     SELECT action, data->>'auto' AS auto, COUNT(*)::int AS n FROM "AuditLog"
-    WHERE "organizationId" = ${user.organizationId}::uuid AND "createdAt" >= ${r.from} AND "createdAt" < ${r.to} AND action IN ('ai.requested','ai.completed','ai.failed')
+    WHERE "organizationId" = ${user.organizationId}::uuid AND "createdAt" >= (${r.from}::timestamptz AT TIME ZONE 'UTC') AND "createdAt" < (${r.to}::timestamptz AT TIME ZONE 'UTC') AND action IN ('ai.requested','ai.completed','ai.failed')
     GROUP BY action, data->>'auto'`;
   const sumAi = (action: string, auto?: boolean) => ai.filter((x) => x.action === action && (auto === undefined || (x.auto === "true") === auto)).reduce((s, x) => s + x.n, 0);
   const consignorActs = consignorUsers.length
     ? await db.$queryRaw<{ userId: string; action: string; n: number }[]>`
         SELECT "userId", action, COUNT(*)::int AS n FROM "AuditLog"
-        WHERE "organizationId" = ${user.organizationId}::uuid AND "createdAt" >= ${r.from} AND "createdAt" < ${r.to} AND "userId" = ANY(${consignorUsers.map((c) => c.id)}::uuid[])
+        WHERE "organizationId" = ${user.organizationId}::uuid AND "createdAt" >= (${r.from}::timestamptz AT TIME ZONE 'UTC') AND "createdAt" < (${r.to}::timestamptz AT TIME ZONE 'UTC') AND "userId" = ANY(${consignorUsers.map((c) => c.id)}::uuid[])
           AND action IN ('consignor_change.submitted','consignor_change.cancelled','item_review.approved_by_consignor') GROUP BY "userId", action`
     : [];
   const consignors = consignorUsers
