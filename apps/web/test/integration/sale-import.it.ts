@@ -7,7 +7,7 @@ import { commitImport, createImport, previewImport } from "@/server/services/sal
 import { correctPurchase, orderLedger, recordPayment, recordSale, releasePurchase, cancelPurchase } from "@/server/services/sales";
 import { createCustomer, mergeCustomers, normPhone, normEmail } from "@/server/services/customers";
 import { detectMapping } from "@/server/sales/import-format";
-import { hasDb, makeOrg, createBook } from "./helpers";
+import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
 
 type Row = (string | number | null)[];
 async function xlsx(rows: Row[]) {

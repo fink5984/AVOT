@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { createLot } from "@/server/services/lots";
-import { assignToCatalog } from "@/server/services/assignments";
+import { assignToCatalog as assignReal } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { bulkManualMove, createShelf, createWarehouse, createZone } from "@/server/services/warehouse";
 import {
@@ -16,7 +16,15 @@ import {
   listPrintJobs,
 } from "@/server/services/printing";
 import { can } from "@/server/auth/permissions";
-import { hasDb, makeOrg, pairAgent, createBook, consignorOf } from "./helpers";
+import { hasDb, makeOrg, pairAgent, createBook, completePhotography, consignorOf } from "./helpers";
+
+
+/** these specs are about assignment rules other than photography: the book is photographed (complete) before it is assigned */
+async function assignToCatalog(user: Parameters<typeof assignReal>[0], itemId: string, input: Parameters<typeof assignReal>[2]) {
+  const b = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId }, select: { photoStatus: true, organizationId: true } });
+  if (b.photoStatus !== "COMPLETED") await completePhotography(b.organizationId, itemId);
+  return assignReal(user, itemId, input);
+}
 
 describe.skipIf(!hasDb)("quick add, catalog assignment, bulk location, print queue (real database)", () => {
   let ctx: Awaited<ReturnType<typeof makeOrg>>;

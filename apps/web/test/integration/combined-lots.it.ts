@@ -25,7 +25,7 @@ import { hasForbiddenDash } from "@/server/ai/text";
 import { createCustomer } from "@/server/services/customers";
 import { recordSale, releasePurchase } from "@/server/services/sales";
 import { addReviewNote, updateReviewNote } from "@/server/services/review-notes";
-import { hasDb, makeOrg } from "./helpers";
+import { createReadyItem, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
 
 /* A fake provider: records every request, never touches the network. */
 class FakeProvider implements AiProvider {
@@ -95,7 +95,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
     const lots = [];
     for (let i = 0; i < n; i++) {
       const cons = consignors[i] === undefined ? anna : consignors[i];
-      const { item } = await createItem(ctx.editor, { title: `ספר ${i + 1}`, consignorId: cons?.id } as never);
+      const { item } = await createReadyItem(ctx.editor, { title: `ספר ${i + 1}`, consignorId: cons?.id } as never);
       const lot = await assignToCatalog(ctx.editor, item.id, { catalogId: catalog.id });
       lots.push({ lot, item });
     }
@@ -310,6 +310,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
   describe("shared gallery and export", () => {
     it("shows every book's photos, with their book; order, primary and hiding are lot presentation only", async () => {
       const { catalog, lots } = await setup(3);
+      for (const l of lots) await dropStandInPhoto(l.item.id);
       const pa = await photo(lots[0]!.item.id, "COVER", 2);
       const pb = await photo(lots[1]!.item.id, "TITLE_PAGE", 1);
       const pc = await photo(lots[2]!.item.id, "COVER", 1);
@@ -330,7 +331,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       await setPrimary(ctx.editor, pc[0]!, lot.id);
       expect((await listCombinedLotAssets(ctx.org.id, await db.lot.findUniqueOrThrow({ where: { id: lot.id } }))).find((a) => a.isPrimary)!.id).toBe(pc[0]);
       // a photo of a book outside the lot cannot be the lot's primary
-      const stranger = await createItem(ctx.editor, { title: "זר", consignorId: anna.id } as never);
+      const stranger = await createReadyItem(ctx.editor, { title: "זר", consignorId: anna.id } as never);
       const [sp] = await photo(stranger.item.id, "COVER", 1);
       await expect(setPrimary(ctx.editor, sp!, lot.id)).rejects.toThrow(/אינה של ספר בלוט/);
 
@@ -352,6 +353,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
 
     it("the ZIP export of a combined lot has the photos of ALL books in the chosen order, hidden ones left out; the catalog CSV has one row", async () => {
       const { catalog, lots } = await setup(2);
+      for (const l of lots) await dropStandInPhoto(l.item.id);
       const pa = await photo(lots[0]!.item.id, "COVER", 2);
       const pb = await photo(lots[1]!.item.id, "COVER", 2);
       await merge(catalog.id, lots);
@@ -391,6 +393,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
 
     it("an ordinary single-book lot exports exactly as before (category folders, per-category numbering)", async () => {
       const { catalog, lots } = await setup(1);
+      await dropStandInPhoto(lots[0]!.item.id);
       await photo(lots[0]!.item.id, "COVER", 2);
       const job = await db.job.create({ data: { organizationId: ctx.org.id, type: "EXPORT_ZIP", status: "RUNNING", payload: { scope: "lot", lotId: lots[0]!.lot.id, catalogId: catalog.id, variant: "original", includeRaw: true, maxSize: 3000, readableFolders: false } } });
       await runExportJob(job);
@@ -443,8 +446,8 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
     it("add: same-catalog single lots of the same consignor and unassigned books join; others are not offered or refused", async () => {
       const { catalog, lots } = await setup(4, [anna, anna, boaz, anna]);
       await merge(catalog.id, [lots[0]!, lots[1]!]);
-      const loose = await createItem(ctx.editor, { title: "ספר ללא קטלוג", consignorId: anna.id } as never);
-      const stranger = await createItem(ctx.editor, { title: "ספר של בועז", consignorId: boaz.id } as never);
+      const loose = await createReadyItem(ctx.editor, { title: "ספר ללא קטלוג", consignorId: anna.id } as never);
+      const stranger = await createReadyItem(ctx.editor, { title: "ספר של בועז", consignorId: boaz.id } as never);
       const cand = await lotCandidates(ctx.editor, lots[0]!.lot.id);
       expect(cand.consignorId).toBe(anna.id);
       expect(cand.lots.map((l) => l.lotId)).toEqual([lots[3]!.lot.id]); // not Boaz's lot, not the merged-away lot
@@ -816,6 +819,8 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       const { catalog, lots } = await setup(2);
       await merge(catalog.id, lots);
       const lotId = lots[0]!.lot.id;
+      // the books were photographed to be merged: the roll-up is checked from "not started"
+      for (const l of lots) await db.$transaction((tx) => changeStatus(tx, ctx.editor, l.item.id, "PHOTO", "NOT_STARTED"));
       await db.$transaction((tx) => changeStatus(tx, ctx.editor, lots[0]!.item.id, "PHOTO", "COMPLETED"));
       expect((await db.lot.findUniqueOrThrow({ where: { id: lotId } })).status).toBe("IN_PROGRESS");
       await db.$transaction((tx) => changeStatus(tx, ctx.editor, lots[1]!.item.id, "PHOTO", "COMPLETED"));

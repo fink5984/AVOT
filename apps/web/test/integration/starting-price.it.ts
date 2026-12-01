@@ -9,7 +9,7 @@ import { catalogPriceSummary, lotPriceHistory, previousPricesOfBook, setStarting
 import { buildCatalogWorkbook } from "@/server/services/catalog-xlsx";
 import { can } from "@/server/auth/permissions";
 import { parseUsd, addMoney, formatUsd } from "@/lib/money";
-import { hasDb, makeOrg, createBook } from "./helpers";
+import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
 
 describe("money helpers", () => {
   it("parses dollars exactly; empty is null, zero and garbage are refused", () => {

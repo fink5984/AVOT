@@ -12,7 +12,7 @@ import { savePhotographerNotes } from "@/server/services/photographer-notes";
 import { finishCapture } from "@/server/services/capture-finish";
 import { loadCaptureContext } from "@/server/services/capture-context";
 import { claimNextPrintJob, createPrinter, describePrintJob, reportPrintJob } from "@/server/services/printing";
-import { hasDb, makeOrg, pairAgent } from "./helpers";
+import { completePhotography, hasDb, makeOrg, pairAgent } from "./helpers";
 
 describe.skipIf(!hasDb)("consignors, photographer notes, label on finish (real database)", () => {
   let ctx: Awaited<ReturnType<typeof makeOrg>>;
@@ -111,6 +111,8 @@ describe.skipIf(!hasDb)("consignors, photographer notes, label on finish (real d
       const cat2 = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: "C2", name: "אחר" });
       const tavin = await createCatalog(ctx.editor, { auctionHouseId: ctx.house2.id, number: "T1", name: "טבין" });
       const lot = await createLot(ctx.editor, catalog.id, { title: "נודד", consignorId: anna.id });
+      // a move is an assignment to another catalog: the book has to be photographed first
+      await completePhotography(ctx.org.id, lot.inventoryItemId);
       const moved = await moveLotToCatalog(ctx.editor, lot.id, cat2.id);
       const again = await assignToCatalog(ctx.editor, moved.inventoryItemId, { catalogId: tavin.id, replaceActive: true });
       expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: again.inventoryItemId } })).consignorId).toBe(anna.id);

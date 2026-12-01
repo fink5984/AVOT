@@ -12,7 +12,7 @@ import { inventoryBreakdown, listInventory } from "@/server/services/inventory";
 import { listSold, saleOfItem } from "@/server/services/sales-views";
 import { createShipment, customerBooks, packShipment, shipShipment, shippingHint } from "@/server/services/shipments";
 import { createShelf, createWarehouse, createZone, moveItemTx } from "@/server/services/warehouse";
-import { hasDb, makeOrg, createBook } from "./helpers";
+import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
 
 describe.skipIf(!hasDb)("active stock vs sold vs warehouse, and sales from the old system (real database)", () => {
   let ctx: Awaited<ReturnType<typeof makeOrg>>;

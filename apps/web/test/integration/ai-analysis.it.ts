@@ -19,7 +19,7 @@ import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResp
 import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { hasForbiddenDash } from "@/server/ai/text";
 import { addReviewNote, updateReviewNote } from "@/server/services/review-notes";
-import { createPhotographedBook as createBook, hasDb, makeOrg } from "./helpers";
+import { createPhotographedBook as createBook, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
 
 /* A fake provider: records every request and answers with a scripted result. No network call is ever made. */
 class FakeProvider implements AiProvider {
@@ -433,6 +433,8 @@ describe.skipIf(!hasDb)("AI analysis (real database, fake provider)", () => {
   it("many images: staged requests, every image documented and sent exactly once; missing files reported, not dropped", async () => {
     process.env.BOOK_AI_MAX_IMAGES_PER_REQUEST = "3";
     const { item } = await createBook(ctx.editor, { title: "תמונות רבות" });
+    // this spec brings its own photographs: the stand-in one is not among the images
+    await dropStandInPhoto(item.id);
     await addPhoto(item.id, "COVER", 1);
     await addPhoto(item.id, "TITLE_PAGE", 2);
     for (let s = 3; s <= 8; s++) await addPhoto(item.id, "INTERIOR", s);

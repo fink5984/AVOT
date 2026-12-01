@@ -18,7 +18,7 @@ import {
   runDeleteItemsJob,
 } from "@/server/services/deletion";
 import { can } from "@/server/auth/permissions";
-import { hasDb, makeOrg, createBook } from "./helpers";
+import { hasDb, makeOrg, createPhotographedBook as createBook, dropStandInPhoto } from "./helpers";
 
 describe.skipIf(!hasDb)("permanent deletion of books and catalogs (real database, local storage)", () => {
   let ctx: Awaited<ReturnType<typeof makeOrg>>;
@@ -30,6 +30,8 @@ describe.skipIf(!hasDb)("permanent deletion of books and catalogs (real database
   /** a book with `n` photos, each with an original, a thumbnail, a preview and a processed image on disk */
   async function bookWithPhotos(title: string, n = 2) {
     const { item } = await createBook(ctx.editor, { title });
+    // the books of these specs carry their own photographs (counted and deleted below), not the stand-in one
+    await dropStandInPhoto(item.id);
     const keys: string[] = [];
     for (let i = 0; i < n; i++) {
       const base = `orgs/${ctx.org.id}/it/${item.id}/${i}`;

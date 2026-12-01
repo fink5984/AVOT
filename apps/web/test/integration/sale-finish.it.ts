@@ -9,7 +9,7 @@ import { createCustomer } from "@/server/services/customers";
 import { recordPayment, recordSale, releasePurchase } from "@/server/services/sales";
 import { createShipment, packShipment, shipShipment } from "@/server/services/shipments";
 import { pickItemTx } from "@/server/services/picking";
-import { hasDb, makeOrg, createBook } from "./helpers";
+import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
 
 async function sheet(rows: (string | number | null)[][]) {
   const wb = new ExcelJS.Workbook();

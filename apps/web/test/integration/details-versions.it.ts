@@ -6,7 +6,7 @@ import { listDetailsVersions, restoreDetailsVersion } from "@/server/services/it
 import { rebuildItemVersions } from "@/server/services/item-versions-rebuild";
 import { restoreRun } from "@/server/services/ai-analysis";
 import { readTextFormat, ITEM_FORMAT_FIELDS, sameSegments } from "@/lib/rich-text";
-import { createBook, hasDb, makeOrg } from "./helpers";
+import { createPhotographedBook as createBook, hasDb, makeOrg } from "./helpers";
 
 /*
  * "היסטוריית גרסאות" - the case of book 10000269: an editor approves, a second editor rewrites everything and approves

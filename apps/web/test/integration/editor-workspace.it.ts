@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { can } from "@/server/auth/permissions";
 import { createCatalog } from "@/server/services/catalogs";
-import { assignToCatalog } from "@/server/services/assignments";
+import { assignToCatalog as assignReal } from "@/server/services/assignments";
 import { updateItem } from "@/server/services/inventory";
 import { AiDeferred, requestAnalysis, runAnalysis } from "@/server/services/ai-analysis";
 import { finishCapture } from "@/server/services/capture-finish";
@@ -15,7 +15,7 @@ import { updateLot } from "@/server/services/lots";
 import { setProviderOverride } from "@/server/ai/providers";
 import type { AiProvider, ProviderRequest, ProviderResponse } from "@/server/ai/providers/types";
 import { PHOTO_GATE_MESSAGE } from "@/lib/photo-gate";
-import { createBook, hasDb, makeOrg } from "./helpers";
+import { completePhotography, createBook, hasDb, makeOrg } from "./helpers";
 
 /* A provider that only records: the gate must keep every request away from it. */
 class RecordingProvider implements AiProvider {
@@ -26,6 +26,14 @@ class RecordingProvider implements AiProvider {
     this.requests.push(req);
     throw new Error("the model must not be called in this spec");
   }
+}
+
+
+/** the specs below are about the text of lots, not about photography: the book is photographed (complete) before it is assigned */
+async function assignToCatalog(user: Parameters<typeof assignReal>[0], itemId: string, input: Parameters<typeof assignReal>[2]) {
+  const b = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId }, select: { photoStatus: true, organizationId: true } });
+  if (b.photoStatus !== "COMPLETED") await completePhotography(b.organizationId, itemId);
+  return assignReal(user, itemId, input);
 }
 
 describe.skipIf(!hasDb)("editor workspace: AI photography gate, review notes, book ⇄ lot text (real database)", () => {

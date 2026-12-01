@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export const ADMIN = {
@@ -24,9 +26,37 @@ export async function resetCapturePrefs(page: Page) {
   await page.evaluate(() => localStorage.removeItem("avot.capturePrefs"));
 }
 
-/** A book can be analysed by the AI only when its photography is finished: tests that analyse a book mark it so first. */
+/**
+ * Uploads a REAL photo to a book through the capture protocol (register, then the bytes), and waits until its main file is
+ * verified: what "a valid photo" means to the photography rule. The picture is drawn here (a page-like card with a number),
+ * `w` x `h` pixels, so a tall page and a wide spread can be told apart in the screenshots.
+ */
+export async function uploadPhoto(page: Page, itemId: string, opts: { w?: number; h?: number; label?: string; category?: "COVER" | "TITLE_PAGE" | "INTERIOR" | "EXTERIOR" } = {}) {
+  const origin = new URL(page.url()).origin;
+  const w = opts.w ?? 1200;
+  const h = opts.h ?? 900;
+  const label = opts.label ?? "1";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#e9dcc3"/><rect x="${w * 0.06}" y="${h * 0.06}" width="${w * 0.88}" height="${h * 0.88}" fill="none" stroke="#5b3a1e" stroke-width="${Math.max(4, w / 120)}"/><text x="50%" y="50%" font-size="${Math.min(w, h) / 3}" text-anchor="middle" dominant-baseline="middle" font-family="serif" fill="#5b3a1e">${label}</text></svg>`;
+  const bytes = await sharp(Buffer.from(svg)).jpeg({ quality: 88 }).toBuffer();
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const reg = await page.request.post("/api/captures", {
+    data: { captureId: randomUUID(), inventoryItemId: itemId, category: opts.category ?? "COVER", source: "WEBCAM", capturedAt: new Date().toISOString(), files: [{ role: "PRIMARY", originalFilename: `e2e-${label}.jpg`, mimeType: "image/jpeg", sizeBytes: bytes.length, sha256, width: w, height: h }] },
+    headers: { origin },
+  });
+  expect(reg.ok(), await reg.text()).toBeTruthy();
+  const body = (await reg.json()) as { assetId: string; files: { uploadUrl: string }[] };
+  const put = await page.request.put(body.files[0]!.uploadUrl, { data: bytes, headers: { origin, "content-type": "image/jpeg" } });
+  expect(put.ok(), await put.text()).toBeTruthy();
+  return body.assetId;
+}
+
+/**
+ * Photography is complete the way the system now checks it: a real verified photo, and the status COMPLETED. (The status
+ * alone is not enough any more; the AI analysis and the final approval need both.)
+ */
 export async function markPhotoComplete(page: Page, itemId: string) {
   const origin = new URL(page.url()).origin;
+  await uploadPhoto(page, itemId);
   const r = await page.request.patch(`/api/inventory/${itemId}`, { data: { photoStatus: "COMPLETED" }, headers: { origin } });
   expect(r.ok()).toBeTruthy();
 }

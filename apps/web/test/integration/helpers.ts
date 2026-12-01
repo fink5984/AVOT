@@ -4,6 +4,7 @@ import { createPairingCode, pairDevice } from "@/server/services/devices";
 import { createConsignor } from "@/server/services/consignors";
 import { createItem, type ItemInput } from "@/server/services/inventory";
 import { API_VERSION } from "@avot/shared";
+import { randomUUID } from "node:crypto";
 
 export const hasDb = !!process.env.IT_DATABASE_URL;
 
@@ -42,12 +43,64 @@ export async function createBook(p: UserPrincipal, input: ItemInput) {
   return createItem(p, { consignorId: await consignorOf(p), ...input });
 }
 
+let photoSeq = 0;
+/** A live photo with its main file uploaded and verified: what "photography is complete" needs besides the status. */
+export async function addVerifiedPhoto(organizationId: string, itemId: string, over: { uploadStatus?: "PENDING" | "VERIFIED" | "FAILED"; imageState?: "NONE" | "QUEUED" | "PREVIEW_READY" | "DONE" } = {}) {
+  const n = ++photoSeq;
+  const asset = await db.photoAsset.create({
+    data: {
+      organizationId,
+      inventoryItemId: itemId,
+      category: "COVER",
+      captureId: randomUUID(),
+      source: "IMPORT",
+      sequence: n,
+      sortOrder: n,
+      capturedAt: new Date(),
+      imageState: over.imageState ?? "NONE",
+      files: { create: [{ role: "PRIMARY", originalFilename: `it-${n}.jpg`, mimeType: "image/jpeg", extension: "jpg", sizeBytes: BigInt(10), sha256: "a".repeat(64), storageKey: `it/${randomUUID()}.jpg`, uploadStatus: over.uploadStatus ?? "VERIFIED", verifiedAt: (over.uploadStatus ?? "VERIFIED") === "VERIFIED" ? new Date() : null }] },
+    },
+  });
+  await db.inventoryItem.update({ where: { id: itemId }, data: { photoCount: { increment: 1 } } });
+  return asset;
+}
+
+/** Marks a book's photography complete the way the system now checks it: status COMPLETED + one valid photo. */
+export async function completePhotography(organizationId: string, itemId: string) {
+  await addVerifiedPhoto(organizationId, itemId);
+  await db.inventoryItem.update({ where: { id: itemId }, data: { photoStatus: "COMPLETED", photoCompletedAt: new Date() } });
+}
+
 /**
- * A book whose photography is finished (photoStatus COMPLETED): the state an AI analysis requires. Specs that are about
- * AI (not about the photography gate) use this; the gate has its own spec, photo-gate.it.ts.
+ * A book whose photography is finished (status COMPLETED and a valid verified photo): the state an AI analysis, a final
+ * approval and an assignment to a catalog require. Specs about those use this; the rule itself has its own spec (workspace-upgrade.it.ts).
  */
 export async function createPhotographedBook(p: UserPrincipal, input: ItemInput) {
   const r = await createBook(p, input);
-  await db.inventoryItem.update({ where: { id: r.item.id }, data: { photoStatus: "COMPLETED" } });
+  await completePhotography(p.organizationId, r.item.id);
   return { ...r, item: { ...r.item, photoStatus: "COMPLETED" as const } };
+}
+
+/** createItem for specs that go on to assign / approve the book: photography is complete (status + a verified photo) from the start. */
+export async function createReadyItem(p: UserPrincipal, input: ItemInput) {
+  const r = await createItem(p, input);
+  await completePhotography(p.organizationId, r.item.id);
+  return { ...r, item: { ...r.item, photoStatus: "COMPLETED" as const } };
+}
+
+/**
+ * For specs that go on to photograph the books themselves after assigning them: removes the stand-in photo and puts the
+ * photography back to "not started" (through the service, so the lots mirror it).
+ */
+export async function releaseStandInPhoto(p: UserPrincipal, itemId: string) {
+  await db.photoAsset.deleteMany({ where: { inventoryItemId: itemId, files: { some: { originalFilename: { startsWith: "it-" } } } } });
+  await db.inventoryItem.update({ where: { id: itemId }, data: { photoCount: 0 } });
+  const { setItemPhotoStatus } = await import("@/server/services/inventory");
+  await setItemPhotoStatus(p, itemId, "NOT_STARTED");
+}
+
+/** For specs that photograph the book themselves: removes the stand-in photo only (the status stays COMPLETED). */
+export async function dropStandInPhoto(itemId: string) {
+  const gone = await db.photoAsset.deleteMany({ where: { inventoryItemId: itemId, files: { some: { originalFilename: { startsWith: "it-" } } } } });
+  if (gone.count) await db.inventoryItem.update({ where: { id: itemId }, data: { photoCount: { decrement: gone.count } } });
 }

@@ -8,7 +8,7 @@ import { pickItemTx, shipItemTx } from "@/server/services/picking";
 import { mergeLots } from "@/server/services/lot-members";
 import { addToShipment, cancelShipment, createShipment, customerBooks, deliverShipment, getShipment, packShipment, removeFromShipment, returnBook, shipShipment, shippingHint, shippingOverview, shipmentOfItem } from "@/server/services/shipments";
 import { createWarehouse, createZone, createShelf } from "@/server/services/warehouse";
-import { hasDb, makeOrg, createBook } from "./helpers";
+import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
 
 describe.skipIf(!hasDb)("customer shipments (real database)", () => {
   let ctx: Awaited<ReturnType<typeof makeOrg>>;

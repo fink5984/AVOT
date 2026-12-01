@@ -7,7 +7,7 @@ import { createItem, itemPatchSchema, updateItem } from "@/server/services/inven
 import { assignToCatalog } from "@/server/services/assignments";
 import { lotsCsv } from "@/server/services/exports";
 import { ITEM_FORMAT_FIELDS, readTextFormat } from "@/lib/rich-text";
-import { hasDb, makeOrg } from "./helpers";
+import { completePhotography, createReadyItem, hasDb, makeOrg } from "./helpers";
 
 /* Bold / underline / color of the catalog description: kept beside the plain text, never inside it. */
 describe.skipIf(!hasDb)("catalog description formatting (real database)", () => {
@@ -73,6 +73,8 @@ describe.skipIf(!hasDb)("catalog description formatting (real database)", () => 
     const copy = await duplicateLot(ctx.editor, lot.id, consignorId);
     expect(await format(copy.id)).toEqual({ description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] });
     const target = await catalog();
+    // a move is an assignment: the book has to be photographed first
+    await completePhotography(ctx.org.id, lot.inventoryItemId);
     const moved = await moveLotToCatalog(ctx.editor, lot.id, target.id);
     expect(moved.id).not.toBe(lot.id);
     expect(await format(moved.id)).toEqual({ description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] });
@@ -83,7 +85,7 @@ describe.skipIf(!hasDb)("catalog description formatting (real database)", () => 
   });
 
   it("a book in inventory formats its catalog description only; text changes drop the formatting; a new lot starts from it", async () => {
-    const { item } = await createItem(ctx.editor, { title: "ספר מלאי", consignorId } as never);
+    const { item } = await createReadyItem(ctx.editor, { title: "ספר מלאי", consignorId } as never);
     const stored = async () => readTextFormat((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).textFormat, ITEM_FORMAT_FIELDS);
     const patch = (x: unknown) => itemPatchSchema.parse(x);
 

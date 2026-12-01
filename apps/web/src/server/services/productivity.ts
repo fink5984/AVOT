@@ -5,6 +5,9 @@ import type { UserPrincipal } from "../auth/principal";
 import { forbidden } from "../errors";
 import { IL_TZ, daysOf, israelDate, previousRange, rangeFor, type Range, type RangePreset } from "@/lib/israel-time";
 import { METRICS, metricDef, type MetricId } from "@/lib/productivity-metrics";
+import { tally, type Cell, type Ev } from "@/lib/productivity-tally";
+
+export type { Cell, Ev } from "@/lib/productivity-tally";
 
 /*
  * "תפוקת עובדים" (system admin only). Everything is read from what the system already records: the activity log, the
@@ -18,22 +21,6 @@ import { METRICS, metricDef, type MetricId } from "@/lib/productivity-metrics";
  *   - working hours are never estimated from the gaps between events;
  *   - where the data does not exist (the feature is newer than the period) the figure is "לא זמין", never zero.
  */
-
-/** one counted thing somebody did */
-export interface Ev {
-  metric: MetricId;
-  userId: string;
-  itemId: string | null;
-  at: Date;
-  /** what exactly: for the drill-down ("אישור ראשון", "שמירה אוטומטית") */
-  note?: string;
-  /** a later approval of a book that had been approved before */
-  repeat?: boolean;
-  /** the work was cancelled afterwards (a photo moved to the recycle bin) */
-  cancelled?: boolean;
-  /** one thing seen through several events (a request, a note): counted once per this key */
-  key?: string;
-}
 
 const AUDIT_ACTIONS = ["inventory.created", "inventory.updated", "item_review.started", "item_review.approved", "item_review.reapproved", "consignor_change.approved", "consignor_change.partially_approved", "consignor_change.rejected", "review_note.verified", "review_note.not_verified"] as const;
 
@@ -149,39 +136,6 @@ export async function loadEvents(orgId: string, r: Range): Promise<{ events: Ev[
   }
   const truncated = audit.length >= MAX_ROWS || photos.length >= MAX_ROWS || picks.length >= MAX_ROWS || moves.length >= MAX_ROWS;
   return { events: ev, truncated };
-}
-
-export interface Cell {
-  /** distinct books (or photos, for the photos metric) */
-  books: number;
-  /** operations: every save / approval / movement */
-  ops: number;
-  /** of the operations: later approvals of an already approved book */
-  repeat: number;
-  /** of the operations: later cancelled (photos in the recycle bin) */
-  cancelled: number;
-}
-const emptyCell = (): Cell => ({ books: 0, ops: 0, repeat: 0, cancelled: 0 });
-
-/** counts one set of events: events with the same `key` are one operation; books are distinct books (distinct photos for "photos") */
-export function tally(list: Ev[]): Cell {
-  const c = emptyCell();
-  const keys = new Set<string>();
-  const books = new Set<string>();
-  let photoN = 0;
-  for (const e of list) {
-    if (e.key) {
-      if (keys.has(e.key)) continue;
-      keys.add(e.key);
-    }
-    c.ops++;
-    if (e.repeat) c.repeat++;
-    if (e.cancelled) c.cancelled++;
-    if (e.metric === "photos") photoN++;
-    else if (e.itemId) books.add(e.itemId);
-  }
-  c.books = list[0]?.metric === "photos" ? photoN : books.size;
-  return c;
 }
 
 export interface UserRow {

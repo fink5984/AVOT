@@ -14,7 +14,7 @@ import { acceptInvite, updateUser } from "@/server/services/users";
 import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive } from "@/server/services/consignor-access";
 import { cancelRequest, changeOwnPassword, discardDraft, getMyBook, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
 import { decide, itemConsignorChanges, listConsignorChanges, openChangeRequests, startHandling } from "@/server/services/consignor-changes";
-import { hasDb, makeOrg } from "./helpers";
+import { createReadyItem, hasDb, makeOrg } from "./helpers";
 
 /*
  * Consignor portal, end to end on the services (real database): access, isolation, drafts, submission, review,
@@ -41,7 +41,7 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     return asPortal(user.id);
   }
   const book = async (consignorId: string, over: Record<string, unknown> = {}) =>
-    (await createItem(ctx.editor, { title: `ספר ${Math.random().toString(36).slice(2, 7)}`, consignorId, catalogHeadline: "ספר נועם אלימלך - דפוס ישן", catalogDescription: "עותק של הספר, דפוס לבוב. בעמוד השער מופיע רישום בעלות.", ...over })).item;
+    (await createReadyItem(ctx.editor, { title: `ספר ${Math.random().toString(36).slice(2, 7)}`, consignorId, catalogHeadline: "ספר נועם אלימלך - דפוס ישן", catalogDescription: "עותק של הספר, דפוס לבוב. בעמוד השער מופיע רישום בעלות.", ...over })).item;
   const seenOf = async (itemId: string) => {
     const b = await getMyBook(portal, itemId);
     return { headline: b.official.headline, description: b.official.description, format: b.official.format };
@@ -111,7 +111,7 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     });
     const list = await listMyBooks(portal, { q: "לבידוד" });
     expect(list.books.map((x) => x.id)).toEqual([a.id]);
-    expect(Object.keys(list.books[0]!).sort()).toEqual(["author", "decidedAt", "headline", "id", "inventoryNumber", "rotation", "state", "thumbUrl", "title"]);
+    expect(Object.keys(list.books[0]!).sort()).toEqual(["approved", "author", "decidedAt", "headline", "id", "inventoryNumber", "rotation", "state", "thumbUrl", "title"]);
     await expect(getMyBook(portal, b.id)).rejects.toThrow(/לא נמצא/);
     await expect(saveDraft(portal, b.id, { headline: "x", revision: null })).rejects.toThrow(/לא נמצא/);
     await expect(ownPhoto(portal, photo.id)).rejects.toThrow(/לא נמצא/);

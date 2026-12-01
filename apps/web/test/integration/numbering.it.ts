@@ -12,7 +12,7 @@ import { createWarehouseFromWizard, manualMove } from "@/server/services/warehou
 import { requestDeleteItems, runDeleteItemsJob } from "@/server/services/deletion";
 import { createPrintJobs, createPrinter, claimNextPrintJob } from "@/server/services/printing";
 import { globalSearch } from "@/server/services/search";
-import { hasDb, makeOrg, pairAgent, createBook } from "./helpers";
+import { hasDb, makeOrg, pairAgent, createPhotographedBook as createBook } from "./helpers";
 
 /** the data part of the migration (everything after the DDL): alias, barcode, number */
 const MIGRATION = readFileSync(path.join(__dirname, "../../prisma/migrations/20261028090000_numeric_inventory_numbers/migration.sql"), "utf8");
