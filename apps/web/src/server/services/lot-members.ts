@@ -10,6 +10,7 @@ import type { Principal, UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
 import { money, recordPriceEvent } from "./lot-pricing";
 import { assertAllPhotosReady, photoReadinessMany } from "./photo-readiness";
+import { assertConsignorCatalogEditable } from "./catalog-ownership";
 import { parseUsd } from "@/lib/money";
 import { Prisma as PrismaNs } from "@prisma/client";
 
@@ -387,6 +388,7 @@ export async function mergeLots(user: UserPrincipal, raw: MergeInput) {
         if (why) throw new AppError("CONFLICT", why);
       }
       assertSameConsignor(items);
+      if (input.title) await assertConsignorCatalogEditable(user, items[0]?.consignorId, tx);
       // a combined lot is a catalog assignment: every book has to be fully photographed
       await assertAllPhotosReady(items.map((i) => i.id), tx, { action: "combine" });
 

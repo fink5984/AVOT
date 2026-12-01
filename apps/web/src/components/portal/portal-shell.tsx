@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
 /** The consignor portal's frame: a slim top bar (no sidebar, no internal navigation), the content, a quiet footer. */
-export function PortalShell({ name, consignorName, children }: { name: string; consignorName: string; children: React.ReactNode }) {
+export function PortalShell({ name, consignorName, selfManaged = false, children }: { name: string; consignorName: string; selfManaged?: boolean; children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   async function logout() {
@@ -29,7 +29,7 @@ export function PortalShell({ name, consignorName, children }: { name: string; c
   return (
     <div className="flex min-h-dvh flex-col bg-canvas">
       <header className="sticky top-0 z-30 border-b border-rule bg-paper/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 w-full max-w-[1760px] items-center gap-3 px-4 sm:px-6 lg:px-10">
           <Link href="/portal" aria-label="הספרים שלי" className="shrink-0">
             <Wordmark size="sm" />
           </Link>
@@ -48,8 +48,10 @@ export function PortalShell({ name, consignorName, children }: { name: string; c
           </nav>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">{children}</main>
-      <footer className="border-t border-rule py-4 text-center text-[12px] text-faint">אבות | AVOT · השינויים שלכם נשמרים כטיוטה ונכנסים לקטלוג רק לאחר אישור צוות אבות</footer>
+      <main className="mx-auto w-full max-w-[1760px] flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-10">{children}</main>
+      <footer className="border-t border-rule py-4 text-center text-[12px] text-faint">
+        {selfManaged ? "אבות | AVOT · התוכן הקטלוגי בניהול עצמאי שלכם: שמירה כטיוטה לא משנה את הקטלוג, ואישור סופי מעדכן אותו מיד" : "אבות | AVOT · השינויים שלכם נשמרים כטיוטה ונכנסים לקטלוג רק לאחר אישור צוות אבות"}
+      </footer>
     </div>
   );
 }

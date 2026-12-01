@@ -29,6 +29,8 @@ export interface LotFormValue {
   /** bold / underline / color of the two descriptions */
   textFormat?: TextFormat;
   requirements?: CategoryRequirements;
+  /** "ניהול עצמאי": the consignor manages the headline / description and this person is not an admin (the sentence to show) */
+  textLock?: string | null;
 }
 
 export function LotFormDialog({
@@ -159,11 +161,16 @@ export function LotFormDialog({
         <Field label="מקום דפוס" className="col-span-3 sm:col-span-2">
           {(p) => <Input {...p} name="printPlace" maxLength={200} defaultValue={initial?.printPlace ?? ""} />}
         </Field>
+        {initial?.textLock && (
+          <p className="col-span-6 rounded-md bg-stone-2 px-3 py-2 text-[12.5px] text-ink-2" role="note" data-testid="lot-text-lock">
+            {initial.textLock}
+          </p>
+        )}
         <Field label="תיאור קצר" className="col-span-6">
-          {(p) => <Textarea {...p} name="shortDescription" rows={2} maxLength={2000} defaultValue={initial?.shortDescription ?? ""} />}
+          {(p) => <Textarea {...p} name="shortDescription" rows={2} maxLength={2000} defaultValue={initial?.shortDescription ?? ""} readOnly={!!initial?.textLock} />}
         </Field>
         <Field label="תיאור מלא לקטלוג" hint="ייחודי לקטלוג זה; כל שינוי בטקסט נשמר כגרסה" className="col-span-6">
-          {(p) => <RichTextEditor {...p} aria-label="תיאור מלא לקטלוג" rows={5} maxLength={20000} value={description} onChange={setDescription} />}
+          {(p) => <RichTextEditor {...p} aria-label="תיאור מלא לקטלוג" rows={5} maxLength={20000} value={description} onChange={setDescription} disabled={!!initial?.textLock} />}
         </Field>
         <Field label="הערות פנימיות" className="col-span-6">
           {(p) => <Textarea {...p} name="internalNotes" rows={2} maxLength={5000} defaultValue={initial?.internalNotes ?? ""} />}

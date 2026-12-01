@@ -13,6 +13,7 @@ import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { serializeItemFormat } from "@/lib/rich-text";
 import { itemConsignorChanges } from "@/server/services/consignor-changes";
 import { photoReadiness } from "@/server/services/photo-readiness";
+import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { db } from "@/server/db";
 import { ConsignorChangesBanner, ConsignorChangesPanel } from "@/components/consignor-changes/consignor-changes-panel";
 
@@ -47,13 +48,17 @@ export async function BookWorkspace({
   bookLabel?: string;
 }) {
   const { item } = detail;
-  const [notes, stamp, summary, consignorChanges, approveGate] = await Promise.all([
+  const [notes, stamp, summary, consignorChanges, approveGate, managed, approver, consignorDraft] = await Promise.all([
     listReviewNotes(user.organizationId, [item.id]),
     noteStamp(user.organizationId, item.id),
     buildReviewSummary(detail),
     canUser(user, "consignorChange.view") ? itemConsignorChanges(user, item.id) : Promise.resolve(null),
     // "לא ניתן לאשר את פרטי הספר לפני השלמת הצילום": the approve button explains itself (the server enforces it)
     photoReadiness(item.id, db, { action: "approve" }),
+    // "ניהול עצמאי של תוכן קטלוגי": who may edit the headline / description, and the state to show
+    isConsignorManaged(user.organizationId, item.consignorId),
+    item.approvedById && item.reviewStatus === "APPROVED" ? db.user.findUnique({ where: { id: item.approvedById }, select: { role: true } }) : Promise.resolve(null),
+    item.consignorId ? db.consignorEditDraft.count({ where: { inventoryItemId: item.id, consignorId: item.consignorId } }) : Promise.resolve(0),
   ]);
   const canEdit = can(user.role, "inventory.edit");
   const openNotes = (notes.get(item.id) ?? []).filter((n) => n.status === "OPEN").length;
@@ -106,6 +111,8 @@ export async function BookWorkspace({
         canApply={can(user.role, "ai.apply")}
         openNotes={openNotes}
         approveBlock={approveGate.reason}
+        catalogLock={managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
+        consignorManaged={managed ? { state: item.reviewStatus !== "APPROVED" ? "pending" : approver?.role === "CONSIGNOR" ? "approved_by_consignor" : "approved", draftPending: consignorDraft > 0 } : null}
       />
       {/* "היסטוריית גרסאות": every change and every approval, viewed beside the current details before anything is brought back */}
       <ItemVersionsPanel itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />

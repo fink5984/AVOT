@@ -10,6 +10,7 @@ import { canUser } from "../auth/permissions";
 import { segmentsSchema, readTextFormat, type Segment, type TextFormat } from "@/lib/rich-text";
 import { normalizeQuery } from "@/lib/search-text";
 import { photoReadiness } from "./photo-readiness";
+import { assertBookCatalogEditable } from "./catalog-ownership";
 import { getItemOrThrow, updateItem } from "./inventory";
 import { FIELDS, FIELD_LABEL, formatJson, lotTargetOf, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, type CatalogText, type ConsignorField, type LotTarget } from "./consignor-text";
 
@@ -183,6 +184,8 @@ export async function decide(user: UserPrincipal, requestId: string, input: z.in
   const base = text(req.baseHeadline, req.baseDescription, req.baseFormat);
   const approved = fields.filter((f) => input[f]!.action === "approve");
   const rejected = fields.filter((f) => input[f]!.action === "reject");
+  // approving a proposal writes the official text: while the consignor manages the catalog content only an admin may (a rejection changes nothing)
+  if (approved.length) await assertBookCatalogEditable(user, req.inventoryItemId);
   const status: ConsignorChangeStatus = approved.length === 0 ? "REJECTED" : rejected.length ? "PARTIALLY_APPROVED" : "APPROVED";
 
   // the final value of every approved field: the reviewer's correction, or the consignor's proposal

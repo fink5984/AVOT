@@ -25,6 +25,7 @@ export function SharedTextCard({
   consignor,
   canViewConsignor,
   canEdit,
+  lockNote,
 }: {
   lotId: string;
   title: string;
@@ -35,6 +36,8 @@ export function SharedTextCard({
   consignor: { id: string; name: string } | null;
   canViewConsignor: boolean;
   canEdit: boolean;
+  /** "ניהול עצמאי": the consignor manages the text, this person only reads it (the sentence to show) */
+  lockNote?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -48,6 +51,11 @@ export function SharedTextCard({
         )
       }
     >
+      {lockNote && (
+        <p className="border-b border-rule bg-stone-2 px-4 py-2 text-[12.5px] text-ink-2" role="note" data-testid="lot-text-lock">
+          {lockNote}
+        </p>
+      )}
       <div className="flex flex-wrap gap-4 p-4 sm:flex-nowrap">
         <span className="block aspect-[4/3] w-full shrink-0 overflow-hidden rounded-lg bg-stone ring-1 ring-rule sm:w-44">
           {mainAssetId ? <img src={`/api/assets/${mainAssetId}/thumb`} alt="התמונה הראשית של הלוט" className="size-full object-contain" /> : <Package className="m-auto mt-10 size-8 text-faint" aria-hidden />}

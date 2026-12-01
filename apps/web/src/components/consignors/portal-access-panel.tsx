@@ -104,6 +104,40 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
           </form>
         )}
 
+        {access.selfManaged && (
+          <div className="rounded-md border border-rule bg-stone-2 px-3 py-3" data-testid="self-managed">
+            <label className="flex cursor-pointer items-start gap-3">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-[var(--color-ink)]"
+                checked={access.selfManaged.enabled}
+                disabled={!!busy}
+                data-testid="self-managed-toggle"
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  const open = access.selfManaged!.openRequests;
+                  if (enabled && !window.confirm(`להפעיל ניהול עצמאי של התוכן הקטלוגי לכל ספרי ${consignorName}?\nמעכשיו רק המפקיד ואדמין המערכת יוכלו לערוך את הכותרת והתיאור, והמפקיד יאשר אותם בעצמו.${open ? `\nיש ${open} בקשות פתוחות של המפקיד: הן ימשיכו להיות מטופלות על ידי אדמין בלבד.` : ""}`)) return;
+                  if (!enabled && !window.confirm("לכבות את הניהול העצמאי? הטיפול בתוכן יחזור לתהליך הרגיל: המפקיד ישלח שינויים לאישור צוות אבות.")) return;
+                  void run("self", () => api(`/api/consignors/${consignorId}/self-managed`, { method: "POST", json: { enabled } }), enabled ? "הניהול העצמאי הופעל" : "הניהול העצמאי כובה");
+                }}
+              />
+              <span className="min-w-0">
+                <span className="block font-medium text-ink">ניהול עצמאי של תוכן קטלוגי</span>
+                <span className="mt-0.5 block text-[12.5px] text-muted">רק המפקיד ואדמין המערכת רשאים לערוך את הכותרת והתיאור הקטלוגיים של ספרי המפקיד. המפקיד רשאי לאשר את התוכן באופן עצמאי, ללא אישור נוסף של צוות אבות.</span>
+                {access.selfManaged.changedAt && (
+                  <span className="mt-1 block text-[12px] text-faint">
+                    {access.selfManaged.enabled ? "הופעל" : "כובה"} {fmt.dateTime(new Date(access.selfManaged.changedAt))}
+                    {access.selfManaged.changedByName ? ` על ידי ${access.selfManaged.changedByName}` : ""}
+                  </span>
+                )}
+                {access.selfManaged.enabled && access.selfManaged.openRequests > 0 && (
+                  <span className="mt-1 block text-[12px] text-warn">{access.selfManaged.openRequests} בקשות פתוחות של המפקיד ממתינות לטיפול אדמין.</span>
+                )}
+              </span>
+            </label>
+          </div>
+        )}
+
         {access.users.length === 0 && access.invites.length === 0 ? (
           <p className="text-faint">{archived ? "המפקיד בארכיון: אי אפשר לתת לו גישה חדשה." : "עדיין אין למפקיד גישה לפורטל."}</p>
         ) : (

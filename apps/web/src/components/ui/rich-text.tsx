@@ -211,6 +211,7 @@ export function RichTextEditor({
   maxLength,
   placeholder,
   disabled,
+  grow = false,
   className,
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalid,
@@ -223,6 +224,8 @@ export function RichTextEditor({
   maxLength?: number;
   placeholder?: string;
   disabled?: boolean;
+  /** the editor grows with its text (no inner scrolling): long descriptions are read and edited in full */
+  grow?: boolean;
   className?: string;
   "aria-label"?: string;
   "aria-invalid"?: boolean;
@@ -469,7 +472,8 @@ export function RichTextEditor({
         }}
         onDrop={(e) => e.preventDefault()}
         className={cn(
-          "max-h-[60vh] resize-y overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 text-[13.5px] leading-relaxed text-ink outline-none",
+          "whitespace-pre-wrap break-words px-3 py-2 text-[13.5px] leading-relaxed text-ink outline-none",
+          grow ? "text-[16px] leading-[1.9]" : "max-h-[60vh] resize-y overflow-y-auto",
           empty && "before:pointer-events-none before:text-faint before:content-[attr(data-placeholder)]",
         )}
         style={{ minHeight: `calc(${rows} * 1.625em + 1rem)` }}

@@ -20,6 +20,7 @@ import { fmt, t } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { Gallery } from "./gallery/gallery-client";
 import { LotControls, LotDetails, LotMenu, LotNotes } from "./lot-client";
+import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { LotDisplayPanel } from "./lot-display";
 import { LotPricePanel } from "@/components/lot-price-panel";
 import { SalePanel } from "@/components/sales/sale-panel";
@@ -69,6 +70,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
   ]);
 
   const unmet = progress.filter((p) => !p.satisfied).map((p) => t.category[p.category]);
+  const textLock = user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
   const canCapture = can(user.role, "photo.capture");
   const canEdit = can(user.role, "lot.edit");
   const initialCategory = PHOTO_CATEGORIES.includes(category as PhotoCategory) ? (category as PhotoCategory) : "ALL";
@@ -86,6 +88,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
     internalNotes: lot.internalNotes,
     textFormat: readTextFormat(lot.textFormat),
     requirements: lot.item.requirements as never,
+    textLock,
   };
 
   const pagerBtn = "h-9 gap-1 px-2.5";

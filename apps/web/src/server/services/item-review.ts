@@ -11,6 +11,7 @@ import { AI_WRITABLE, FIELD_LABEL, type AiWritable } from "../ai/mapper";
 import { sameText } from "../ai/text";
 import { saveVersion } from "./item-versions-store";
 import { assertPhotosReady } from "./photo-readiness";
+import { assertBookApprovalAllowed } from "./catalog-ownership";
 
 /*
  * "מצב פרטי הפריט" - the human review of an item's details. Separate from photo, physical, commercial status and
@@ -84,6 +85,32 @@ export async function reapproveAfterEdit(
   return "reapproved" as const;
 }
 
+/**
+ * "אישור סופי" by the CONSIGNOR of a book whose catalog content they manage themselves: called inside the same
+ * transaction that wrote their final text (updateItem with opts.selfApprove), after the update. It approves exactly the
+ * details as they are now, in the name of the consignor's portal user, and keeps the approved state as a version. No
+ * request is created and nobody from the staff has to approve. Photography must be complete and no AI action active.
+ */
+export async function approveByConsignor(tx: Tx, user: UserPrincipal, itemId: string, ref: { reason: string; refId?: string }) {
+  await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
+  const item = await tx.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
+  if (item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING") throw new AppError("CONFLICT", "ניתוח AI פעיל על הספר. אפשר לאשר אחרי שיסתיים.", { code: "AI_ACTIVE" });
+  await assertPhotosReady(itemId, tx, { action: "approve" });
+  const now = new Date();
+  const was = item.reviewStatus;
+  if (was !== "APPROVED") {
+    await changeStatus(tx, user, itemId, "REVIEW", "APPROVED", { reason: ref.reason, refType: "consignor_approval", refId: ref.refId });
+  } else {
+    // an approved book approved again with a new final text: the approval moves to the new version, the old one stays in the history
+    await tx.inventoryItem.update({ where: { id: itemId }, data: { approvedAt: now, approvedById: user.userId, reviewChangedAt: now, reviewChangedById: user.userId } });
+    await tx.inventoryStatusEvent.create({ data: { organizationId: item.organizationId, inventoryItemId: itemId, dimension: "REVIEW", fromStatus: "APPROVED", toStatus: "APPROVED", userId: user.userId, reason: ref.reason, refType: "consignor_approval", refId: ref.refId ?? null } });
+  }
+  const approved = await tx.inventoryItem.update({ where: { id: itemId }, data: { approvedVersion: item.detailsVersion } });
+  await saveVersion(tx, approved, "APPROVED", { userId: user.userId, at: now, meta: { by: "consignor" } });
+  await audit(user, { action: "item_review.approved_by_consignor", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, data: { detailsVersion: item.detailsVersion, from: was, via: "portal" } }, tx);
+  return "approved_by_consignor" as const;
+}
+
 export async function startReview(user: UserPrincipal, itemId: string) {
   await getItemOrThrow(user.organizationId, itemId);
   return db.$transaction(async (tx) => {
@@ -112,6 +139,8 @@ export async function approveReview(user: UserPrincipal, itemId: string, input: 
     if (item.detailsVersion !== input.detailsVersion) throw new AppError("CONFLICT", "פרטי הפריט השתנו מאז שנטענו (ניתוח AI או משתמש אחר). רעננו את הדף ובדקו שוב לפני האישור.");
     if (item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING") throw new AppError("CONFLICT", "ניתוח AI פעיל על הפריט. אפשר לאשר אחרי שיסתיים.");
     if (item.reviewStatus === "APPROVED") return { reviewStatus: "APPROVED" as const };
+    // a book whose catalog content its consignor manages is approved by the consignor (or a system admin)
+    await assertBookApprovalAllowed(user, itemId, tx);
     // the photography rule, inside the transaction with the book locked: photography re-opened a moment ago cannot slip through
     await assertPhotosReady(itemId, tx, { action: "approve" });
     await changeStatus(tx, user, itemId, "REVIEW", "APPROVED", { reason: "סיום בדיקה ואישור", refType: "review" });

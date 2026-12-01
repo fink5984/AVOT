@@ -25,6 +25,7 @@ import { BooksPanel, type LotBook } from "./books-panel";
 import { CombinedGallery, type GalleryAsset } from "./combined-gallery";
 import { LotAiPanel } from "./lot-ai-panel";
 import { SharedTextCard } from "./shared-text";
+import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { FulfilmentCard } from "./fulfilment-card";
 import { LotPricePanel } from "@/components/lot-price-panel";
 import { SalePanel } from "@/components/sales/sale-panel";
@@ -93,6 +94,8 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
       ? "אין לך הרשאה לשנות את הרכב הלוט."
       : null;
   const canEdit = can(user.role, "lot.edit");
+  // "ניהול עצמאי": the shared text of a combined lot of a self-managed consignor is read-only for everybody but an admin
+  const textLock = user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, composition.members[0]?.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
   const canCapture = can(user.role, "photo.capture");
   const sold = lot.commercialStatus === "SOLD";
   const pagerBtn = "h-9 gap-1 px-2.5";
@@ -150,7 +153,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
               </div>
             )}
             <LotMenu
-              lot={{ id: lot.id, lotNumber: lot.lotNumber, title: lot.title, subtitle: null, author: null, printYear: null, printPlace: null, shortDescription: null, internalNotes: null }}
+              lot={{ id: lot.id, lotNumber: lot.lotNumber, title: lot.title, subtitle: null, author: null, printYear: null, printPlace: null, shortDescription: null, internalNotes: null, textLock }}
               catalogId={lot.catalogId}
               canEdit={false}
               canAudit={can(user.role, "audit.view")}
@@ -214,7 +217,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
           )}
           <LotAiPanel
             key={`ai-${lot.compositionVersion}-${lot.descriptionNeedsUpdate}-${lot.aiDescriptionRunId ?? ""}`}
-            lotId={lot.id} canGenerate={can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE"} canApply={can(user.role, "ai.apply") && open} initialNeedsUpdate={lot.descriptionNeedsUpdate} />
+            lotId={lot.id} canGenerate={can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && !textLock} canApply={can(user.role, "ai.apply") && open && !textLock} initialNeedsUpdate={lot.descriptionNeedsUpdate} />
         </div>
 
         <div className="space-y-4">
@@ -227,7 +230,8 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             bookCount={books.length}
             consignor={consignor}
             canViewConsignor={can(user.role, "consignor.view")}
-            canEdit={canEdit}
+            canEdit={canEdit && !textLock}
+            lockNote={textLock}
           />
           <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
           <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />

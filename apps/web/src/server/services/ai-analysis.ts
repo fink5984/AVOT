@@ -16,6 +16,7 @@ import { changeStatus } from "./item-status";
 import { LOT_COPY_FIELDS } from "./inventory";
 import { reviewAfterHumanEdit } from "./item-review";
 import { assertPhotosReady, photoReadiness } from "./photo-readiness";
+import { assertBookCatalogEditable } from "./catalog-ownership";
 import { lotOpenForCatalogText } from "./lot-sync";
 import { activeProvider, aiConfig, type AiConfig } from "../ai/config";
 import { batchImages, photosFingerprint, prepareImages, type PreparedImage } from "../ai/images";
@@ -327,6 +328,8 @@ export async function requestAnalysis(user: UserPrincipal, itemId: string, input
 
   const inline = aiConfig().BOOK_AI_INLINE;
   const isReanalysis = item.aiCompletedAt !== null;
+  // a re-analysis that REPLACES the content is the consignor's / an admin's while the consignor manages it; the first analysis is never restricted
+  if (isReanalysis && !input.compareOnly && !auto) await assertBookCatalogEditable(user, itemId);
   let approverId: string | null = null;
   if (isReanalysis) {
     if (!input.approval) throw new AppError("FORBIDDEN", "הפריט כבר נותח. ניתוח חוזר דורש אישור מנהל.", { code: "APPROVAL_REQUIRED" });
@@ -996,6 +999,8 @@ export async function restoreRun(user: UserPrincipal, runId: string) {
   if (!run) throw notFound("הניתוח");
   if (run.status !== "COMPLETED" || !run.snapshot || !run.applied) throw new AppError("CONFLICT", "לניתוח זה אין נקודת שחזור");
   if (run.restoredAt) throw new AppError("CONFLICT", "הניתוח הזה כבר שוחזר");
+  // "ביטול ניתוח" replaces the text: not for staff while the consignor manages the catalog content
+  await assertBookCatalogEditable(user, run.inventoryItemId);
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${run.inventoryItemId}::uuid FOR UPDATE`;
     const item = await tx.inventoryItem.findUniqueOrThrow({ where: { id: run.inventoryItemId } });
@@ -1144,6 +1149,7 @@ export async function applyRun(user: UserPrincipal, runId: string, input: z.infe
   if (!run) throw notFound("הניתוח");
   if (run.status !== "COMPLETED" || !run.result) throw new AppError("CONFLICT", "הניתוח לא הסתיים בהצלחה");
   if (run.applied) throw new AppError("CONFLICT", "תוצאת הניתוח הזו כבר הוחלה על הפריט");
+  await assertBookCatalogEditable(user, run.inventoryItemId);
   const result = run.result as unknown as AnalysisResult;
   const proposed = proposedValues(result);
   return db.$transaction(async (tx) => {

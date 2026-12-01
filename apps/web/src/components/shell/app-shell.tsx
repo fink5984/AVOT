@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { BadgeDollarSign, ChevronDown, Gavel, Home, Library, LogOut, Menu as MenuIcon, Settings, Warehouse, X } from "lucide-react";
+import { BadgeDollarSign, ChevronDown, ClipboardList, Gavel, Home, Library, LogOut, Menu as MenuIcon, Settings, Warehouse, X } from "lucide-react";
 import type { Role } from "@avot/shared";
 import { Wordmark } from "@/components/brand";
 import { t } from "@/i18n";
@@ -35,6 +35,8 @@ interface NavGroup {
 const ALL_BUT_WAREHOUSE: Role[] = ["ADMIN", "EDITOR", "PHOTOGRAPHER", "VIEWER"];
 
 const HOME: NavItem & { icon: React.ComponentType<{ className?: string }> } = { href: "/", label: "לוח עבודה", icon: Home, exact: true };
+/** "מרכז משימות": what needs handling now (the groups inside depend on the person's permissions; a viewer has none, so no link) */
+const TASKS: NavItem & { icon: React.ComponentType<{ className?: string }> } = { href: "/tasks", label: "מרכז משימות", icon: ClipboardList, roles: ["ADMIN", "EDITOR", "PHOTOGRAPHER", "WAREHOUSE"] };
 
 /**
  * The sidebar groups. A group is shown only when at least one of its links is allowed for the role (the same role lists
@@ -83,6 +85,7 @@ const GROUPS: NavGroup[] = [
     items: [
       { href: "/exports", label: "ייבוא וייצוא", roles: ALL_BUT_WAREHOUSE },
       { href: "/reports", label: "דוחות", roles: ["ADMIN", "EDITOR"] },
+      { href: "/productivity", label: "תפוקת עובדים", roles: ["ADMIN"] },
       { href: "/trash", label: "סל מחזור", roles: ["ADMIN", "EDITOR", "PHOTOGRAPHER"] },
       { href: "/settings", label: "הגדרות" },
     ],
@@ -198,6 +201,20 @@ export function AppShell({
             <HomeIcon className={cn("size-[18px] shrink-0 stroke-[1.7]", homeActive ? "text-accent" : "text-muted")} />
             {HOME.label}
           </Link>
+          {allowed(TASKS) && (
+            <Link
+              href={TASKS.href}
+              aria-current={isActive(TASKS) ? "page" : undefined}
+              data-testid="nav-tasks"
+              className={cn(
+                "flex h-9 items-center gap-3 rounded-lg px-3 text-[14px] transition-colors",
+                isActive(TASKS) ? "bg-paper font-medium text-ink shadow-card ring-1 ring-rule" : "text-ink-2 hover:bg-stone hover:text-ink",
+              )}
+            >
+              <TASKS.icon className={cn("size-[18px] shrink-0 stroke-[1.7]", isActive(TASKS) ? "text-accent" : "text-muted")} />
+              {TASKS.label}
+            </Link>
+          )}
           {groups.map((g) => {
             const open = isOpen(g);
             const active = groupActive(g);

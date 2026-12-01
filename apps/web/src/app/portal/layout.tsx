@@ -1,6 +1,7 @@
 import { requirePortalPage } from "@/server/auth/principal";
 import { db } from "@/server/db";
 import { PortalShell } from "@/components/portal/portal-shell";
+import { isConsignorManaged } from "@/server/services/catalog-ownership";
 
 export const metadata = { title: { default: "פורטל מפקידים", template: "%s · פורטל מפקידים · אבות" } };
 
@@ -10,9 +11,9 @@ export const metadata = { title: { default: "פורטל מפקידים", templat
  */
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const p = await requirePortalPage();
-  const consignor = await db.consignor.findFirst({ where: { id: p.consignorId, organizationId: p.organizationId }, select: { name: true } });
+  const [consignor, selfManaged] = await Promise.all([db.consignor.findFirst({ where: { id: p.consignorId, organizationId: p.organizationId }, select: { name: true } }), isConsignorManaged(p.organizationId, p.consignorId)]);
   return (
-    <PortalShell name={p.name} consignorName={consignor?.name ?? p.name}>
+    <PortalShell name={p.name} consignorName={consignor?.name ?? p.name} selfManaged={selfManaged}>
       {children}
     </PortalShell>
   );

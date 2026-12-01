@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { db } from "../db";
+import { db, type Tx } from "../db";
 import { randomToken, sha256Hex } from "../crypto";
 import { AppError, forbidden, notFound } from "../errors";
 import { audit } from "../audit";
@@ -35,7 +35,19 @@ async function consignorOf(user: UserPrincipal, consignorId: string) {
   return c;
 }
 
+export interface SelfManagedDto {
+  enabled: boolean;
+  /** shown only while at least one portal account is active (or the setting is on) */
+  activeAccounts: number;
+  changedAt: string | null;
+  changedByName: string | null;
+  /** consignor proposals still waiting: they stay with a system admin while the setting is on */
+  openRequests: number;
+}
+
 export interface PortalAccessDto {
+  /** "ניהול עצמאי של תוכן קטלוגי": null for anybody but a system ADMIN, and while no portal account is active */
+  selfManaged: SelfManagedDto | null;
   users: { id: string; name: string; email: string; status: "ACTIVE" | "INVITED" | "DISABLED"; lastActiveAt: string | null; createdAt: string }[];
   invites: { id: string; name: string; email: string; createdAt: string; expiresAt: string; expired: boolean }[];
 }
@@ -48,7 +60,20 @@ export async function listPortalAccess(user: UserPrincipal, consignorId: string)
     db.invite.findMany({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR", acceptedAt: null, revokedAt: null }, orderBy: { createdAt: "desc" } }),
   ]);
   const now = Date.now();
+  const activeAccounts = users.filter((u) => u.status === "ACTIVE").length;
+  let selfManaged: SelfManagedDto | null = null;
+  if (user.role === "ADMIN") {
+    const c = await db.consignor.findUniqueOrThrow({ where: { id: consignorId }, select: { selfManagedCatalog: true, selfManagedChangedAt: true, selfManagedChangedById: true } });
+    if (activeAccounts > 0 || c.selfManagedCatalog) {
+      const [by, openRequests] = await Promise.all([
+        c.selfManagedChangedById ? db.user.findUnique({ where: { id: c.selfManagedChangedById }, select: { name: true } }) : Promise.resolve(null),
+        db.consignorChangeRequest.count({ where: { organizationId: user.organizationId, consignorId, status: { in: ["SUBMITTED", "IN_REVIEW"] } } }),
+      ]);
+      selfManaged = { enabled: c.selfManagedCatalog, activeAccounts, changedAt: c.selfManagedChangedAt?.toISOString() ?? null, changedByName: by?.name ?? null, openRequests };
+    }
+  }
   return {
+    selfManaged,
     users: users.map((u) => ({ ...u, lastActiveAt: u.lastActiveAt?.toISOString() ?? null, createdAt: u.createdAt.toISOString() })),
     invites: invites.map((i) => ({ id: i.id, name: i.name, email: i.email, createdAt: i.createdAt.toISOString(), expiresAt: i.expiresAt.toISOString(), expired: i.expiresAt.getTime() < now })),
   };
@@ -115,9 +140,48 @@ export async function setPortalUserActive(user: UserPrincipal, consignorId: stri
   assertManage(user);
   await consignorOf(user, consignorId);
   const u = await portalUserOf(user, consignorId, userId);
-  await db.user.update({ where: { id: u.id }, data: { status: active ? "ACTIVE" : "DISABLED" } });
+  await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: u.id }, data: { status: active ? "ACTIVE" : "DISABLED" } });
+    // the last active account is gone: nobody could edit or approve the text any more, so the restriction ends here and now
+    if (!active) await releaseSelfManagedIfNoAccount(tx, user, consignorId, "החשבון הפעיל האחרון של המפקיד הושבת");
+  });
   if (!active) await destroyAllSessionsForUser(u.id);
   await audit(user, { action: active ? "consignor.portal_enabled" : "consignor.portal_disabled", entityType: "consignor", entityId: consignorId, data: { userId: u.id, email: u.email } });
+}
+
+/** After an account was disabled: when no active account is left, "ניהול עצמאי" is switched off and written to the log. */
+export async function releaseSelfManagedIfNoAccount(tx: Tx, actor: UserPrincipal, consignorId: string, reason: string) {
+  const c = await tx.consignor.findUnique({ where: { id: consignorId }, select: { selfManagedCatalog: true } });
+  if (!c?.selfManagedCatalog) return false;
+  if ((await tx.user.count({ where: { consignorId, role: "CONSIGNOR", status: "ACTIVE" } })) > 0) return false;
+  await tx.consignor.update({ where: { id: consignorId }, data: { selfManagedCatalog: false, selfManagedChangedAt: new Date(), selfManagedChangedById: actor.userId } });
+  await audit(actor, { action: "consignor.self_managed_disabled", entityType: "consignor", entityId: consignorId, data: { automatic: true, reason } }, tx);
+  return true;
+}
+
+export const selfManagedSchema = z.object({ enabled: z.boolean() });
+
+/**
+ * "ניהול עצמאי של תוכן קטלוגי": ONLY a system ADMIN (the role itself: it can be granted to nobody else, not even as an individual
+ * permission), only for a consignor with at least one ACTIVE portal account (an invitation not yet accepted is not an account).
+ * Applies to every book of the consignor, present and future. Both directions are written to the log with who and when.
+ */
+export async function setSelfManagedCatalog(user: UserPrincipal, consignorId: string, input: z.infer<typeof selfManagedSchema>) {
+  if (user.role !== "ADMIN") throw forbidden();
+  await consignorOf(user, consignorId);
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Consignor" WHERE id = ${consignorId}::uuid FOR UPDATE`;
+    const c = await tx.consignor.findUniqueOrThrow({ where: { id: consignorId }, select: { selfManagedCatalog: true } });
+    if (c.selfManagedCatalog === input.enabled) return { enabled: c.selfManagedCatalog };
+    if (input.enabled) {
+      const active = await tx.user.count({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR", status: "ACTIVE" } });
+      if (!active) throw new AppError("VALIDATION", "אי אפשר להפעיל ניהול עצמאי כשאין למפקיד חשבון פעיל בפורטל. הזמנה שטרם הופעלה אינה נחשבת.", { code: "NO_ACTIVE_ACCOUNT" });
+    }
+    await tx.consignor.update({ where: { id: consignorId }, data: { selfManagedCatalog: input.enabled, selfManagedChangedAt: new Date(), selfManagedChangedById: user.userId } });
+    const open = await tx.consignorChangeRequest.count({ where: { organizationId: user.organizationId, consignorId, status: { in: ["SUBMITTED", "IN_REVIEW"] } } });
+    await audit(user, { action: input.enabled ? "consignor.self_managed_enabled" : "consignor.self_managed_disabled", entityType: "consignor", entityId: consignorId, data: { automatic: false, openRequests: open } }, tx);
+    return { enabled: input.enabled };
+  });
 }
 
 /** "איפוס גישה": signs the account out everywhere and issues a link to choose a new password (2 hours). */

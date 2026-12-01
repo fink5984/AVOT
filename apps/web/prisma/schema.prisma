@@ -503,17 +503,23 @@ model InventoryItem {
 /// catalog or auction house, so the link survives every move of a book. Money (commission, settlement) can later
 /// hang off this id without touching identities.
 model Consignor {
-  id             String    @id @default(uuid()) @db.Uuid
-  organizationId String    @db.Uuid
-  name           String
-  phone          String?
-  email          String?
-  notes          String?
+  id                     String    @id @default(uuid()) @db.Uuid
+  organizationId         String    @db.Uuid
+  name                   String
+  phone                  String?
+  email                  String?
+  notes                  String?
   /// archived consignors keep their books but cannot receive new ones
-  archivedAt     DateTime?
-  createdById    String?   @db.Uuid
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  archivedAt             DateTime?
+  /// "ניהול עצמאי של תוכן קטלוגי": only the consignor (portal) and a system ADMIN may edit the catalog headline and description
+  /// of this consignor's books; the consignor approves them alone, with no approval by the staff. Set only by an ADMIN, only
+  /// while at least one portal account is active; cleared automatically when the last active account is disabled.
+  selfManagedCatalog     Boolean   @default(false)
+  selfManagedChangedAt   DateTime?
+  selfManagedChangedById String?   @db.Uuid
+  createdById            String?   @db.Uuid
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   items          InventoryItem[]

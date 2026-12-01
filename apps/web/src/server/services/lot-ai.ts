@@ -21,6 +21,7 @@ import { computeCost, type UsageTotals } from "../ai/pricing";
 import { cleanAiText } from "../ai/text";
 import { LOT_AI_JSON_SCHEMA, LOT_AI_MAX_LENGTH, LOT_PROMPT, LOT_PROMPT_VERSION, buildLotUserText, lotAiResultZ, type LotAiResult, type LotBookInput } from "../ai/lot-prompt";
 import { lotMembers } from "./lot-members";
+import { assertLotCatalogEditable } from "./catalog-ownership";
 
 /*
  * "יצירת תיאור משותף ב-AI": the shared catalog description of a combined lot. A mechanism of its own:
@@ -202,6 +203,7 @@ export async function generateLotDescription(user: UserPrincipal, lotId: string)
   const lot = await loadLot(user, lotId);
   if (lot.mergedIntoLotId) throw new AppError("CONFLICT", "הפריט אוחד ללוט אחר");
   if (lot.assignmentStatus !== "ACTIVE") throw new AppError("CONFLICT", "השיוך הסתיים - לא ניתן ליצור תיאור ללוט");
+  await assertLotCatalogEditable(user, lotId);
   const settings = await getAiSettings(user.organizationId);
   const provider = activeProvider(settings.cfg);
   const startedAt = new Date();
@@ -317,6 +319,7 @@ export async function applyLotAiRun(user: UserPrincipal, runId: string, raw: z.i
   const run = await db.lotAiRun.findFirst({ where: { id: runId, organizationId: user.organizationId } });
   if (!run) throw notFound("הריצה");
   const lotHead = await loadLot(user, run.lotId);
+  await assertLotCatalogEditable(user, run.lotId);
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Lot" WHERE id = ${run.lotId}::uuid FOR UPDATE`;
     const lot = await tx.lot.findUniqueOrThrow({ where: { id: run.lotId } });

@@ -10,6 +10,7 @@ import type { UserPrincipal } from "../auth/principal";
 import { ITEM_FORMAT_FIELDS, formatToStore, plainText, readTextFormat, type TextFormat } from "@/lib/rich-text";
 import { lotOpenForCatalogText } from "./lot-sync";
 import { updateItem } from "./inventory";
+import { assertLotCatalogEditable } from "./catalog-ownership";
 
 /*
  * The two EXPLICIT ways to make a lot's text and its book's catalog draft the same when they differ (the lot page shows
@@ -31,6 +32,7 @@ export async function resolveCatalogDraft(user: UserPrincipal, lotId: string, in
   const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId }, include: { catalog: { select: { status: true, auctionHouseId: true } }, item: true } });
   if (!lot) throw notFound("הפריט");
   assertHouse(user, lot.catalog.auctionHouseId);
+  await assertLotCatalogEditable(user, lotId);
   if ((await db.lotMember.count({ where: { lotId, removedAt: null } })) > 1) throw new AppError("CONFLICT", "בלוט משולב התיאור המשותף הוא ישות נפרדת ואינו מסונכרן עם ספר בודד.");
   if (!lotOpenForCatalogText(lot)) throw new AppError("CONFLICT", "הפריט כבר הוצע או נמכר, או שהקטלוג בארכיון: התיאור שבקטלוג אינו משתנה.");
   const lastVersion = (await db.lotDescriptionVersion.aggregate({ where: { lotId }, _max: { version: true } }))._max.version ?? 0;

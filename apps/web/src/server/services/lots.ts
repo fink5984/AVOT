@@ -15,6 +15,7 @@ import { assignToCatalog, syncItemCommercial } from "./assignments";
 import { createItemTx, findItemByOpId, itemProgress, setItemCategoryNote, type CategoryProgress } from "./inventory";
 import { locationInclude, locationLabel } from "./location-label";
 import { openNoteCounts } from "./review-notes";
+import { assertLotCatalogEditable } from "./catalog-ownership";
 import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
 import { LOT_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type TextFormat } from "@/lib/rich-text";
@@ -179,6 +180,12 @@ export async function updateLot(user: UserPrincipal, lotId: string, input: z.inf
     if (clash) throw new AppError("CONFLICT", `פריט מספר ${input.lotNumber} כבר קיים בקטלוג (${clash.title})`);
   }
   const { status, requirements, textFormat, ...fields } = input;
+  // the lot's own headline / description (and a combined lot's shared name) belong to the consignor while the consignor manages the text
+  const descChanged = fields.description !== undefined && fields.description !== lot.description;
+  const wouldFormat = nextTextFormat(lot.textFormat, textFormat, { description: fields.description !== undefined ? fields.description : lot.description }, { description: descChanged });
+  const formatChangedHere = wouldFormat !== undefined && JSON.stringify(wouldFormat === Prisma.DbNull ? null : wouldFormat) !== JSON.stringify(lot.textFormat ?? null);
+  const lotTextTouched = (fields.shortDescription !== undefined && fields.shortDescription !== lot.shortDescription) || descChanged || formatChangedHere;
+  if (lotTextTouched) await assertLotCatalogEditable(user, lotId);
   // photography status and requirements belong to the books: a combined lot applies them to every one of its books
   const itemIds = await memberItemIds(lotId);
   const previousStatus = lot.status;

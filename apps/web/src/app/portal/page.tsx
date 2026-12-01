@@ -21,7 +21,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
         <div>
           <h1 className="text-[24px] font-semibold tracking-[-0.02em]">הספרים שלי</h1>
           <p className="mt-1 text-[14px] text-muted">
-            <span className="num">{fmt.num(data.total)}</span> {q ? "תוצאות" : "ספרים"}. פתחו ספר כדי לבדוק ולתקן את הכותרת והתיאור.
+            <span className="num">{fmt.num(data.total)}</span> {q ? "תוצאות" : "ספרים"}. {data.selfManaged ? "פתחו ספר כדי לערוך ולאשר את הכותרת והתיאור." : "פתחו ספר כדי לבדוק ולתקן את הכותרת והתיאור."}
           </p>
         </div>
         <form action="/portal" method="get" role="search" className="relative w-full sm:w-80">
@@ -48,7 +48,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
           )}
         </div>
       ) : (
-        <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {data.books.map((b) => (
             <li key={b.id}>
               <Link href={`/portal/books/${b.id}`} className="card group flex h-full flex-col overflow-hidden transition-shadow hover:shadow-pop" data-testid="portal-book-card">
@@ -59,7 +59,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
                   ) : (
                     <ImageOff className="size-7 text-faint" aria-label="אין תמונה" />
                   )}
-                  <BookStateChip state={b.state} className="absolute start-2 top-2 shadow-card" />
+                  <BookStateChip state={b.state} selfManaged={data.selfManaged} approved={b.approved} className="absolute start-2 top-2 shadow-card" />
                 </div>
                 <div className="flex flex-1 flex-col gap-1 px-4 py-3">
                   <h2 className="line-clamp-2 text-[15px] font-semibold leading-snug">{b.title}</h2>

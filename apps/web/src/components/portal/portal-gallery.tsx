@@ -1,85 +1,90 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, ImageOff, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ImageOff, Maximize2 } from "lucide-react";
+import { ImageViewer, type ViewerItem } from "@/components/image-viewer";
 import { cn } from "@/lib/cn";
 
 type Photo = { id: string; rotation: number; thumbUrl: string; previewUrl: string };
 
-/** The book's photos as they are stored (view only: no upload, delete or reorder). Large image, thumbnails, full screen. */
+/*
+ * The book's photos in the consignor portal: ALL of them, large, in the order and rotation set in the system, each at its
+ * own proportions (nothing is cropped - a tall page stays tall, a wide spread stays wide). View only: no upload, delete,
+ * reorder, rotate or download, and nothing of the internal gallery's management or API (the images come from the portal's
+ * own photo route). A click opens the same full-screen viewer the studio uses: zoom, pan, previous / next, Esc.
+ * Images load lazily, the first ones eagerly.
+ */
+
+/** one photo at its natural proportions; a turned photo (90 / 270) swaps width and height without cropping */
+function Tile({ photo, index, title, eager, onOpen }: { photo: Photo; index: number; title: string; eager: boolean; onOpen: () => void }) {
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const turned = Math.abs(photo.rotation % 180) === 90;
+  // the width : height of what the person SEES (4 : 3 until the image says otherwise)
+  const ratio = dims ? (turned ? dims.h / dims.w : dims.w / dims.h) : 4 / 3;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={`הגדלת תמונה ${index + 1}`}
+      data-testid="portal-photo"
+      className="group relative block w-full overflow-hidden rounded-lg border border-rule bg-stone-2 shadow-card transition-shadow hover:shadow-pop focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+      style={{ aspectRatio: String(ratio) }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={photo.previewUrl}
+        alt={`${title} - תמונה ${index + 1}`}
+        loading={eager ? "eager" : "lazy"}
+        decoding="async"
+        onLoad={(e) => setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+        className={turned ? "absolute max-w-none" : "size-full object-contain"}
+        style={
+          turned
+            ? { left: "50%", top: "50%", width: `${100 / ratio}%`, height: "auto", transform: `translate(-50%, -50%) rotate(${photo.rotation}deg)` }
+            : photo.rotation
+              ? { transform: `rotate(${photo.rotation}deg)` }
+              : undefined
+        }
+      />
+      <span className="num absolute bottom-2 end-2 rounded-full bg-ink/70 px-2 py-0.5 text-[11.5px] text-white">{index + 1}</span>
+      <span className="absolute start-2 top-2 flex size-8 items-center justify-center rounded-full bg-paper/90 opacity-0 shadow-card transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden>
+        <Maximize2 className="size-4" />
+      </span>
+    </button>
+  );
+}
+
 export function PortalGallery({ photos, title }: { photos: Photo[]; title: string }) {
-  const [at, setAt] = useState(0);
-  const [zoom, setZoom] = useState(false);
-  const cur = photos[at];
-  const go = (d: number) => setAt((i) => (i + d + photos.length) % photos.length);
+  const [viewer, setViewer] = useState<number | null>(null);
+  const items = useMemo<ViewerItem[]>(
+    () => photos.map((p, i) => ({ key: p.id, title: `${title} · תמונה ${i + 1} מתוך ${photos.length}`, src: p.previewUrl, rotation: p.rotation, download: null })),
+    [photos, title],
+  );
 
-  useEffect(() => {
-    if (!zoom) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setZoom(false);
-      if (e.key === "ArrowLeft") go(1);
-      if (e.key === "ArrowRight") go(-1);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
-  if (!cur)
+  if (!photos.length)
     return (
-      <div className="card flex aspect-[4/3] flex-col items-center justify-center gap-2 text-faint">
+      <div className="card flex aspect-[16/6] min-h-40 flex-col items-center justify-center gap-2 text-faint" data-testid="portal-gallery">
         <ImageOff className="size-8" />
         <span className="text-[13px]">עדיין אין תמונות לספר</span>
       </div>
     );
-  const rot = (p: Photo) => (p.rotation ? { transform: `rotate(${p.rotation}deg)` } : undefined);
+
   return (
-    <div className="space-y-3" data-testid="portal-gallery">
-      <div className="card relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-stone-2">
-        <button type="button" className="flex size-full items-center justify-center" onClick={() => setZoom(true)} aria-label="הגדלת התמונה">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={cur.previewUrl} alt={`${title} - תמונה ${at + 1} מתוך ${photos.length}`} className="max-h-full max-w-full object-contain" style={rot(cur)} />
-        </button>
-        {photos.length > 1 && (
-          <>
-            <button type="button" onClick={() => go(-1)} className="absolute start-2 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-full bg-paper/90 shadow-card hover:bg-paper" aria-label="התמונה הקודמת">
-              <ChevronRight className="size-5" />
-            </button>
-            <button type="button" onClick={() => go(1)} className="absolute end-2 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-full bg-paper/90 shadow-card hover:bg-paper" aria-label="התמונה הבאה">
-              <ChevronLeft className="size-5" />
-            </button>
-            <span className="num absolute bottom-2 end-2 rounded-full bg-ink/70 px-2 py-0.5 text-[11.5px] text-white">
-              {at + 1}/{photos.length}
-            </span>
-          </>
-        )}
+    <section aria-label="תמונות הספר" data-testid="portal-gallery" data-count={photos.length}>
+      <div className="mb-2 flex items-baseline justify-between gap-3">
+        <h2 className="text-[15px] font-semibold">תמונות הספר</h2>
+        <span className="text-[12.5px] text-muted">
+          <span className="num">{photos.length}</span> {photos.length === 1 ? "תמונה" : "תמונות"} · לחיצה על תמונה מגדילה אותה
+        </span>
       </div>
-      {photos.length > 1 && (
-        <ul className="flex gap-2 overflow-x-auto pb-1" aria-label="תמונות הספר">
-          {photos.map((p, i) => (
-            <li key={p.id} className="shrink-0">
-              <button
-                type="button"
-                onClick={() => setAt(i)}
-                aria-label={`תמונה ${i + 1}`}
-                aria-current={i === at || undefined}
-                className={cn("flex size-16 items-center justify-center overflow-hidden rounded-md border bg-stone-2", i === at ? "border-ink ring-2 ring-ink/15" : "border-rule hover:border-rule-strong")}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={p.thumbUrl} alt="" loading="lazy" className="max-h-full max-w-full object-contain" style={rot(p)} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {zoom && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/90 p-4" role="dialog" aria-modal aria-label="תמונה מוגדלת" onClick={() => setZoom(false)}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={cur.previewUrl} alt="" className="max-h-full max-w-full object-contain" style={rot(cur)} onClick={(e) => e.stopPropagation()} />
-          <button type="button" className="absolute end-4 top-4 flex size-10 items-center justify-center rounded-full bg-paper/90" onClick={() => setZoom(false)} aria-label="סגירה">
-            <X className="size-5" />
-          </button>
-        </div>
-      )}
-    </div>
+      <ul className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        {photos.map((p, i) => (
+          <li key={p.id} className={cn(i === 0 && photos.length > 2 && "sm:col-span-2")}>
+            <Tile photo={p} index={i} title={title} eager={i < 3} onOpen={() => setViewer(i)} />
+          </li>
+        ))}
+      </ul>
+      {viewer !== null && <ImageViewer items={items} index={Math.min(viewer, items.length - 1)} onIndex={setViewer} onClose={() => setViewer(null)} />}
+    </section>
   );
 }

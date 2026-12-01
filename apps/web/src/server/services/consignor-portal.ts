@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
+import { asJson } from "../json";
 import { db, type Tx } from "../db";
 import { AppError, notFound } from "../errors";
 import { audit } from "../audit";
@@ -8,6 +9,9 @@ import type { PortalPrincipal } from "../auth/principal";
 import { hashPassword, passwordProblem, verifyPassword } from "../auth/password";
 import { normalizeQuery } from "@/lib/search-text";
 import type { Segment } from "@/lib/rich-text";
+import { photoReadiness } from "./photo-readiness";
+import { isConsignorManaged } from "./catalog-ownership";
+import { OPEN, bookWhere, ownBook } from "./consignor-scope";
 import { changedFields, formatJson, lotTargetOf, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, textInputSchema, type CatalogText } from "./consignor-text";
 
 /*
@@ -24,25 +28,14 @@ import { changedFields, formatJson, lotTargetOf, normalizeText, officialOf, read
 
 const PAGE_SIZE = 24;
 
-const bookWhere = (p: PortalPrincipal, extra: Prisma.InventoryItemWhereInput = {}): Prisma.InventoryItemWhereInput => ({
-  organizationId: p.organizationId,
-  consignorId: p.consignorId,
-  deletionRequestedAt: null,
-  ...extra,
-});
-
-/** The book, if (and only if) it is this consignor's. Locks the row when called inside a transaction that writes. */
-async function ownBook(p: PortalPrincipal, itemId: string, tx: Tx = db, lock = false) {
-  if (!/^[0-9a-f-]{36}$/i.test(itemId)) throw notFound("הספר");
-  if (lock) await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
-  const item = await tx.inventoryItem.findFirst({ where: bookWhere(p, { id: itemId }) });
-  if (!item) throw notFound("הספר");
-  return item;
-}
-
 const photoUrl = (id: string, kind: "thumb" | "preview", v: string) => `/api/portal/photos/${id}/${kind}?v=${encodeURIComponent(v)}`;
 
-const OPEN = ["SUBMITTED", "IN_REVIEW"] as const;
+/*
+ * The ONE write of the book itself that the portal reaches is the consignor's own final approval (self-managed catalog
+ * content); it lives in its own narrow module and returns only a version and a date, never a book row.
+ */
+export { finalizeBook, finalizeSchema } from "./consignor-self-approval";
+
 export type PortalBookState = "none" | "draft" | "submitted" | "in_review" | "approved" | "partially_approved" | "rejected";
 
 /** "הספרים שלי": the consignor's books, newest first, searchable by name / headline / inventory number. */
@@ -79,6 +72,11 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
     }),
   ]);
   const ids = rows.map((r) => r.id);
+  const [selfManaged, approvedRows] = await Promise.all([
+    isConsignorManaged(p.organizationId, p.consignorId),
+    db.inventoryItem.findMany({ where: { id: { in: ids }, reviewStatus: "APPROVED" }, select: { id: true } }),
+  ]);
+  const approvedIds = new Set(approvedRows.map((r) => r.id));
   const [drafts, requests] = await Promise.all([
     db.consignorEditDraft.findMany({ where: { inventoryItemId: { in: ids }, consignorId: p.consignorId }, select: { inventoryItemId: true, updatedAt: true } }),
     db.consignorChangeRequest.findMany({
@@ -94,6 +92,8 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
     total,
     page,
     pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+    /** "ניהול עצמאי": the consignor edits and approves the text alone (no request to the staff) */
+    selfManaged,
     books: rows.map((r) => {
       const req = latest.get(r.id);
       const open = req && (OPEN as readonly string[]).includes(req.status);
@@ -108,6 +108,8 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
         thumbUrl: a ? photoUrl(a.id, "thumb", a.updatedAt.toISOString()) : null,
         rotation: a?.rotation ?? 0,
         state,
+        /** the details are approved (by the consignor, or by the staff) */
+        approved: approvedIds.has(r.id),
         /** when the last decision was made (approved / rejected) */
         decidedAt: !open && req?.decidedAt ? req.decidedAt.toISOString() : null,
       };
@@ -131,7 +133,9 @@ export async function getMyBook(p: PortalPrincipal, itemId: string) {
     db.consignorChangeRequest.findMany({ where: { inventoryItemId: item.id, consignorId: p.consignorId }, orderBy: { submittedAt: "desc" }, take: 20 }),
   ]);
   const official = officialOf(item);
+  const [selfManaged, gate] = await Promise.all([isConsignorManaged(p.organizationId, p.consignorId), photoReadiness(item.id, db, { action: "approve" })]);
   const open = requests.find((r) => (OPEN as readonly string[]).includes(r.status)) ?? null;
+  const draftText: CatalogText | null = draft ? { headline: draft.headline, description: draft.description, format: readSegments(draft.format) } : null;
   const draftBase: CatalogText | null = draft ? { headline: draft.baseHeadline, description: draft.baseDescription, format: readSegments(draft.baseFormat) } : null;
   return {
     book: {
@@ -143,6 +147,18 @@ export async function getMyBook(p: PortalPrincipal, itemId: string) {
     photos: assets.map((a) => ({ id: a.id, rotation: a.rotation, thumbUrl: photoUrl(a.id, "thumb", a.updatedAt.toISOString()), previewUrl: photoUrl(a.id, a.previewKey ? "preview" : "thumb", a.updatedAt.toISOString()) })),
     official: textDto(official),
     officialVersion: item.detailsVersion,
+    /** "ניהול עצמאי של תוכן קטלוגי": the page offers "שמירה כטיוטה" and "אישור סופי" instead of "שליחה לאישור" */
+    selfManaged,
+    /** the approval of the details: shown as a plain state (never who from the staff approved) */
+    approval: {
+      approved: item.reviewStatus === "APPROVED",
+      approvedAt: item.reviewStatus === "APPROVED" ? (item.approvedAt?.toISOString() ?? null) : null,
+      /** a draft exists that is not the official text yet: the book is approved, but not this text */
+      draftPending: !!draftText && changedFields(official, draftText).length > 0,
+    },
+    /** why the final approval is not possible now (photography not complete); null = it is */
+    approveBlock: gate.reason,
+    aiBusy: item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING",
     draft: draft
       ? {
           ...textDto({ headline: draft.headline, description: draft.description, format: readSegments(draft.format) }),
@@ -244,6 +260,9 @@ export async function submitDraft(p: PortalPrincipal, itemId: string, input: { r
     const draft = await tx.consignorEditDraft.findUnique({ where: { inventoryItemId_consignorId: { inventoryItemId: item.id, consignorId: p.consignorId } } });
     if (!draft) throw new AppError("VALIDATION", "אין טיוטה לשליחה: עדיין לא בוצעו שינויים בספר הזה.");
     if (draft.revision !== input.revision) throw new AppError("CONFLICT", "הטיוטה עודכנה בינתיים. רעננו את הדף ובדקו את הנוסח לפני השליחה.", { code: "STALE_DRAFT" });
+    if (await isConsignorManaged(p.organizationId, p.consignorId, tx)) {
+      throw new AppError("CONFLICT", "התוכן הקטלוגי שלכם מנוהל באופן עצמאי: אין שליחה לאישור של צוות אבות. אפשר לשמור כטיוטה או לאשר סופית.", { code: "SELF_MANAGED" });
+    }
     const open = await tx.consignorChangeRequest.findFirst({ where: { inventoryItemId: item.id, status: { in: [...OPEN] } }, select: { id: true } });
     if (open) throw new AppError("CONFLICT", "כבר נשלחה בקשה לספר הזה והיא ממתינה לטיפול.", { code: "LOCKED" });
     const base: CatalogText = { headline: draft.baseHeadline, description: draft.baseDescription, format: readSegments(draft.baseFormat) };

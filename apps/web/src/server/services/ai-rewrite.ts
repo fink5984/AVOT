@@ -23,6 +23,7 @@ import { itemTextFormatSchema } from "@/lib/rich-text";
 import { aiValuesOf, AiRunFailed, markFailed, omitPrice, REWRITE_KIND, RunContext } from "./ai-analysis";
 import { getItemOrThrow, updateItem } from "./inventory";
 import { ensureCurrentSaved } from "./item-versions-store";
+import { assertBookCatalogEditable } from "./catalog-ownership";
 
 /*
  * "הוספת מידע ותיקון ממוקד ב-AI" as a SERVER-SIDE background job (same Job + worker as the first analysis).
@@ -67,6 +68,7 @@ export async function requestRewrite(user: UserPrincipal, itemId: string, input:
   const item = await getItemOrThrow(user.organizationId, itemId);
   if (item.deletionRequestedAt) throw new AppError("CONFLICT", "הספר ממתין למחיקה");
   if (!input.additions) throw new AppError("VALIDATION", "יש לכתוב את המידע להוספה או את התיקון המבוקש");
+  await assertBookCatalogEditable(user, itemId);
   const settings = await getAiSettings(user.organizationId);
   const provider = activeProvider(settings.cfg);
   if (isActive(item.aiStatus)) throw new AppError("CONFLICT", "פעולת AI כבר פעילה על הפריט. אפשר להוסיף מידע בסיומה.");
@@ -350,6 +352,7 @@ export async function applyRewriteProposal(user: UserPrincipal, runId: string) {
   if (run.status !== "COMPLETED" || result?.outcome !== "conflict" || !result.ops) throw new AppError("CONFLICT", "אין הצעה ממתינה בפעולה זו");
   if (run.applied) throw new AppError("CONFLICT", "ההצעה כבר הוחלה");
   if (run.restoredAt) throw new AppError("CONFLICT", "ההצעה בוטלה");
+  await assertBookCatalogEditable(user, run.inventoryItemId);
   const item = await getItemOrThrow(user.organizationId, run.inventoryItemId);
   if (isActive(item.aiStatus)) throw new AppError("CONFLICT", "פעולת AI פעילה על הפריט. אפשר להחיל בסיומה.");
   const outcome = applyOps(rewriteValues(item), result.ops);
@@ -388,6 +391,7 @@ export async function undoRewrite(user: UserPrincipal, runId: string) {
   const snap = run.snapshot as { values?: Record<string, string | null>; textFormat?: Prisma.JsonValue | null } | null;
   if (run.status !== "COMPLETED" || !appliedRec?.fields || !snap?.values) throw new AppError("CONFLICT", "לפעולה זו אין מה לבטל");
   if (run.restoredAt) throw new AppError("CONFLICT", "הפעולה כבר בוטלה");
+  await assertBookCatalogEditable(user, run.inventoryItemId);
   const item = await getItemOrThrow(user.organizationId, run.inventoryItemId);
   if (isActive(item.aiStatus)) throw new AppError("CONFLICT", "פעולת AI פעילה על הפריט. אפשר לבטל בסיומה.");
   const patch: Record<string, string | null> = {};

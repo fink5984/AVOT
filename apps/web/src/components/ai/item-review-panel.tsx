@@ -151,11 +151,13 @@ export function ItemReviewPanel({
   canEdit,
   canReview,
   canApprove,
-  canRestore,
-  canRewrite = false,
-  canApply = false,
+  canRestore: canRestoreRaw,
+  canRewrite: canRewriteRaw = false,
+  canApply: canApplyRaw = false,
   openNotes = 0,
   approveBlock = null,
+  catalogLock = null,
+  consignorManaged = null,
   inventoryNumber,
   consignor: serverConsignor,
   summary,
@@ -182,6 +184,10 @@ export function ItemReviewPanel({
   openNotes?: number;
   /** photography is not complete (the sentence): the final approval is not possible yet */
   approveBlock?: string | null;
+  /** "ניהול עצמאי של תוכן קטלוגי": the consignor manages the headline and description and this person is not an admin (the sentence to show) */
+  catalogLock?: string | null;
+  /** the book's catalog content is managed by its consignor (for everybody, admin included): the state to show */
+  consignorManaged?: { state: "pending" | "approved_by_consignor" | "approved"; draftPending: boolean } | null;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -505,6 +511,11 @@ export function ItemReviewPanel({
     return { confidence: x.confidence, source: x.source, imageIds: x.imageIds, note: x.note, status: x.status };
   };
   const editable = canEdit;
+  // the consignor manages the catalog content: this person (not an admin) reads the headline and description, never edits them
+  const canRestore = canRestoreRaw && !catalogLock;
+  const canRewrite = canRewriteRaw && !catalogLock;
+  const canApply = canApplyRaw && !catalogLock;
+  const catalogReadOnly = (f: ReviewField) => !!catalogLock && (f === "catalogHeadline" || f === "catalogDescription");
   const latestCompleted = ai.runs.find((r) => r.status === "COMPLETED" && !r.restoredAt && r.applied);
 
   // one line per distinct remark (runs saved before the server-side dedupe can repeat a remark per field)
@@ -592,14 +603,14 @@ export function ItemReviewPanel({
             rows={opts.rows}
             maxLength={MAX[f]}
             value={segmentsFor(values[f], formats[f])}
-            disabled={!editable}
+            disabled={!editable || catalogReadOnly(f)}
             onChange={(segs) => changeRich(f, segs)}
             className={cn(dirty.current[f] !== undefined && "ring-1 ring-warn/40")}
           />
         ) : opts.rows ? (
-          <Textarea {...p} rows={opts.rows} maxLength={MAX[f]} value={values[f] ?? ""} readOnly={!editable} onChange={(e) => change(f, e.target.value as ReviewValues[typeof f])} onBlur={() => void flush()} className={cn(dirty.current[f] !== undefined && "ring-1 ring-warn/40")} />
+          <Textarea {...p} rows={opts.rows} maxLength={MAX[f]} value={values[f] ?? ""} readOnly={!editable || catalogReadOnly(f)} onChange={(e) => change(f, e.target.value as ReviewValues[typeof f])} onBlur={() => void flush()} className={cn(dirty.current[f] !== undefined && "ring-1 ring-warn/40")} />
         ) : (
-          <Input {...p} maxLength={MAX[f]} value={values[f] ?? ""} readOnly={!editable} onChange={(e) => change(f, e.target.value as ReviewValues[typeof f])} onBlur={() => void flush()} className={cn(dirty.current[f] !== undefined && "ring-1 ring-warn/40")} />
+          <Input {...p} maxLength={MAX[f]} value={values[f] ?? ""} readOnly={!editable || catalogReadOnly(f)} onChange={(e) => change(f, e.target.value as ReviewValues[typeof f])} onBlur={() => void flush()} className={cn(dirty.current[f] !== undefined && "ring-1 ring-warn/40")} />
         )
       }
     </Field>
@@ -634,6 +645,19 @@ export function ItemReviewPanel({
           </span>
         )}
       </div>
+      {consignorManaged && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]" data-testid="consignor-managed">
+          <span className="rounded bg-info-soft px-1.5 py-0.5 font-medium text-info">תוכן בניהול עצמאי של המפקיד</span>
+          {consignorManaged.state === "pending" && <span className="text-ink-2" data-testid="consignor-managed-state">ממתין לאישור המפקיד</span>}
+          {consignorManaged.state === "approved_by_consignor" && <span className="text-green-2" data-testid="consignor-managed-state">אושר סופית על ידי המפקיד</span>}
+          {consignorManaged.draftPending && <span className="text-warn">קיימת טיוטה של המפקיד שטרם אושרה (הנוסח המאושר בתוקף)</span>}
+        </div>
+      )}
+      {catalogLock && (
+        <p className="mt-1.5 text-[12.5px] text-ink-2" role="note" data-testid="catalog-lock">
+          {catalogLock}
+        </p>
+      )}
       <ul className="mt-1 space-y-0.5 text-[12.5px] text-ink-2">
         {summary.lastEditBy && (
           <li>

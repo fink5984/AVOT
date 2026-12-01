@@ -11,14 +11,15 @@ import { canSeeHouse } from "../auth/houses";
 import { changeStatus } from "./item-status";
 import { locationLabel, locationInclude } from "./location-label";
 import { requireConsignor } from "./consignors";
-import { changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from "./item-review";
+import { approveByConsignor, changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from "./item-review";
+import { assertBookCatalogEditable, assertConsignorCatalogEditable } from "./catalog-ownership";
 import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { openChangeRequests } from "./consignor-text";
 import { photoReadinessMany } from "./photo-readiness";
 import { recordEdit, saveVersion, type VersionSource } from "./item-versions-store";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
-import { ITEM_FORMAT_FIELDS, formatToStore, itemTextFormatSchema, readTextFormat, type TextFormat } from "@/lib/rich-text";
+import { ITEM_FORMAT_FIELDS, formatToStore, itemTextFormatSchema, readTextFormat, sameSegments, type TextFormat } from "@/lib/rich-text";
 
 const optionalText = (max: number) => z.string().trim().max(max).nullish().transform((v) => (v ? v : null));
 const optionalMm = z.number().int().min(1).max(5000).nullish();
@@ -86,6 +87,8 @@ export async function createItemTx(
   opts: { requirements?: CategoryRequirements } = {},
 ) {
   const consignorId = await requireConsignor(tx, principal.organizationId, input.consignorId);
+  // a new book arrives without a catalog text from anybody but the consignor / an admin when the consignor manages that text
+  if (input.catalogHeadline || input.catalogDescription) await assertConsignorCatalogEditable(principal, consignorId, tx);
   const serial = await allocateSerial(tx, principal.organizationId);
   const inventoryNumber = formatInventoryNumber(serial);
   const barcode = input.barcode ?? inventoryNumber;
@@ -221,6 +224,11 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
    * the final-approval permission (item.review.approve) and whose user explicitly approved exactly these values.
    */
   reapprove?: { reason: string; refType: string; refId?: string };
+  /**
+   * The consignor's own final approval (portal, "ניהול עצמאי"): the write is allowed although the consignor manages the text,
+   * and the same transaction approves the details at the new version, in the consignor's name (item-review.ts approveByConsignor).
+   */
+  selfApprove?: { reason: string; refId?: string };
   /** added to the "inventory.updated" audit entry (e.g. the consignor request id) */
   auditData?: Record<string, unknown>;
   /** "גרסאות הספר": what the saved version says this change was (default: from `source`) */
@@ -256,6 +264,12 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
   const material = changedMaterialFields(item, fields);
   const format = nextItemTextFormat(item, givenFormat, fields);
   const catalogEdited = (input.catalogHeadline !== undefined || input.catalogDescription !== undefined) && material.some((f) => f === "catalogHeadline" || f === "catalogDescription");
+  // the catalog headline / description (text or its bold / underline / colour) belong to the consignor when the consignor manages them
+  const descBefore = readTextFormat(item.textFormat, ITEM_FORMAT_FIELDS).catalogDescription ?? null;
+  const descAfter = format === undefined ? descBefore : format === Prisma.DbNull ? null : ((format as TextFormat).catalogDescription ?? null);
+  const descFormatChanged = !(!descBefore?.length && !descAfter?.length) && !(descBefore?.length && descAfter?.length && sameSegments(descBefore, descAfter));
+  const touchesCatalog = material.some((f) => f === "catalogHeadline" || f === "catalogDescription") || descFormatChanged;
+  if (touchesCatalog && !opts.selfApprove) await assertBookCatalogEditable(user, id);
   const updated = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${id}::uuid FOR UPDATE`;
     if (opts.expectedVersion !== undefined) {
@@ -280,7 +294,9 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
       await recordEdit(tx, u, { userId: user.userId, source: opts.versionSource ?? (opts.source === "ai" ? "ai_addition" : opts.source === "consignor" ? "consignor" : "manual"), meta: opts.versionMeta });
     }
     const review =
-      opts.reapprove && item.reviewStatus === "APPROVED" && material.length
+      opts.selfApprove
+        ? await approveByConsignor(tx, user, id, opts.selfApprove)
+        : opts.reapprove && item.reviewStatus === "APPROVED" && material.length
         ? await reapproveAfterEdit(tx, user, { id, approvedVersion: item.approvedVersion, approvedById: item.approvedById, approvedAt: item.approvedAt }, u.detailsVersion, material, opts.reapprove)
         : await reviewAfterHumanEdit(tx, user, item, material);
     if (review) Object.assign(u, await tx.inventoryItem.findUniqueOrThrow({ where: { id }, select: { reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true } }));
