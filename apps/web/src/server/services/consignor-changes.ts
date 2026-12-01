@@ -9,6 +9,7 @@ import type { UserPrincipal } from "../auth/principal";
 import { canUser } from "../auth/permissions";
 import { segmentsSchema, readTextFormat, type Segment, type TextFormat } from "@/lib/rich-text";
 import { normalizeQuery } from "@/lib/search-text";
+import { photoReadiness } from "./photo-readiness";
 import { getItemOrThrow, updateItem } from "./inventory";
 import { FIELDS, FIELD_LABEL, formatJson, lotTargetOf, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, type CatalogText, type ConsignorField, type LotTarget } from "./consignor-text";
 
@@ -262,7 +263,9 @@ export async function decide(user: UserPrincipal, requestId: string, input: z.in
   const writeLot = !!input.updateLotText && target.kind === "single" && target.open && !target.synced;
   if (input.updateLotText && !writeLot) throw new AppError("VALIDATION", "אין נוסח ייעודי פתוח לעדכון בקטלוג (הספר אינו בלוט רגיל פתוח, או שהנוסח בקטלוג כבר זהה לנוסח הספר).");
 
-  const keepApproval = item.reviewStatus === "APPROVED" && canUser(user, "item.review.approve");
+  // an approved book stays approved with the consignor's correction only while its photography is still complete: otherwise
+  // the approval is withdrawn like for any other edit (the decision itself is never blocked)
+  const keepApproval = item.reviewStatus === "APPROVED" && canUser(user, "item.review.approve") && (await photoReadiness(item.id, db, { action: "approve" })).ready;
   const review: DecisionRecord["review"] = !changesOfficial ? "unchanged" : item.reviewStatus === "APPROVED" ? (keepApproval ? "kept_approved" : "approval_withdrawn") : item.reviewStatus === "PENDING_REVIEW" ? "review_started" : "unchanged";
 
   if (!changesOfficial) {

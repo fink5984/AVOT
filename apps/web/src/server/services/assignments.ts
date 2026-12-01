@@ -11,6 +11,7 @@ import { changeStatus } from "./item-status";
 import { getItemOrThrow } from "./inventory";
 import { recordPriceEvent } from "./lot-pricing";
 import { activeLotOfItem, addFounderMember, memberItemIds, setMembersActive } from "./lot-members";
+import { assertPhotosReady } from "./photo-readiness";
 import { ITEM_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type Segment, type TextFormat } from "@/lib/rich-text";
 
 /*
@@ -103,6 +104,8 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
   const result = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "Catalog" WHERE id = ${catalog.id}::uuid FOR UPDATE`;
+    // "לא ניתן לשייך את הספר לקטלוג לפני השלמת הצילום": checked with the book locked, for one book and for every book of a bulk assignment
+    await assertPhotosReady(itemId, tx, { action: "assign" });
     const activeMember = await tx.lotMember.findFirst({
       where: { inventoryItemId: itemId, isActive: true, removedAt: null },
       include: { lot: { include: { catalog: { include: { auctionHouse: true } } } } },

@@ -37,6 +37,8 @@ export interface ItemActionsSubject {
   approverEmail?: string;
   /** why "sold in the old system" is not possible for this book (explained on click); null when possible */
   legacyBlock?: string | null;
+  /** photography not complete: why the book cannot be assigned to a catalog (the sentence); null = it can */
+  photoGate?: string | null;
 }
 
 export interface ItemActionsPerms {
@@ -177,7 +179,7 @@ export function InventoryItemActions({ subject, perms, context }: { subject: Ite
           </IconButton>
         )}
         {perms.assign && !sold && (
-          <IconButton label={subject.assignment ? "שינוי שיוך לקטלוג" : "שייך לקטלוג"} size={size} onClick={() => setAssign(true)}>
+          <IconButton label={subject.photoGate ?? (subject.assignment ? "שינוי שיוך לקטלוג" : "שייך לקטלוג")} size={size} disabled={!!subject.photoGate} onClick={() => setAssign(true)} data-photo-gate={subject.photoGate ? "1" : undefined}>
             <Gavel />
           </IconButton>
         )}

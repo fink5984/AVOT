@@ -21,6 +21,7 @@ import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { BookHistory } from "@/components/inventory/book-history";
 import { SalePanel } from "@/components/sales/sale-panel";
 import { legacySaleBlockReason } from "@/server/services/legacy-sales";
+import { photoReadiness } from "@/server/services/photo-readiness";
 
 export async function generateMetadata({ params }: { params: Promise<{ itemId: string }> }) {
   const { itemId } = await params;
@@ -101,6 +102,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
                 ai: { aiStatus: item.aiStatus, hasAiResult: item.aiCompletedAt !== null, aiError: item.aiError, photoStatus: item.photoStatus },
                 approverEmail: can(user.role, "ai.reanalyze.approve") ? user.email : undefined,
                 legacyBlock: can(user.role, "sale.legacy") ? await legacySaleBlockReason(db, user.organizationId, item.id) : null,
+                photoGate: (await photoReadiness(item.id, db, { action: "assign" })).reason,
               }}
               perms={{ ...perms, relocate: perms.move, fulfil: can(user.role, "pick.fulfil"), delete: can(user.role, "inventory.delete"), ai: can(user.role, "ai.analyze"), legacy: can(user.role, "sale.legacy") }}
             />

@@ -30,8 +30,8 @@ export interface LotBook {
 
 interface Candidates {
   consignorId: string | null;
-  lots: { lotId: string; lotNumber: number; item: { id: string; inventoryNumber: string; title: string; author: string | null; photoCount: number; primaryAssetId: string | null } }[];
-  items: { id: string; inventoryNumber: string; title: string; author: string | null; photoCount: number; primaryAssetId: string | null }[];
+  lots: { lotId: string; lotNumber: number; item: { id: string; inventoryNumber: string; title: string; author: string | null; photoCount: number; primaryAssetId: string | null; photoGate: string | null } }[];
+  items: { id: string; inventoryNumber: string; title: string; author: string | null; photoCount: number; primaryAssetId: string | null; photoGate: string | null }[];
 }
 
 /**
@@ -271,15 +271,16 @@ function AddBookDialog({ open, onClose, lotId }: { open: boolean; onClose: () =>
     }
   }
 
-  const row = (kind: "lots" | "items", id: string, title: string, num: string, extra?: string) => (
-    <label key={`${kind}-${id}`} className={cn("flex cursor-pointer items-center gap-3 px-3.5 py-2.5 text-[13.5px] hover:bg-stone-2", picked[kind].has(id) && "bg-accent-soft/50")}>
-      <input type="checkbox" checked={picked[kind].has(id)} onChange={() => flip(kind, id)} className="size-4 accent-[var(--color-ink)]" />
+  const row = (kind: "lots" | "items", id: string, title: string, num: string, extra?: string, gate?: string | null) => (
+    <label key={`${kind}-${id}`} title={gate ?? undefined} data-photo-gate={gate ? "1" : undefined} className={cn("flex items-center gap-3 px-3.5 py-2.5 text-[13.5px]", gate ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-stone-2", picked[kind].has(id) && "bg-accent-soft/50")}>
+      <input type="checkbox" checked={picked[kind].has(id)} disabled={!!gate} onChange={() => flip(kind, id)} className="size-4 accent-[var(--color-ink)]" />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{title}</span>
         <span className="block truncate text-[12.5px] text-muted">
           <span className="num font-mono text-[11.5px]">{num}</span>
           {extra && <span> · {extra}</span>}
         </span>
+        {gate && <span className="block text-[12px] text-warn">לא ניתן להוסיף ללוט משולב לפני השלמת הצילום</span>}
       </span>
     </label>
   );
@@ -300,9 +301,9 @@ function AddBookDialog({ open, onClose, lotId }: { open: boolean; onClose: () =>
         ) : (
           <div className="divide-y divide-rule">
             {data.lots.length > 0 && <div className="bg-stone px-3.5 py-1.5 text-[12px] font-medium text-muted">פריטים באותו קטלוג (יאוחדו ללוט)</div>}
-            {data.lots.map((l) => row("lots", l.lotId, l.item.title, l.item.inventoryNumber, `פריט ${l.lotNumber}`))}
+            {data.lots.map((l) => row("lots", l.lotId, l.item.title, l.item.inventoryNumber, `פריט ${l.lotNumber}`, l.item.photoGate))}
             {data.items.length > 0 && <div className="bg-stone px-3.5 py-1.5 text-[12px] font-medium text-muted">ספרים שאינם בקטלוג פעיל</div>}
-            {data.items.map((i) => row("items", i.id, i.title, i.inventoryNumber, i.author ?? undefined))}
+            {data.items.map((i) => row("items", i.id, i.title, i.inventoryNumber, i.author ?? undefined, i.photoGate))}
           </div>
         )}
       </div>

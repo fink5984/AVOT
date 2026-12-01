@@ -1,17 +1,32 @@
 /*
- * Photography gate of AI analysis. An analysis reads the book's photos, so it may start only when the photography of the
- * book is finished. The photo count says nothing about that: the official photography status does (the same LotStatus
- * values the capture workflow uses - no status of its own).
+ * The photography rule of the system. A book whose photography is not finished may be received, typed in, edited, saved
+ * as a draft and photographed - and nothing more: it cannot get its details finally approved, cannot be assigned to a
+ * catalog, cannot join a combined lot and cannot be analysed by the AI from its photos. The photo count says nothing
+ * about it: the official photography status does (the same LotStatus values the capture workflow uses - no status of
+ * its own), together with the real state of the files (see server/services/photo-readiness.ts):
  *
  *   NOT_STARTED / IN_PROGRESS / PENDING_REVIEW / NEEDS_RESHOOT → not allowed
- *   COMPLETED                                                  → allowed (when no upload / image processing is still running)
+ *   COMPLETED                                                  → allowed when, besides, a valid photo exists (its main file
+ *                                                                uploaded and verified), no upload / image processing is
+ *                                                                still running and no capture session is active on the book
  *
  * PENDING_REVIEW is "photography done, waiting for somebody to confirm the series is complete": until it is confirmed
- * (COMPLETED) the series is not final. This file is shared by the server (the real enforcement) and the buttons (to
- * explain why they are disabled); it must stay free of server-only imports.
+ * (COMPLETED) the series is not final. The rule is the same for every action (and for an admin too); only the sentence
+ * differs. This file is shared by the server (the real enforcement) and the buttons (to explain why they are disabled);
+ * it must stay free of server-only imports.
  */
 
-export const PHOTO_GATE_MESSAGE = "לא ניתן לבצע ניתוח AI לפני השלמת צילום הספר.";
+export type PhotoGateAction = "ai" | "approve" | "assign" | "combine";
+
+export const PHOTO_GATE_MESSAGES: Record<PhotoGateAction, string> = {
+  ai: "לא ניתן לבצע ניתוח AI לפני השלמת צילום הספר.",
+  approve: "לא ניתן לאשר את פרטי הספר לפני השלמת הצילום.",
+  assign: "לא ניתן לשייך את הספר לקטלוג לפני השלמת הצילום.",
+  combine: "לא ניתן להוסיף את הספר ללוט משולב לפני השלמת הצילום.",
+};
+
+/** the sentence of the analysis (kept: the first user of the rule) */
+export const PHOTO_GATE_MESSAGE = PHOTO_GATE_MESSAGES.ai;
 
 const REASON: Record<string, string> = {
   NOT_STARTED: "הספר טרם צולם",
@@ -21,7 +36,13 @@ const REASON: Record<string, string> = {
 };
 
 /** null = photography is complete; otherwise the full sentence the UI / API shows. */
-export function photoGateBlock(photoStatus: string | null | undefined): string | null {
+export function photoGateBlock(photoStatus: string | null | undefined, action: PhotoGateAction = "ai"): string | null {
   if (!photoStatus || photoStatus === "COMPLETED") return null;
-  return `${PHOTO_GATE_MESSAGE} (${REASON[photoStatus] ?? "הצילום לא הושלם"})`;
+  return `${PHOTO_GATE_MESSAGES[action]} (${REASON[photoStatus] ?? "הצילום לא הושלם"})`;
+}
+
+/** The short reason shown on a disabled picker row / button ("הספר טרם צולם"), without the action sentence. */
+export function photoGateShortReason(photoStatus: string | null | undefined): string | null {
+  if (!photoStatus || photoStatus === "COMPLETED") return null;
+  return REASON[photoStatus] ?? "הצילום לא הושלם";
 }

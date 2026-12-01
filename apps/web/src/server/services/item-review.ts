@@ -10,6 +10,7 @@ import { getItemOrThrow } from "./inventory";
 import { AI_WRITABLE, FIELD_LABEL, type AiWritable } from "../ai/mapper";
 import { sameText } from "../ai/text";
 import { saveVersion } from "./item-versions-store";
+import { assertPhotosReady } from "./photo-readiness";
 
 /*
  * "מצב פרטי הפריט" - the human review of an item's details. Separate from photo, physical, commercial status and
@@ -64,6 +65,8 @@ export async function reapproveAfterEdit(
   ref: { reason: string; refType: string; refId?: string },
 ) {
   if (!canUser(user, "item.review.approve")) throw forbidden();
+  // the same photography rule as the first approval: a book whose photography is not finished is never (re-)approved
+  await assertPhotosReady(item.id, tx, { action: "approve" });
   const now = new Date();
   const org = await tx.inventoryItem.update({ where: { id: item.id }, data: { approvedVersion: newVersion, approvedAt: now, approvedById: user.userId, reviewChangedAt: now, reviewChangedById: user.userId } });
   // "גרסאות הספר": the newly approved state, as it is now
@@ -109,6 +112,8 @@ export async function approveReview(user: UserPrincipal, itemId: string, input: 
     if (item.detailsVersion !== input.detailsVersion) throw new AppError("CONFLICT", "פרטי הפריט השתנו מאז שנטענו (ניתוח AI או משתמש אחר). רעננו את הדף ובדקו שוב לפני האישור.");
     if (item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING") throw new AppError("CONFLICT", "ניתוח AI פעיל על הפריט. אפשר לאשר אחרי שיסתיים.");
     if (item.reviewStatus === "APPROVED") return { reviewStatus: "APPROVED" as const };
+    // the photography rule, inside the transaction with the book locked: photography re-opened a moment ago cannot slip through
+    await assertPhotosReady(itemId, tx, { action: "approve" });
     await changeStatus(tx, user, itemId, "REVIEW", "APPROVED", { reason: "סיום בדיקה ואישור", refType: "review" });
     await tx.inventoryItem.update({ where: { id: itemId }, data: { approvedVersion: item.detailsVersion } });
     // "גרסאות הספר": exactly what was approved (values + formatting), so it can be viewed and brought back later

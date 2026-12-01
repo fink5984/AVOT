@@ -9,6 +9,7 @@ import { asJson } from "../json";
 import type { Principal, UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
 import { money, recordPriceEvent } from "./lot-pricing";
+import { assertAllPhotosReady, photoReadinessMany } from "./photo-readiness";
 import { parseUsd } from "@/lib/money";
 import { Prisma as PrismaNs } from "@prisma/client";
 
@@ -386,6 +387,8 @@ export async function mergeLots(user: UserPrincipal, raw: MergeInput) {
         if (why) throw new AppError("CONFLICT", why);
       }
       assertSameConsignor(items);
+      // a combined lot is a catalog assignment: every book has to be fully photographed
+      await assertAllPhotosReady(items.map((i) => i.id), tx, { action: "combine" });
 
       const keeper = lots.find((l) => l.id === input.keepLotId)!;
       const others = lots.filter((l) => l.id !== keeper.id);
@@ -474,7 +477,10 @@ export async function lotCandidates(user: UserPrincipal, lotId: string, q?: stri
     take: 100,
     select: itemSelect,
   });
-  return { consignorId, lots, items };
+  // a book whose photography is not complete cannot join a combined lot: shown, but not selectable
+  const gate = await photoReadinessMany([...lots.map((l) => l.item.id), ...items.map((i) => i.id)], db, { action: "combine" });
+  const gated = <T extends { id: string }>(i: T) => ({ ...i, photoGate: gate.get(i.id)?.reason ?? null });
+  return { consignorId, lots: lots.map((l) => ({ ...l, item: gated(l.item) })), items: items.map(gated) };
 }
 
 /** "הוסף ספר ללוט": absorbs same-catalog single-book lots and/or assigns unassigned books into an existing lot. */
@@ -522,6 +528,8 @@ export async function addBooksToLot(user: UserPrincipal, lotId: string, raw: z.i
         if (w) throw new AppError("CONFLICT", w);
       }
       assertSameConsignor(all);
+      // the books joining the lot (new ones, and the lots absorbed into it) must be fully photographed; the lot's present books are not re-judged
+      await assertAllPhotosReady([...absorbedMembers.map((m) => m.item.id), ...fresh.map((i) => i.id)], tx, { action: "combine" });
       const finalIds = await absorb(tx, user, keeper, head.catalog, others, itemIds, "ADD");
       if (others.length) await compactLotNumbers(tx, head.catalogId);
       return { lotId, itemIds: finalIds };
@@ -783,6 +791,7 @@ export async function moveCombinedLot(user: UserPrincipal, lot: Lot, target: { i
       if (target.status === "ARCHIVED") throw new AppError("CONFLICT", "הקטלוג בארכיון — לא ניתן לשייך אליו ספרים");
       const picks = await openPickItemIds(tx, present.map((m) => m.inventoryItemId));
       if (picks.size) throw new AppError("CONFLICT", "לאחד הספרים יש משימת ליקוט פעילה - לא ניתן להעביר את הלוט");
+      await assertAllPhotosReady(present.map((m) => m.inventoryItemId), tx, { action: "assign" });
       const agg = await tx.lot.aggregate({ where: { catalogId: target.id }, _max: { lotNumber: true, sortOrder: true } });
       const number = lotNumber ?? (agg._max.lotNumber ?? 0) + 1;
       const clash = await tx.lot.findUnique({ where: { catalogId_lotNumber: { catalogId: target.id, lotNumber: number } }, select: { title: true } });

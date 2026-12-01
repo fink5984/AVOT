@@ -155,6 +155,7 @@ export function ItemReviewPanel({
   canRewrite = false,
   canApply = false,
   openNotes = 0,
+  approveBlock = null,
   inventoryNumber,
   consignor: serverConsignor,
   summary,
@@ -179,6 +180,8 @@ export function ItemReviewPanel({
   canApply?: boolean;
   /** open "הערות לבדיקה" of this book: the approver is told before the final approval (never a block) */
   openNotes?: number;
+  /** photography is not complete (the sentence): the final approval is not possible yet */
+  approveBlock?: string | null;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -774,7 +777,7 @@ export function ItemReviewPanel({
               </Button>
             )}
             {canApprove && !approved && (
-              <Button variant="primary" icon={<CheckCircle2 />} loading={busy === "approve"} disabled={status === "conflict" || busyAi} onClick={() => void review("approve")}>
+              <Button variant="primary" icon={<CheckCircle2 />} loading={busy === "approve"} disabled={status === "conflict" || busyAi || !!approveBlock} title={approveBlock ?? undefined} onClick={() => void review("approve")} data-testid="approve-button">
                 סיום בדיקה ואישור
               </Button>
             )}
@@ -790,6 +793,11 @@ export function ItemReviewPanel({
           {canApprove && !approved && openNotes > 0 && (
             <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" role="status" data-testid="approve-open-notes">
               יש <span className="num">{openNotes}</span> הערות לבדיקה פתוחות על הספר. אפשר לאשר, אבל הבירורים טרם הושלמו.
+            </p>
+          )}
+          {canApprove && !approved && approveBlock && (
+            <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" role="status" data-testid="approve-photo-gate">
+              {approveBlock}
             </p>
           )}
           {!canApprove && !approved && <p className="text-[12px] text-muted">האישור הסופי של הפרטים נעשה על ידי משתמש מורשה.</p>}

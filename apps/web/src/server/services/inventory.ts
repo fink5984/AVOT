@@ -15,6 +15,7 @@ import { changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from 
 import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { openChangeRequests } from "./consignor-text";
+import { photoReadinessMany } from "./photo-readiness";
 import { recordEdit, saveVersion, type VersionSource } from "./item-versions-store";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
 import { ITEM_FORMAT_FIELDS, formatToStore, itemTextFormatSchema, readTextFormat, type TextFormat } from "@/lib/rich-text";
@@ -531,7 +532,7 @@ export async function listInventory(user: UserPrincipal, o: InventoryListOptions
         select: { id: true, inventoryItemId: true },
       })
     : [];
-  const [openNotes, consignorChanges] = await Promise.all([openNoteCounts(user.organizationId, rows.map((r) => r.id)), openChangeRequests(user.organizationId, rows.map((r) => r.id))]);
+  const [openNotes, consignorChanges, readiness] = await Promise.all([openNoteCounts(user.organizationId, rows.map((r) => r.id)), openChangeRequests(user.organizationId, rows.map((r) => r.id)), photoReadinessMany(rows.map((r) => r.id), db, { action: "assign" })]);
   return {
     total,
     page,
@@ -558,6 +559,8 @@ export async function listInventory(user: UserPrincipal, o: InventoryListOptions
         openNotes: openNotes.get(r.id) ?? 0,
         /** a consignor proposal waits for a decision ("תיקוני מפקיד ממתינים"): its request id */
         consignorChange: consignorChanges.get(r.id) ?? null,
+        /** why the book cannot be assigned to a catalog / get its details approved yet (photography not complete); null = it can */
+        photoGate: readiness.get(r.id)?.reason ?? null,
         consignor: r.consignor,
         thumbAssetId: r.primaryAssetId ?? firstThumbs.find((t) => t.inventoryItemId === r.id)?.id ?? null,
         location: r.currentLocation ? { id: r.currentLocation.id, code: r.currentLocation.code, label: locationLabel(r.currentLocation) } : null,

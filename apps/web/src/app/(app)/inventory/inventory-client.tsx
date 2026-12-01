@@ -42,6 +42,8 @@ export interface InventoryRowDto {
   openNotes: number;
   /** a consignor proposal waits for a decision (request id) */
   consignorChange: string | null;
+  /** photography not complete: the sentence that says why the book cannot be assigned to a catalog (null = it can) */
+  photoGate?: string | null;
   consignor: { id: string; name: string } | null;
   thumbAssetId: string | null;
   location: { id: string; code: string; label: string } | null;
@@ -94,6 +96,7 @@ function rowFromCreated(item: { id: string; inventoryNumber: string; barcode: st
     photoCount: 0,
     openNotes: 0,
     consignorChange: null,
+    photoGate: "לא ניתן לשייך את הספר לקטלוג לפני השלמת הצילום. (הספר טרם צולם)",
     consignor,
     thumbAssetId: null,
     location: null,
@@ -263,6 +266,7 @@ export function InventoryTable({
         hasLocation: !!r.location,
         assignment: r.assignment === null ? null : "hidden" in r.assignment ? "hidden" : "active",
         ai: { aiStatus: r.aiStatus, hasAiResult: r.hasAiResult, aiError: r.aiError, photoStatus: r.photoStatus },
+        photoGate: r.photoGate ?? null,
       }}
       perms={perms}
     />
@@ -427,9 +431,22 @@ export function InventoryTable({
             </Button>
           )}
           {perms.assign && (
-            <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<Gavel />} onClick={() => setAssignFor(chosen)}>
+            <Button
+              size="sm"
+              className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14 disabled:opacity-50"
+              icon={<Gavel />}
+              disabled={chosen.some((c) => !!c.photoGate)}
+              title={chosen.find((c) => c.photoGate)?.photoGate ?? undefined}
+              onClick={() => setAssignFor(chosen)}
+              data-testid="bulk-assign"
+            >
               שיוך לקטלוג
             </Button>
+          )}
+          {perms.assign && chosen.some((c) => !!c.photoGate) && (
+            <span className="max-w-[22rem] text-[12.5px] text-paper/80" role="status" data-testid="bulk-assign-gate">
+              לא ניתן לשייך לקטלוג: {chosen.filter((c) => c.photoGate).length === 1 ? `${chosen.find((c) => c.photoGate)!.inventoryNumber} טרם הושלם צילומו` : `${chosen.filter((c) => c.photoGate).length} ספרים טרם הושלם צילומם`}. הסירו אותם מהבחירה.
+            </span>
           )}
           {perms.relocate && (
             <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<MapPin />} onClick={() => setLocationFor(chosen)}>

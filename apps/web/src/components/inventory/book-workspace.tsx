@@ -12,6 +12,8 @@ import { ItemVersionsPanel } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { serializeItemFormat } from "@/lib/rich-text";
 import { itemConsignorChanges } from "@/server/services/consignor-changes";
+import { photoReadiness } from "@/server/services/photo-readiness";
+import { db } from "@/server/db";
 import { ConsignorChangesBanner, ConsignorChangesPanel } from "@/components/consignor-changes/consignor-changes-panel";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getItemDetail>>>;
@@ -45,11 +47,13 @@ export async function BookWorkspace({
   bookLabel?: string;
 }) {
   const { item } = detail;
-  const [notes, stamp, summary, consignorChanges] = await Promise.all([
+  const [notes, stamp, summary, consignorChanges, approveGate] = await Promise.all([
     listReviewNotes(user.organizationId, [item.id]),
     noteStamp(user.organizationId, item.id),
     buildReviewSummary(detail),
     canUser(user, "consignorChange.view") ? itemConsignorChanges(user, item.id) : Promise.resolve(null),
+    // "לא ניתן לאשר את פרטי הספר לפני השלמת הצילום": the approve button explains itself (the server enforces it)
+    photoReadiness(item.id, db, { action: "approve" }),
   ]);
   const canEdit = can(user.role, "inventory.edit");
   const openNotes = (notes.get(item.id) ?? []).filter((n) => n.status === "OPEN").length;
@@ -101,6 +105,7 @@ export async function BookWorkspace({
         canRewrite={canEdit && can(user.role, "ai.analyze") && ai.available}
         canApply={can(user.role, "ai.apply")}
         openNotes={openNotes}
+        approveBlock={approveGate.reason}
       />
       {/* "היסטוריית גרסאות": every change and every approval, viewed beside the current details before anything is brought back */}
       <ItemVersionsPanel itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />

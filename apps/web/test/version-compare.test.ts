@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { diffText, piecesText, type DiffPiece } from "@/lib/text-diff";
+import type { Segment } from "@/lib/rich-text";
 import { COMPARE_LEGEND, changedExtraFields, changedMainFields, compareSides, fieldChanged, versionDescriptionSegs, type VersionTextState } from "@/lib/version-compare";
 
 const txt = (p: DiffPiece) => p.segs.map((s) => s.t).join("");
@@ -52,7 +53,7 @@ describe("version history comparison direction", () => {
   });
 
   it("a formatting-only change of the description counts as a change (the old version had a bold word)", () => {
-    const old = state({ catalogDescription: "שלום עולם" }, [{ t: "שלום", b: true }, { t: " עולם" }]);
+    const old = state({ catalogDescription: "שלום עולם" }, [{ t: "שלום", b: true }, { t: " עולם" }] as Segment[]);
     const now = state({ catalogDescription: "שלום עולם" }, null);
     expect(fieldChanged("catalogDescription", old, now)).toBe(true);
     const { before, after } = compareSides("catalogDescription", old, now);
@@ -63,7 +64,7 @@ describe("version history comparison direction", () => {
   });
 
   it("a version whose formatting was never recorded shows no invented bold; the current formatting is borrowed only for the same text", () => {
-    const bold = [{ t: "שלום", b: true }, { t: " עולם" }];
+    const bold: Segment[] = [{ t: "שלום", b: true }, { t: " עולם" }];
     const now = state({ catalogDescription: "שלום עולם" }, bold);
     const same = state({ catalogDescription: "שלום עולם" }, null, false);
     const other = state({ catalogDescription: "שלום לכולם" }, null, false);

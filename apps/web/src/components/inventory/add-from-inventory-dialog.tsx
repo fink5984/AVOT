@@ -19,6 +19,8 @@ interface Row {
   physicalStatus: string;
   commercialStatus: string;
   thumbAssetId: string | null;
+  /** photography not complete (the sentence); null = the book can be assigned */
+  photoGate?: string | null;
   assignment: { lotNumber: number; catalog: { number: string }; house: { name: string } } | { hidden: true } | null;
 }
 
@@ -64,7 +66,7 @@ export function AddFromInventoryDialog({ open, onClose, catalogId, catalogLabel 
     return () => clearTimeout(t);
   }, [open, q, catalogId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const blocked = (r: Row) => r.commercialStatus === "SOLD" || r.physicalStatus === "SHIPPED" || r.commercialStatus === "OFFERED";
+  const blocked = (r: Row) => r.commercialStatus === "SOLD" || r.physicalStatus === "SHIPPED" || r.commercialStatus === "OFFERED" || !!r.photoGate;
   const elsewhere = (r: Row) => r.assignment !== null;
 
   const toggle = (r: Row) =>
@@ -124,7 +126,9 @@ export function AddFromInventoryDialog({ open, onClose, catalogId, catalogLabel 
               </button>
               <div className="shrink-0 text-end text-[12px]">
                 {blocked(r) ? (
-                  <span className="text-muted">{r.commercialStatus === "OFFERED" ? "מוצע כעת למכירה" : "נמכר"}</span>
+                  <span className="text-muted" title={r.photoGate ?? undefined} data-testid="photo-gate-reason">
+                    {r.photoGate ? "לא ניתן לשייך לפני השלמת הצילום" : r.commercialStatus === "OFFERED" ? "מוצע כעת למכירה" : "נמכר"}
+                  </span>
                 ) : hiddenOther ? (
                   <span className="text-muted">משויך לבית מכירות אחר</span>
                 ) : elsewhere(r) ? (
