@@ -122,3 +122,11 @@ export async function lotTargetOf(itemId: string, item: { catalogHeadline: strin
     lotDescription: lot.description,
   };
 }
+
+/** Books with an open request (for list badges): itemId → request id. */
+export async function openChangeRequests(orgId: string, itemIds: string[]): Promise<Map<string, string>> {
+  if (!itemIds.length) return new Map();
+  const rows = await db.consignorChangeRequest.findMany({ where: { organizationId: orgId, inventoryItemId: { in: itemIds }, status: { in: ["SUBMITTED", "IN_REVIEW"] } }, select: { id: true, inventoryItemId: true } });
+  return new Map(rows.map((r) => [r.inventoryItemId, r.id]));
+}
+

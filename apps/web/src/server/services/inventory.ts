@@ -14,6 +14,7 @@ import { requireConsignor } from "./consignors";
 import { changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from "./item-review";
 import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
+import { openChangeRequests } from "./consignor-text";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
 import { ITEM_FORMAT_FIELDS, formatToStore, itemTextFormatSchema, readTextFormat, type TextFormat } from "@/lib/rich-text";
 
@@ -520,7 +521,7 @@ export async function listInventory(user: UserPrincipal, o: InventoryListOptions
         select: { id: true, inventoryItemId: true },
       })
     : [];
-  const openNotes = await openNoteCounts(user.organizationId, rows.map((r) => r.id));
+  const [openNotes, consignorChanges] = await Promise.all([openNoteCounts(user.organizationId, rows.map((r) => r.id)), openChangeRequests(user.organizationId, rows.map((r) => r.id))]);
   return {
     total,
     page,
@@ -545,6 +546,8 @@ export async function listInventory(user: UserPrincipal, o: InventoryListOptions
         photoCount: r.photoCount,
         /** open "הערות לבדיקה" (internal, never sent to AI) */
         openNotes: openNotes.get(r.id) ?? 0,
+        /** a consignor proposal waits for a decision ("תיקוני מפקיד ממתינים"): its request id */
+        consignorChange: consignorChanges.get(r.id) ?? null,
         consignor: r.consignor,
         thumbAssetId: r.primaryAssetId ?? firstThumbs.find((t) => t.inventoryItemId === r.id)?.id ?? null,
         location: r.currentLocation ? { id: r.currentLocation.id, code: r.currentLocation.code, label: locationLabel(r.currentLocation) } : null,

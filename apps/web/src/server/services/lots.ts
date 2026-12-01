@@ -15,6 +15,7 @@ import { assignToCatalog, syncItemCommercial } from "./assignments";
 import { createItemTx, findItemByOpId, itemProgress, setItemCategoryNote, type CategoryProgress } from "./inventory";
 import { locationInclude, locationLabel } from "./location-label";
 import { openNoteCounts } from "./review-notes";
+import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
 import { LOT_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type TextFormat } from "@/lib/rich-text";
 
@@ -431,7 +432,7 @@ export async function listLots(
     where: { inventoryItemId: { in: itemIds }, deletedAt: null },
     _count: { _all: true },
   });
-  const openNotes = await openNoteCounts(user.organizationId, itemIds);
+  const [openNotes, consignorChanges] = await Promise.all([openNoteCounts(user.organizationId, itemIds), openChangeRequests(user.organizationId, itemIds)]);
   const firstThumbs = await db.photoAsset.findMany({
     where: { inventoryItemId: { in: itemIds }, deletedAt: null, thumbKey: { not: null } },
     orderBy: [{ category: "asc" }, { sortOrder: "asc" }],
@@ -465,6 +466,7 @@ export async function listLots(
       locationLabel: m.item.currentLocation ? locationLabel(m.item.currentLocation) : null,
       consignorId: m.item.consignor?.id ?? null,
       openNotes: openNotes.get(m.inventoryItemId) ?? 0,
+      consignorChange: consignorChanges.get(m.inventoryItemId) ?? null,
       ai: { aiStatus: m.item.aiStatus, hasAiResult: m.item.aiCompletedAt !== null, aiError: m.item.aiError, photoStatus: m.item.photoStatus },
       consignorName: m.item.consignor?.name ?? null,
     }));
@@ -477,6 +479,8 @@ export async function listLots(
       books,
       /** open "הערות לבדיקה" over all the lot's books (the table's compact badge) */
       openNotes: books.reduce((n, b) => n + b.openNotes, 0),
+      /** books of the lot with a consignor proposal waiting (the table badge links to the first) */
+      consignorChanges: bookItems.filter(({ id }) => consignorChanges.has(id)).map(({ id }) => id),
       review,
       /** identification of the book (or of the first book of a combined lot), straight from the inventory */
       bibliography: { author: bookItems[0]!.it.author, printPlace: bookItems[0]!.it.printPlace, printYear: bookItems[0]!.it.printYear },

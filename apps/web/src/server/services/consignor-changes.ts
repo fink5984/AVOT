@@ -311,12 +311,7 @@ async function writeLotText(tx: Tx, user: UserPrincipal, lotId: string, fields: 
 
 /* ───────────── lists: "עדכוני מפקידים" and the small badges in the inventory / catalog lists ───────────── */
 
-/** Books with an open request (for list badges): itemId → request id. */
-export async function openChangeRequests(orgId: string, itemIds: string[]): Promise<Map<string, string>> {
-  if (!itemIds.length) return new Map();
-  const rows = await db.consignorChangeRequest.findMany({ where: { organizationId: orgId, inventoryItemId: { in: itemIds }, status: { in: OPEN } }, select: { id: true, inventoryItemId: true } });
-  return new Map(rows.map((r) => [r.inventoryItemId, r.id]));
-}
+export { openChangeRequests } from "./consignor-text";
 
 export const CHANGE_STATUSES = ["SUBMITTED", "IN_REVIEW", "APPROVED", "PARTIALLY_APPROVED", "REJECTED", "CANCELLED"] as const;
 export const listSchema = z.object({

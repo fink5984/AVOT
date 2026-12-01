@@ -102,6 +102,21 @@ const ACTION_LABEL: Record<string, string> = {
   "item_review.started": "התחיל בדיקת פרטי הפריט",
   "item_review.approved": "אישר את פרטי הפריט",
   "item_review.invalidated": "אישור הפרטים בוטל עקב שינוי מהותי",
+  "item_review.reapproved": "אישר מחדש את פרטי הפריט עם תיקוני המפקיד",
+  "consignor_change.submitted": "המפקיד שלח תיקונים לאישור",
+  "consignor_change.cancelled": "המפקיד ביטל את שליחת התיקונים",
+  "consignor_change.review_started": "התחיל טיפול בתיקוני המפקיד",
+  "consignor_change.approved": "אישר את תיקוני המפקיד",
+  "consignor_change.partially_approved": "אישר חלקית את תיקוני המפקיד",
+  "consignor_change.rejected": "דחה את תיקוני המפקיד",
+  "lot.consignor_text_applied": "עדכן את הנוסח הייעודי בקטלוג לפי תיקוני המפקיד",
+  "consignor.portal_invited": "יצר הזמנה לפורטל המפקיד",
+  "consignor.portal_invite_renewed": "יצר קישור הזמנה חדש לפורטל המפקיד",
+  "consignor.portal_invite_revoked": "ביטל הזמנה לפורטל המפקיד",
+  "consignor.portal_disabled": "השבית גישה לפורטל המפקיד",
+  "consignor.portal_enabled": "הפעיל מחדש גישה לפורטל המפקיד",
+  "consignor.portal_reset": "איפס גישה לפורטל המפקיד",
+  "user.password_changed": "שינה סיסמה",
 };
 
 export function actionLabel(action: string): string {
@@ -150,9 +165,9 @@ export function describeData(action: string, data: unknown): string | null {
   if (action === "ai.reanalysis_denied" && typeof d.approverEmail === "string") return d.approverEmail;
   if ((action === "ai.restored" || action === "item_review.invalidated") && Array.isArray(d.fields)) return `${d.fields.length} שדות`;
   if (action === "inventory.updated") {
-    const names = Object.keys(d).filter((k) => k !== "via").map((k) => EDIT_FIELD[k] ?? null).filter((x): x is string => !!x);
+    const names = Object.keys(d).filter((k) => k !== "via" && k !== "consignorRequestId" && k !== "consignorId").map((k) => EDIT_FIELD[k] ?? null).filter((x): x is string => !!x);
     const list = names.length ? `שונו: ${[...new Set(names)].join(", ")}` : null;
-    return [list, d.via === "ai" ? "הוספת מידע ב-AI" : null].filter(Boolean).join(" · ") || null;
+    return [list, d.via === "ai" ? "הוספת מידע ב-AI" : d.via === "consignor" ? "תיקון מפקיד שאושר" : null].filter(Boolean).join(" · ") || null;
   }
   if (action === "lot.commercial_status" && typeof d.to === "string") return he.commercialStatus[d.to as keyof typeof he.commercialStatus] ?? null;
   return null;

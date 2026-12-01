@@ -10,6 +10,8 @@ import { AiResearchSection } from "@/components/ai/ai-research-section";
 import { ItemReviewPanel } from "@/components/ai/item-review-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { serializeItemFormat } from "@/lib/rich-text";
+import { itemConsignorChanges } from "@/server/services/consignor-changes";
+import { ConsignorChangesBanner, ConsignorChangesPanel } from "@/components/consignor-changes/consignor-changes-panel";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getItemDetail>>>;
 
@@ -42,13 +44,22 @@ export async function BookWorkspace({
   bookLabel?: string;
 }) {
   const { item } = detail;
-  const [notes, stamp, summary] = await Promise.all([listReviewNotes(user.organizationId, [item.id]), noteStamp(user.organizationId, item.id), buildReviewSummary(detail)]);
+  const [notes, stamp, summary, consignorChanges] = await Promise.all([
+    listReviewNotes(user.organizationId, [item.id]),
+    noteStamp(user.organizationId, item.id),
+    buildReviewSummary(detail),
+    canUser(user, "consignorChange.view") ? itemConsignorChanges(user, item.id) : Promise.resolve(null),
+  ]);
   const canEdit = can(user.role, "inventory.edit");
   const openNotes = (notes.get(item.id) ?? []).filter((n) => n.status === "OPEN").length;
+  const pendingChange = consignorChanges?.open ?? null;
   return (
     <>
+      {/* "המפקיד הציע שינויים": at the top of the page, linking to the panel (open and prominent below the photos) */}
+      {pendingChange && <ConsignorChangesBanner status={pendingChange.status} consignor={pendingChange.consignor.name} bookLabel={bookLabel} />}
       <AiActivity bookLabel={bookLabel} itemId={item.id} initial={{ aiStatus: ai.aiStatus, aiError: ai.aiError, detailsVersion: item.detailsVersion, photoStatus: item.photoStatus, notes: stamp, activity: ai.activity }} currentUserId={user.userId} />
       {gallery}
+      {pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
       {showNotes && <ReviewNotesPanel itemId={item.id} initial={notes.get(item.id) ?? []} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} bookLabel={bookLabel} />}
       {beforePanel}
       <ItemReviewPanel
@@ -90,6 +101,8 @@ export async function BookWorkspace({
         canApply={can(user.role, "ai.apply")}
         openNotes={openNotes}
       />
+      {/* no proposal waiting: only a small, collapsed history (nothing at all for a book a consignor never touched) */}
+      {!pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
       <AiResearchSection ai={ai} />
     </>
   );

@@ -49,6 +49,8 @@ const GROUPS: NavGroup[] = [
     items: [
       { href: "/inventory", label: "מלאי ספרים", also: ["/search", "/labels"] },
       { href: "/consignors", label: "מפקידים", roles: ALL_BUT_WAREHOUSE },
+      // the consignors' proposed corrections waiting for an editor (same roles as the consignorChange.view permission)
+      { href: "/consignor-updates", label: "עדכוני מפקידים", roles: ["ADMIN", "EDITOR", "VIEWER"] },
       { href: "/capture", label: "צילום", roles: ["ADMIN", "EDITOR", "PHOTOGRAPHER"] },
     ],
   },

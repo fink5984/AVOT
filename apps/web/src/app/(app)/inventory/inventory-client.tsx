@@ -15,6 +15,7 @@ import { AssignDialog } from "@/components/inventory/assign-dialog";
 import { ItemFormDialog } from "@/components/inventory/item-form-dialog";
 import { QuickBookDialog } from "@/components/consignors/quick-book-dialog";
 import { OpenNotesBadge } from "@/components/review-notes/open-notes-badge";
+import { ConsignorChangeBadge } from "@/components/consignor-changes/pending-badge";
 import { fmt } from "@/i18n";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { usePrintLabels } from "@/lib/print";
@@ -39,6 +40,8 @@ export interface InventoryRowDto {
   photoCount: number;
   /** open "הערות לבדיקה" */
   openNotes: number;
+  /** a consignor proposal waits for a decision (request id) */
+  consignorChange: string | null;
   consignor: { id: string; name: string } | null;
   thumbAssetId: string | null;
   location: { id: string; code: string; label: string } | null;
@@ -90,6 +93,7 @@ function rowFromCreated(item: { id: string; inventoryNumber: string; barcode: st
     aiError: null,
     photoCount: 0,
     openNotes: 0,
+    consignorChange: null,
     consignor,
     thumbAssetId: null,
     location: null,
@@ -297,6 +301,7 @@ export function InventoryTable({
                       <ReviewStatusBadge status={r.reviewStatus} />
                       {r.physicalStatus !== "IN_STORAGE" && r.physicalStatus !== "AWAITING_STORAGE" && <PhysicalStatusBadge status={r.physicalStatus} />}
                       <OpenNotesBadge n={r.openNotes} />
+                      <ConsignorChangeBadge href={r.consignorChange ? `/inventory/${r.id}#consignor-changes` : null} />
                     </div>
                     <div className="text-[12px] text-muted">
                       {r.location ? r.location.label : "ללא מיקום"}
@@ -345,6 +350,7 @@ export function InventoryTable({
                       <div className="flex items-center gap-2 truncate text-[12px] text-muted">
                         <span className="num font-mono">{r.inventoryNumber}</span>
                         <OpenNotesBadge n={r.openNotes} className="shrink-0" />
+                        <ConsignorChangeBadge href={r.consignorChange ? `/inventory/${r.id}#consignor-changes` : null} className="shrink-0" />
                         {r.barcode !== r.inventoryNumber && <span className="num font-mono" title="ברקוד חיצוני">{r.barcode}</span>}
                         {r.author && <span className="truncate">{r.author}</span>}
                         {r.consignor ? (

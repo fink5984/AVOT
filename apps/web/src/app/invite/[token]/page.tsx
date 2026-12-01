@@ -22,12 +22,18 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
     <AuthFrame
       title={`שלום ${invite.name}`}
       subtitle={
-        <>
-          הוזמנת להצטרף כ{t.role[invite.role]} <span dir="ltr">({invite.email})</span>. בחרו סיסמה כדי להפעיל את החשבון.
-        </>
+        invite.role === "CONSIGNOR" ? (
+          <>
+            הוזמנתם לפורטל המפקידים של אבות <span dir="ltr">({invite.email})</span>: שם תוכלו לראות את הספרים שהפקדתם ולהציע תיקונים לכותרת ולתיאור שלהם. בחרו סיסמה כדי להפעיל את החשבון.
+          </>
+        ) : (
+          <>
+            הוזמנת להצטרף כ{t.role[invite.role]} <span dir="ltr">({invite.email})</span>. בחרו סיסמה כדי להפעיל את החשבון.
+          </>
+        )
       }
     >
-      <SetPasswordForm endpoint={`/api/auth/invite/${encodeURIComponent(token)}`} submitLabel="הפעלת החשבון" redirectTo="/" />
+      <SetPasswordForm endpoint={`/api/auth/invite/${encodeURIComponent(token)}`} submitLabel="הפעלת החשבון" redirectTo={invite.role === "CONSIGNOR" ? "/portal" : "/"} />
     </AuthFrame>
   );
 }

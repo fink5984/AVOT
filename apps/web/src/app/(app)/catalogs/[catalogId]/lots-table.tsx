@@ -28,6 +28,7 @@ import { cn } from "@/lib/cn";
 import { matchesTokens } from "@/lib/search-text";
 import { useRememberedState } from "@/lib/nav-memory";
 import { OpenNotesBadge } from "@/components/review-notes/open-notes-badge";
+import { ConsignorChangeBadge } from "@/components/consignor-changes/pending-badge";
 import { LotPriceCell } from "@/components/lot-price";
 import { RecordSaleDialog } from "@/components/sales/record-sale-dialog";
 
@@ -56,6 +57,8 @@ export interface LotRow {
   books: { itemId: string; inventoryNumber: string; title: string; locationLabel: string | null; consignorId: string | null; openNotes: number; ai: AiButtonState }[];
   /** open "הערות לבדיקה" over all the lot's books (internal, never sent to AI) */
   openNotes: number;
+  /** books of the lot with a consignor proposal waiting */
+  consignorChanges: string[];
   consignorId: string | null;
   consignorName: string | null;
   /** the book's review state, from the inventory (never stored on the lot); aggregated for a combined lot */
@@ -432,6 +435,7 @@ export function LotsTable({
                     </div>
                     {identLine(l) && <div className="mt-0.5 text-[12.5px] text-muted">{identLine(l)}</div>}
                     <OpenNotesBadge n={l.openNotes} className="mt-1" />
+                    <ConsignorChangeBadge href={l.consignorChanges.length ? `/lots/${l.id}${l.bookCount > 1 ? `?book=${l.consignorChanges[0]}` : ""}#consignor-changes` : null} className="ms-1 mt-1" />
                     <div className="num mt-0.5 font-mono text-[11.5px] text-ink-2">
                       {l.bookCount > 1 ? `${l.bookCount} ספרים · ` : ""}
                       {l.bookCount > 1 ? l.books.map((b) => b.inventoryNumber).join(" · ") : l.inventoryNumber}
@@ -504,6 +508,7 @@ export function LotsTable({
                           </Link>
                           {identLine(l) && <div className="truncate text-[12.5px] text-muted">{identLine(l)}</div>}
                           <OpenNotesBadge n={l.openNotes} className="mt-1" />
+                    <ConsignorChangeBadge href={l.consignorChanges.length ? `/lots/${l.id}${l.bookCount > 1 ? `?book=${l.consignorChanges[0]}` : ""}#consignor-changes` : null} className="ms-1 mt-1" />
                           <div className="break-words text-[12px] text-muted [overflow-wrap:anywhere]">
                             {l.bookCount > 1 && (
                               <span className="me-2 inline-flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11.5px] font-semibold text-accent" title="לוט משולב: כמה ספרים נמכרים יחד">

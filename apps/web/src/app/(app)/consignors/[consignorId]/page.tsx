@@ -2,7 +2,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Library, Mail, Phone } from "lucide-react";
 import { requirePageUser } from "@/server/auth/principal";
-import { can } from "@/server/auth/permissions";
+import { can, canUser } from "@/server/auth/permissions";
+import { listPortalAccess } from "@/server/services/consignor-access";
+import { PortalAccessPanel } from "@/components/consignors/portal-access-panel";
+import { ConsignorChangeBadge } from "@/components/consignor-changes/pending-badge";
 import { AppError } from "@/server/errors";
 import { getConsignor } from "@/server/services/consignors";
 import { listInventory } from "@/server/services/inventory";
@@ -23,7 +26,10 @@ export default async function ConsignorCardPage({ params, searchParams }: { para
   const consignor = await getConsignor(user, consignorId).catch((e) => (e instanceof AppError && e.code === "NOT_FOUND" ? null : Promise.reject(e)));
   if (!consignor) notFound();
   const page = Math.max(1, Number((await searchParams).page ?? 1) || 1);
-  const books = await listInventory(user, { consignorId, includeSold: true, sort: "number", page, pageSize: PAGE_SIZE });
+  const [books, portalAccess] = await Promise.all([
+    listInventory(user, { consignorId, includeSold: true, sort: "number", page, pageSize: PAGE_SIZE }),
+    canUser(user, "consignorPortal.manage") ? listPortalAccess(user, consignorId) : Promise.resolve(null),
+  ]);
   const pages = Math.max(1, Math.ceil(books.total / PAGE_SIZE));
   const link = (p: number) => `/consignors/${consignorId}${p > 1 ? `?page=${p}` : ""}`;
 
@@ -59,6 +65,7 @@ export default async function ConsignorCardPage({ params, searchParams }: { para
         actions={can(user.role, "consignor.manage") ? <ConsignorCardActions consignor={consignor} /> : undefined}
       />
       <PageBody className="space-y-4">
+        {portalAccess && <PortalAccessPanel consignorId={consignor.id} consignorName={consignor.name} archived={consignor.archived} access={portalAccess} />}
         {consignor.notes && (
           <Panel title="הערות">
             <p className="whitespace-pre-line px-5 py-4 text-[13.5px]">{consignor.notes}</p>
@@ -87,7 +94,10 @@ export default async function ConsignorCardPage({ params, searchParams }: { para
                         {b.inventoryNumber}
                       </Link>
                     </td>
-                    <td className="max-w-0 truncate px-2 py-2 font-medium">{b.title}</td>
+                    <td className="max-w-0 px-2 py-2">
+                      <div className="truncate font-medium">{b.title}</div>
+                      <ConsignorChangeBadge href={b.consignorChange ? `/inventory/${b.id}#consignor-changes` : null} />
+                    </td>
                     <td className="hidden px-2 py-2 sm:table-cell">
                       <PhotoStatusBadge status={b.photoStatus} />
                     </td>
