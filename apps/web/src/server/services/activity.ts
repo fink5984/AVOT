@@ -90,7 +90,8 @@ const ACTION_LABEL: Record<string, string> = {
   "ai.reanalysis_denied": "אימות מנהל לניתוח AI חוזר נכשל",
   "ai.completed": "ניתוח AI הושלם",
   "ai.failed": "ניתוח AI נכשל",
-  "ai.restored": "שחזר ערכים מלפני ניתוח AI",
+  "ai.restored": "ביטל ניתוח AI (החזיר את הערכים שלפניו)",
+  "item_version.restored": "החזיר גרסה קודמת של פרטי הספר",
   "ai.rewrite": "ביקש שכתוב של התיאור הקטלוגי ב-AI",
   "lot.draft_to_lot": "החיל את טיוטת הספר על הלוט",
   "lot.draft_to_book": "העביר את נוסח הלוט לטיוטת הספר",
@@ -164,10 +165,11 @@ export function describeData(action: string, data: unknown): string | null {
   if (action.startsWith("review_note.")) return [typeof d.text === "string" ? d.text : null, typeof d.conclusion === "string" && d.conclusion ? `מסקנה: ${d.conclusion}` : null].filter(Boolean).join(" · ") || null;
   if (action === "ai.reanalysis_denied" && typeof d.approverEmail === "string") return d.approverEmail;
   if ((action === "ai.restored" || action === "item_review.invalidated") && Array.isArray(d.fields)) return `${d.fields.length} שדות`;
+  if (action === "item_version.restored" && typeof d.versionAt === "string") return `${d.kind === "APPROVED" ? "הגרסה המאושרת" : "הגרסה"} מ-${new Date(d.versionAt).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}${Array.isArray(d.fields) ? ` · ${d.fields.length} שדות` : ""}`;
   if (action === "inventory.updated") {
     const names = Object.keys(d).filter((k) => k !== "via" && k !== "consignorRequestId" && k !== "consignorId").map((k) => EDIT_FIELD[k] ?? null).filter((x): x is string => !!x);
     const list = names.length ? `שונו: ${[...new Set(names)].join(", ")}` : null;
-    return [list, d.via === "ai" ? "הוספת מידע ב-AI" : d.via === "consignor" ? "תיקון מפקיד שאושר" : null].filter(Boolean).join(" · ") || null;
+    return [list, d.restoredVersionId ? "החזרת גרסה" : d.via === "ai" ? "הוספת מידע ב-AI" : d.via === "consignor" ? "תיקון מפקיד שאושר" : null].filter(Boolean).join(" · ") || null;
   }
   if (action === "lot.commercial_status" && typeof d.to === "string") return he.commercialStatus[d.to as keyof typeof he.commercialStatus] ?? null;
   return null;

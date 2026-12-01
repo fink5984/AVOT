@@ -34,6 +34,7 @@ import { cleanAiText, sameText } from "../ai/text";
 import { identificationFrom, runResearch } from "../ai/research";
 import { RESEARCH_WRITE_JSON_SCHEMA, RESEARCH_WRITE_RULES, researchBlock, researchWriteZ, vetClaims, type ResearchRecord } from "../ai/research-core";
 import { boldSegments, ITEM_FORMAT_FIELDS, plainText, readTextFormat, type Segment } from "@/lib/rich-text";
+import { ensureCurrentSaved, recordEdit } from "./item-versions-store";
 
 /*
  * AI analysis of one inventory item ("catalog_ai" runs in InventoryAnalysis).
@@ -884,7 +885,7 @@ async function applyResult(
       const catalogWritten = mapped.patch.catalogHeadline !== undefined || mapped.patch.catalogDescription !== undefined;
       // the bold phrases are located in the EXACT text that is saved (never by offsets from the model); the text itself is never altered
       const bold = typeof mapped.patch.catalogDescription === "string" ? boldSegments(mapped.patch.catalogDescription, result.catalog.boldPhrases ?? []) : null;
-      await tx.inventoryItem.update({
+      const analysed = await tx.inventoryItem.update({
         where: { id: itemId },
         data: {
           ...(mapped.patch as Prisma.InventoryItemUpdateInput),
@@ -898,6 +899,8 @@ async function applyResult(
         },
       });
 
+      // "גרסאות הספר": the details as the analysis left them
+      if (Object.keys(mapped.patch).length) await recordEdit(tx, analysed, { userId: run.createdById, source: "ai_analysis", meta: { runId: run.id, reanalysis: run.isReanalysis } });
       const lot = await applyToLot(tx, itemId, current, mapped.patch, run.createdById, snapshot, bold?.segments ?? null);
       await changeStatus(tx, systemPrincipal(run.organizationId), itemId, "REVIEW", "PENDING_REVIEW", {
         reason: run.isReanalysis ? "ניתוח AI חוזר הושלם" : "ניתוח AI הושלם",
@@ -1004,10 +1007,13 @@ export async function restoreRun(user: UserPrincipal, runId: string) {
     const data: Record<string, unknown> = {};
     for (const f of fields) data[f] = f === "title" ? (snap.values.title ?? item.title) : snap.values[f];
     const before = Object.fromEntries(fields.map((f) => [f, now[f]]));
+    // the details being replaced stay available in "גרסאות הספר" (they may hold edits and approvals made after the run)
+    await ensureCurrentSaved(tx, item, user.userId);
     if (fields.some((f) => f === "catalogHeadline" || f === "catalogDescription")) data.catalogDescriptionSource = snap.catalogDescriptionSource;
     // the formatting that belonged to the restored text comes back with it (runs made before formatting was saved have no key: left as is)
     if (fields.includes("catalogDescription") && "textFormat" in snap) data.textFormat = snap.textFormat ?? Prisma.DbNull;
-    await tx.inventoryItem.update({ where: { id: item.id }, data: { ...(data as Prisma.InventoryItemUpdateInput), detailsVersion: { increment: 1 } } });
+    const undone = await tx.inventoryItem.update({ where: { id: item.id }, data: { ...(data as Prisma.InventoryItemUpdateInput), detailsVersion: { increment: 1 } } });
+    await recordEdit(tx, undone, { userId: user.userId, source: "ai_undo", meta: { runId: run.id } });
     await tx.inventoryAnalysis.update({ where: { id: run.id }, data: { restoredAt: new Date(), restoredById: user.userId } });
 
     let lotVersion: number | null = null;
@@ -1159,7 +1165,8 @@ export async function applyRun(user: UserPrincipal, runId: string, input: z.infe
     const snapshot: Record<string, unknown> = { values: current, catalogDescriptionSource: item.catalogDescriptionSource, detailsVersion: item.detailsVersion, textFormat: item.textFormat ?? null };
     const catalogWritten = patch.catalogHeadline !== undefined || patch.catalogDescription !== undefined;
     const bold = typeof patch.catalogDescription === "string" ? boldSegments(patch.catalogDescription, result.catalog.boldPhrases ?? []) : null;
-    await tx.inventoryItem.update({ where: { id: item.id }, data: { ...(patch as Prisma.InventoryItemUpdateInput), ...(patch.catalogDescription !== undefined ? { textFormat: descriptionFormat(item.textFormat, bold?.segments ?? null) } : {}), ...(catalogWritten ? { catalogDescriptionSource: "AI" as const } : {}), detailsVersion: { increment: 1 } } });
+    const appliedItem = await tx.inventoryItem.update({ where: { id: item.id }, data: { ...(patch as Prisma.InventoryItemUpdateInput), ...(patch.catalogDescription !== undefined ? { textFormat: descriptionFormat(item.textFormat, bold?.segments ?? null) } : {}), ...(catalogWritten ? { catalogDescriptionSource: "AI" as const } : {}), detailsVersion: { increment: 1 } } });
+    await recordEdit(tx, appliedItem, { userId: user.userId, source: "ai_apply", meta: { runId: run.id } });
     const lot = await applyToLot(tx, item.id, current, patch, user.userId, snapshot, bold?.segments ?? null);
     await changeStatus(tx, user, item.id, "REVIEW", "PENDING_REVIEW", { reason: "תוצאת ניתוח AI הוחלה על ידי בודק", refType: "ai", refId: run.id });
     const applied: AppliedReport = {

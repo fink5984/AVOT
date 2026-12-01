@@ -9,6 +9,7 @@ import { changeStatus } from "./item-status";
 import { getItemOrThrow } from "./inventory";
 import { AI_WRITABLE, FIELD_LABEL, type AiWritable } from "../ai/mapper";
 import { sameText } from "../ai/text";
+import { saveVersion } from "./item-versions-store";
 
 /*
  * "מצב פרטי הפריט" - the human review of an item's details. Separate from photo, physical, commercial status and
@@ -64,8 +65,9 @@ export async function reapproveAfterEdit(
 ) {
   if (!canUser(user, "item.review.approve")) throw forbidden();
   const now = new Date();
-  await tx.inventoryItem.update({ where: { id: item.id }, data: { approvedVersion: newVersion, approvedAt: now, approvedById: user.userId, reviewChangedAt: now, reviewChangedById: user.userId } });
-  const org = await tx.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { organizationId: true } });
+  const org = await tx.inventoryItem.update({ where: { id: item.id }, data: { approvedVersion: newVersion, approvedAt: now, approvedById: user.userId, reviewChangedAt: now, reviewChangedById: user.userId } });
+  // "גרסאות הספר": the newly approved state, as it is now
+  await saveVersion(tx, org, "APPROVED", { userId: user.userId, at: now });
   await tx.inventoryStatusEvent.create({
     data: { organizationId: org.organizationId, inventoryItemId: item.id, dimension: "REVIEW", fromStatus: "APPROVED", toStatus: "APPROVED", userId: user.userId, reason: ref.reason, refType: ref.refType, refId: ref.refId ?? null },
   });
@@ -109,6 +111,8 @@ export async function approveReview(user: UserPrincipal, itemId: string, input: 
     if (item.reviewStatus === "APPROVED") return { reviewStatus: "APPROVED" as const };
     await changeStatus(tx, user, itemId, "REVIEW", "APPROVED", { reason: "סיום בדיקה ואישור", refType: "review" });
     await tx.inventoryItem.update({ where: { id: itemId }, data: { approvedVersion: item.detailsVersion } });
+    // "גרסאות הספר": exactly what was approved (values + formatting), so it can be viewed and brought back later
+    await saveVersion(tx, item, "APPROVED", { userId: user.userId });
 
     // provider comparison: how many AI-written values did the person change before approving
     const run = await tx.inventoryAnalysis.findFirst({ where: { inventoryItemId: itemId, status: "COMPLETED", kind: "catalog_ai", restoredAt: null }, orderBy: { finishedAt: "desc" } });

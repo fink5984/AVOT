@@ -8,6 +8,7 @@ import { buildReviewSummary } from "@/server/services/review-summary";
 import { AiActivity } from "@/components/ai/ai-activity";
 import { AiResearchSection } from "@/components/ai/ai-research-section";
 import { ItemReviewPanel } from "@/components/ai/item-review-panel";
+import { ItemVersionsPanel } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { serializeItemFormat } from "@/lib/rich-text";
 import { itemConsignorChanges } from "@/server/services/consignor-changes";
@@ -101,6 +102,8 @@ export async function BookWorkspace({
         canApply={can(user.role, "ai.apply")}
         openNotes={openNotes}
       />
+      {/* "היסטוריית גרסאות": every change and every approval, viewed beside the current details before anything is brought back */}
+      <ItemVersionsPanel itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />
       {/* no proposal waiting: only a small, collapsed history (nothing at all for a book a consignor never touched) */}
       {!pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
       <AiResearchSection ai={ai} />

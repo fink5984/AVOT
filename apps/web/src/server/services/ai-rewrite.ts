@@ -22,6 +22,7 @@ import { addBoldPhrases, carryFormat, ITEM_FORMAT_FIELDS, readTextFormat, type S
 import { itemTextFormatSchema } from "@/lib/rich-text";
 import { aiValuesOf, AiRunFailed, markFailed, omitPrice, REWRITE_KIND, RunContext } from "./ai-analysis";
 import { getItemOrThrow, updateItem } from "./inventory";
+import { ensureCurrentSaved } from "./item-versions-store";
 
 /*
  * "הוספת מידע ותיקון ממוקד ב-AI" as a SERVER-SIDE background job (same Job + worker as the first analysis).
@@ -219,7 +220,7 @@ export async function runRewrite(analysisId: string, job: Job | null = null) {
 }
 
 /** The new text of a formatted field after an edit: the formatting of what was not touched is kept, a new important fact may be bold. */
-function formattedDescription(item: Pick<InventoryItem, "catalogDescription" | "textFormat">, next: string, ops: RewritePatch["ops"]): Segment[] {
+export function formattedDescription(item: Pick<InventoryItem, "catalogDescription" | "textFormat">, next: string, ops: RewritePatch["ops"]): Segment[] {
   const old = item.catalogDescription ?? "";
   let segs = carryFormat(old, readTextFormat(item.textFormat, ITEM_FORMAT_FIELDS).catalogDescription, next);
   for (const o of ops) {
@@ -405,7 +406,11 @@ export async function undoRewrite(user: UserPrincipal, runId: string) {
   await updateItem(user, item.id, input as Parameters<typeof updateItem>[2], {
     expectedVersion: item.detailsVersion,
     source: "manual",
+    versionSource: "rewrite_undo",
+    versionMeta: { runId: run.id },
     inTx: async (tx) => {
+      // the details being replaced (read before the update, under the version check) stay in "גרסאות הספר"
+      await ensureCurrentSaved(tx, item, user.userId);
       await tx.inventoryAnalysis.update({ where: { id: run.id }, data: { restoredAt: new Date(), restoredById: user.userId } });
       await audit(user, { action: "ai.rewrite_undone", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { runId: run.id, fields: Object.keys(patch), keptBecauseChanged: kept } }, tx);
     },

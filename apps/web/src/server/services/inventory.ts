@@ -15,6 +15,7 @@ import { changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from 
 import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { openChangeRequests } from "./consignor-text";
+import { recordEdit, saveVersion, type VersionSource } from "./item-versions-store";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
 import { ITEM_FORMAT_FIELDS, formatToStore, itemTextFormatSchema, readTextFormat, type TextFormat } from "@/lib/rich-text";
 
@@ -138,6 +139,8 @@ export async function createItemTx(
     { action: "inventory.created", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { inventoryNumber, title: item.title, consignorId } },
     tx,
   );
+  // "גרסאות הספר": the details as the book was received - the first version
+  await saveVersion(tx, item, "EDIT", { userId: principal.userId, source: "created" });
   return item;
 }
 
@@ -219,6 +222,9 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
   reapprove?: { reason: string; refType: string; refId?: string };
   /** added to the "inventory.updated" audit entry (e.g. the consignor request id) */
   auditData?: Record<string, unknown>;
+  /** "גרסאות הספר": what the saved version says this change was (default: from `source`) */
+  versionSource?: VersionSource;
+  versionMeta?: Record<string, unknown>;
 } = {}) {
   const item = await getItemOrThrow(user.organizationId, id);
   if (opts.expectedVersion !== undefined && opts.expectedVersion !== item.detailsVersion) {
@@ -268,6 +274,10 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
       },
     });
     if (opts.inTx) await opts.inTx(tx, u);
+    // "גרסאות הספר": every change of the details is kept (a person's autosaves merged into one version)
+    if (material.length || format !== undefined) {
+      await recordEdit(tx, u, { userId: user.userId, source: opts.versionSource ?? (opts.source === "ai" ? "ai_addition" : opts.source === "consignor" ? "consignor" : "manual"), meta: opts.versionMeta });
+    }
     const review =
       opts.reapprove && item.reviewStatus === "APPROVED" && material.length
         ? await reapproveAfterEdit(tx, user, { id, approvedVersion: item.approvedVersion, approvedById: item.approvedById, approvedAt: item.approvedAt }, u.detailsVersion, material, opts.reapprove)

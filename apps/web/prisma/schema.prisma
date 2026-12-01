@@ -478,6 +478,7 @@ model InventoryItem {
   movements               InventoryLocationMovement[]
   analyses                InventoryAnalysis[]
   reviewNotes             ItemReviewNote[]
+  savedVersions           InventoryDetailsVersion[]
   pickTasks               PickTask[]
   aliases                 InventoryNumberAlias[]
   lotMemberships          LotMember[]
@@ -623,6 +624,41 @@ model InventoryAnalysis {
   @@unique([organizationId, requestKey])
   @@index([inventoryItemId, createdAt])
   @@index([organizationId, createdAt])
+}
+
+/// "גרסאות הספר": a saved state of a book's details (every AI-writable field + the description's formatting).
+/// EDIT: after every change of the details (a person's edit, an AI addition / analysis, a consignor correction, a restore);
+/// consecutive manual saves of one person within a few minutes (autosave) are kept as one version. APPROVED: at every
+/// approval. Changes made before versions were saved are rebuilt from the activity log (reconstructed = true; the
+/// formatting is known only when the log allowed it: formatKnown).
+model InventoryDetailsVersion {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  inventoryItemId String   @db.Uuid
+  /// EDIT | APPROVED
+  kind            String
+  /// EDIT: manual | ai_addition | ai_analysis | ai_apply | consignor | restore | ai_undo | rewrite_undo | before_restore
+  source          String?
+  /// InventoryItem.detailsVersion of the saved state
+  detailsVersion  Int
+  /// every AI-writable value of the state (title, author ... catalogHeadline, catalogDescription)
+  values          Json
+  /// InventoryItem.textFormat of the state (null = no formatting, or unknown when formatKnown is false)
+  textFormat      Json?
+  formatKnown     Boolean  @default(true)
+  reconstructed   Boolean  @default(false)
+  /// details of the source, e.g. the restored version { versionId, kind, at } or the AI run { runId }
+  meta            Json?
+  /// who made the change / who approved
+  userId          String?  @db.Uuid
+  /// when the state was saved (the last save of a merged autosave session)
+  at              DateTime
+  createdAt       DateTime @default(now())
+
+  item InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryItemId, at])
+  @@index([organizationId, kind])
 }
 
 /// "הערות לבדיקה": an internal, UNVERIFIED remark a worker leaves on a physical book ("check whether the signature is X's").

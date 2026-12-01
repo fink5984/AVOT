@@ -468,11 +468,16 @@ export function ItemReviewPanel({
   }
 
   async function restore(runId: string) {
-    if (!window.confirm("לשחזר את הערכים שהיו לפני הניתוח הזה? הערכים הנוכחיים של השדות שהניתוח שינה יוחלפו (ונשמרים בהיסטוריה).")) return;
+    if (
+      !window.confirm(
+        "ביטול הניתוח מחזיר את השדות שהניתוח הזה שינה למצב שהיה לפני הניתוח - כולל ביטול עריכות ואישורים שנעשו בשדות האלה אחריו.\n\nכדי לחזור לגרסה שאושרה, השתמשו ב'גרסאות הספר' (שם אפשר לראות את הגרסה לפני ההחזרה).\n\nהפרטים הנוכחיים יישמרו ב'גרסאות הספר', ואפשר יהיה לחזור אליהם. לבטל את הניתוח?",
+      )
+    )
+      return;
     setBusy(`restore-${runId}`);
     try {
       const r = await api<{ fields: string[] }>(`/api/ai/runs/${runId}/restore`, { method: "POST" });
-      toast.success(`שוחזרו ${r.fields.length} שדות`);
+      toast.success(`הניתוח בוטל: ${r.fields.length} שדות חזרו למצב שלפניו`);
       const newest = await loadNewest();
       setValues({ ...newest, ...dirty.current });
       router.refresh();
@@ -874,8 +879,8 @@ export function ItemReviewPanel({
                         </Button>
                       )}
                       {canRestore && latestCompleted?.id === r.id && (
-                        <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === `restore-${r.id}`} onClick={() => void restore(r.id)}>
-                          שחזור
+                        <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === `restore-${r.id}`} onClick={() => void restore(r.id)} title="מחזיר את השדות שהניתוח שינה למצב שלפני הניתוח">
+                          ביטול הניתוח
                         </Button>
                       )}
                     </td>
