@@ -44,13 +44,13 @@ function Delta({ now, before }: { now: number; before: number | undefined }) {
 }
 
 /** operations per day: plain bars (and the previous period as a thin line behind) */
-function Chart({ data }: { data: ProductivityReport["chart"] }) {
+function Chart({ data, unit }: { data: ProductivityReport["chart"]; unit: "hour" | "day" }) {
   const max = Math.max(1, ...data.map((d) => Math.max(d.ops, d.previousOps ?? 0)));
   const W = 720;
   const H = 150;
   const bw = W / Math.max(1, data.length);
-  const label = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
-  const every = Math.ceil(data.length / 12);
+  const label = (d: string) => (unit === "hour" ? `${d}:00` : `${d.slice(8, 10)}.${d.slice(5, 7)}`);
+  const every = unit === "hour" ? 3 : Math.ceil(data.length / 12);
   return (
     <svg viewBox={`0 0 ${W} ${H + 22}`} className="h-44 w-full" role="img" aria-label="גרף תפוקה לפי יום" data-testid="productivity-chart" preserveAspectRatio="none">
       {data.map((d, i) => {
@@ -60,7 +60,7 @@ function Chart({ data }: { data: ProductivityReport["chart"] }) {
           <g key={d.date}>
             {d.previousOps !== null && <rect x={x + bw * 0.1} y={H - (d.previousOps / max) * H} width={bw * 0.8} height={Math.max(1, (d.previousOps / max) * H)} fill="none" stroke="var(--color-rule-strong)" strokeDasharray="3 2" />}
             <rect x={x + bw * 0.18} y={H - h} width={bw * 0.64} height={Math.max(d.ops ? 2 : 0, h)} rx={2} fill="var(--color-ink)" opacity={0.85}>
-              <title>{`${d.date}: ${d.ops} פעולות${d.previousOps !== null ? ` · בתקופה הקודמת ${d.previousOps}` : ""}`}</title>
+              <title>{`${unit === "hour" ? `${d.date}:00` : d.date}: ${d.ops} פעולות${d.previousOps !== null ? ` · בתקופה הקודמת ${d.previousOps}` : ""}`}</title>
             </rect>
             {i % every === 0 && (
               <text x={x + bw / 2} y={H + 15} textAnchor="middle" fontSize="10" fill="var(--color-muted)">
@@ -123,6 +123,9 @@ export function ProductivityClient({ initial }: { initial: ProductivityReport })
   const metrics = METRICS.filter((m) => !f.metric || m.id === f.metric);
   const compare = !!rep.previousTotals;
   const unavailable = new Set(rep.unavailable);
+  // employees who did nothing in the period are one quiet line, not a row of zeros each
+  const active = rep.users.filter((u) => u.totalOps > 0);
+  const idle = rep.users.filter((u) => u.totalOps === 0);
   const chip = (cls: string, text: React.ReactNode) => <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium", cls)}>{text}</span>;
 
   return (
@@ -215,7 +218,7 @@ export function ProductivityClient({ initial }: { initial: ProductivityReport })
           <h2 className="text-[15px] font-semibold">סיכום הפעילות</h2>
           <span className="text-[12px] text-muted">ספרים ייחודיים ופעולות, כל העובדים יחד</span>
         </div>
-        <div className="grid grid-cols-2 gap-px bg-rule sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
           {metrics.map((m) => {
             const c = rep.totals[m.id];
             const na = unavailable.has(m.id);
@@ -227,7 +230,7 @@ export function ProductivityClient({ initial }: { initial: ProductivityReport })
                 onClick={() => void open(m.id, null, "")}
                 title={m.hint}
                 data-testid={`total-${m.id}`}
-                className="flex flex-col items-start gap-0.5 bg-paper px-4 py-3 text-start hover:bg-stone-2 disabled:cursor-default disabled:hover:bg-paper"
+                className="flex flex-col items-start gap-0.5 border-b border-s border-rule bg-paper px-4 py-3 text-start hover:bg-stone-2 disabled:cursor-default disabled:hover:bg-paper"
               >
                 <span className="text-[12px] text-muted">{m.label}</span>
                 {na ? (
@@ -257,9 +260,9 @@ export function ProductivityClient({ initial }: { initial: ProductivityReport })
       <section className="card px-4 py-3" aria-label="גרף תפוקה">
         <div className="mb-1 flex items-baseline gap-3">
           <h2 className="text-[15px] font-semibold">תפוקה לאורך התקופה</h2>
-          <span className="text-[12px] text-muted">פעולות ליום{compare ? " (הקו המקווקו: התקופה הקודמת)" : ""}</span>
+          <span className="text-[12px] text-muted">פעולות {rep.chartUnit === "hour" ? "לפי שעה (שעון ישראל)" : "ליום"}{compare ? " (הקו המקווקו: התקופה הקודמת)" : ""}</span>
         </div>
-        {rep.chart.every((d) => d.ops === 0 && !d.previousOps) ? <p className="py-6 text-center text-[13px] text-muted">אין פעילות בתקופה שנבחרה.</p> : <Chart data={rep.chart} />}
+        {rep.chart.every((d) => d.ops === 0 && !d.previousOps) ? <p className="py-6 text-center text-[13px] text-muted">אין פעילות בתקופה שנבחרה.</p> : <Chart data={rep.chart} unit={rep.chartUnit} />}
       </section>
 
       {/* by employee */}
@@ -267,11 +270,12 @@ export function ProductivityClient({ initial }: { initial: ProductivityReport })
         <div className="border-b border-rule px-4 py-2.5">
           <h2 className="text-[15px] font-semibold">לפי עובדים</h2>
         </div>
-        {rep.users.length === 0 ? (
+        {rep.users.length === 0 || active.length === 0 && idle.length === 0 ? (
           <p className="px-4 py-8 text-center text-[13px] text-muted">אין עובדים או פעילות לפי הסינון שנבחר.</p>
         ) : (
+          <>
           <ul className="divide-y divide-rule">
-            {rep.users.map((u) => (
+            {active.map((u) => (
               <li key={u.id} className="px-4 py-3" data-testid="productivity-user" data-user={u.name}>
                 <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <span className="text-[14.5px] font-semibold">{u.name}</span>
@@ -321,6 +325,13 @@ export function ProductivityClient({ initial }: { initial: ProductivityReport })
               </li>
             ))}
           </ul>
+          {idle.length > 0 && (
+            <details className="border-t border-rule px-4 py-2.5 text-[13px]" data-testid="idle-users">
+              <summary className="cursor-pointer text-muted">{idle.length} עובדים ללא פעילות בתקופה</summary>
+              <p className="mt-1.5 text-ink-2">{idle.map((u) => u.name).join(" · ")}</p>
+            </details>
+          )}
+          </>
         )}
       </section>
 

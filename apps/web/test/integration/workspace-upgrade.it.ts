@@ -553,10 +553,14 @@ describe.skipIf(!hasDb)("workspace upgrade (real database)", () => {
       // nobody ever picked in this fresh organization: no record exists, so the number is unknown
       expect(rep.unavailable).toContain("picked");
       expect(rep.previous).not.toBeNull();
-      expect(rep.chart).toHaveLength(1);
-      expect(rep.chart[0]!.previousOps).toBe(0);
+      // one day is drawn by the hour (Israel time); the previous period is the day before, hour by hour
+      expect(rep.chartUnit).toBe("hour");
+      expect(rep.chart).toHaveLength(24);
+      expect(rep.chart.every((c) => c.previousOps === 0)).toBe(true);
       const custom = await productivityReport(ctx.admin, f({ preset: "custom", from: "2020-01-01", to: "2020-01-07" }));
       expect(custom.range.days).toBe(7);
+      expect(custom.chartUnit).toBe("day");
+      expect(custom.chart).toHaveLength(7);
       expect(custom.users.every((u) => u.totalOps === 0)).toBe(true);
     });
   });

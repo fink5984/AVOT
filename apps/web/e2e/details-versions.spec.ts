@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { apiConsignor, login } from "./helpers";
+import { apiConsignor, login, markPhotoComplete } from "./helpers";
 
 /*
  * "גרסאות הספר" through the real UI: the case of book 10000269. One editor's text is approved, a second editor replaces
@@ -14,6 +14,7 @@ test("view an approved version beside the current details, then swap it in (the 
   const made = await page.request.post("/api/inventory", { data: { title: `תולדות וזכרונות ${Date.now()}`, consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
   expect(made.ok()).toBeTruthy();
   const itemId = (await made.json()).item.id as string;
+  await markPhotoComplete(page, itemId);
   const patch = async (data: Record<string, unknown>) => expect((await page.request.patch(`/api/inventory/${itemId}`, { data, headers: { origin } })).ok()).toBeTruthy();
   const approve = async () => {
     const v = (await (await page.request.get(`/api/inventory/${itemId}`)).json()).item.detailsVersion as number;

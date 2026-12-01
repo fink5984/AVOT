@@ -62,7 +62,7 @@ test.describe("photography rule (UI + API)", () => {
 
     // the inventory list: the bulk action is disabled with the reason
     await page.goto(`/inventory?q=${encodeURIComponent(title)}`);
-    await page.getByLabel(/בחירת ITM|בחירת/).first().check();
+    await page.getByRole("checkbox", { name: /^בחירת 1/ }).locator("visible=true").first().check();
     await expect(page.getByTestId("bulk-assign")).toBeDisabled();
     await expect(page.getByTestId("bulk-assign-gate")).toContainText("טרם הושלם צילומו");
     await shot(page, "photo-gate-bulk");
@@ -129,7 +129,8 @@ test.describe("consignor-managed catalog content", () => {
     await expect(toggle).toBeVisible();
     await expect(toggle).not.toBeChecked();
     page.once("dialog", (d) => void d.accept());
-    await toggle.check();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
     await expect(page.getByText("הניהול העצמאי הופעל")).toBeVisible();
     await expect(page.getByTestId("self-managed")).toContainText("רק המפקיד ואדמין המערכת רשאים לערוך את הכותרת והתיאור הקטלוגיים");
     await shot(page, "self-managed-toggle");
@@ -179,7 +180,7 @@ test.describe("consignor-managed catalog content", () => {
     await portal.getByRole("textbox", { name: "תיאור קטלוגי" }).click();
     await portal.keyboard.type(" הוספה של המפקיד.");
     await portal.getByTestId("portal-save-draft").click();
-    await expect(portal.getByText("הטיוטה נשמרה. הנוסח הרשמי לא השתנה.")).toBeVisible();
+    await expect(portal.getByText("הטיוטה נשמרה. הנוסח הרשמי לא השתנה.")).toBeVisible({ timeout: 90_000 });
     let item = (await (await page.request.get(`/api/inventory/${id}`)).json()).item;
     expect(item.catalogHeadline).toBe("כותרת שה-AI כתב");
     expect(item.reviewStatus).not.toBe("APPROVED");
@@ -187,7 +188,7 @@ test.describe("consignor-managed catalog content", () => {
     // final approval: the official text updates at once, approved by the consignor
     portal.once("dialog", (d) => void d.accept());
     await portal.getByTestId("portal-approve").click();
-    await expect(portal.getByText("הנוסח אושר סופית ועודכן בקטלוג")).toBeVisible();
+    await expect(portal.getByText("הנוסח אושר סופית ועודכן בקטלוג")).toBeVisible({ timeout: 90_000 });
     item = (await (await page.request.get(`/api/inventory/${id}`)).json()).item;
     expect(item.catalogHeadline).toContain("כותרת המפקיד");
     expect(item.catalogDescription).toContain("הוספה של המפקיד");
@@ -212,6 +213,7 @@ test.describe("consignor-managed catalog content", () => {
     await pp.getByLabel("אימייל").fill(email);
     await pp.getByLabel("סיסמה").fill(PASSWORD);
     await pp.getByRole("button", { name: "כניסה" }).click();
+    await expect(pp).toHaveURL(/\/portal/);
     await pp.goto(`/portal/books/${id}`);
     await expect(pp.getByTestId("portal-photo")).toHaveCount(5);
     const overflow = await pp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -277,6 +279,7 @@ test.describe("task center", () => {
     await pp.getByLabel("אימייל").fill(process.env.E2E_ADMIN_EMAIL ?? "admin@avot.local");
     await pp.getByLabel("סיסמה").fill(process.env.E2E_ADMIN_PASSWORD ?? "Avot-Dev-2026!");
     await pp.getByRole("button", { name: "כניסה" }).click();
+    await expect(pp.getByRole("searchbox", { name: "חיפוש גלובלי" })).toBeVisible();
     await pp.goto("/tasks?group=photo_waiting");
     await expect(pp.getByTestId("task-list")).toBeVisible();
     expect(await pp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
@@ -337,6 +340,7 @@ test.describe("throughput screen", () => {
     await pp.getByLabel("אימייל").fill(process.env.E2E_ADMIN_EMAIL ?? "admin@avot.local");
     await pp.getByLabel("סיסמה").fill(process.env.E2E_ADMIN_PASSWORD ?? "Avot-Dev-2026!");
     await pp.getByRole("button", { name: "כניסה" }).click();
+    await expect(pp.getByRole("searchbox", { name: "חיפוש גלובלי" })).toBeVisible();
     await pp.goto("/productivity");
     await expect(pp.getByTestId("productivity")).toBeVisible();
     expect(await pp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);

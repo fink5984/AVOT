@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ImageOff, Maximize2 } from "lucide-react";
 import { ImageViewer, type ViewerItem } from "@/components/image-viewer";
 import { cn } from "@/lib/cn";
@@ -18,6 +18,12 @@ type Photo = { id: string; rotation: number; thumbUrl: string; previewUrl: strin
 /** one photo at its natural proportions; a turned photo (90 / 270) swaps width and height without cropping */
 function Tile({ photo, index, title, eager, onOpen }: { photo: Photo; index: number; title: string; eager: boolean; onOpen: () => void }) {
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const img = useRef<HTMLImageElement>(null);
+  // an image that finished loading before the page was interactive never fires onLoad in React: read its size once here
+  useEffect(() => {
+    const el = img.current;
+    if (el?.complete && el.naturalWidth) setDims({ w: el.naturalWidth, h: el.naturalHeight });
+  }, []);
   const turned = Math.abs(photo.rotation % 180) === 90;
   // the width : height of what the person SEES (4 : 3 until the image says otherwise)
   const ratio = dims ? (turned ? dims.h / dims.w : dims.w / dims.h) : 4 / 3;
@@ -32,6 +38,7 @@ function Tile({ photo, index, title, eager, onOpen }: { photo: Photo; index: num
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
+        ref={img}
         src={photo.previewUrl}
         alt={`${title} - תמונה ${index + 1}`}
         loading={eager ? "eager" : "lazy"}
@@ -63,7 +70,7 @@ export function PortalGallery({ photos, title }: { photos: Photo[]; title: strin
 
   if (!photos.length)
     return (
-      <div className="card flex aspect-[16/6] min-h-40 flex-col items-center justify-center gap-2 text-faint" data-testid="portal-gallery">
+      <div className="card flex min-h-40 w-full flex-col items-center justify-center gap-2 text-faint" data-empty-gallery="1">
         <ImageOff className="size-8" />
         <span className="text-[13px]">עדיין אין תמונות לספר</span>
       </div>

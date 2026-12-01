@@ -89,6 +89,8 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
   test("the approval tells the approver about open notes (and still lets them decide)", async ({ page }) => {
     await login(page);
     const { itemId, origin } = await lotWithBook(page, `ספר אישור ${Date.now()}`);
+    // the final approval needs complete photography (status + a valid photo)
+    await markPhotoComplete(page, itemId);
     await page.request.post(`/api/inventory/${itemId}/review-notes`, { data: { text: "לברר אם יש מקור למידע בתיאור" }, headers: { origin } });
     await page.goto(`/inventory/${itemId}`);
     await expect(page.getByTestId("approve-open-notes")).toContainText("הערות לבדיקה פתוחות");
@@ -247,6 +249,9 @@ test.describe("a combined lot", () => {
     };
     const a = await add("ספר ראשון בלוט");
     const b = await add("ספר שני בלוט");
+    // books join a combined lot only after their photography is complete
+    await markPhotoComplete(page, a.inventoryItemId);
+    await markPhotoComplete(page, b.inventoryItemId);
     const merged = await page.request.post(`/api/catalogs/${catalogId}/lots/merge`, { data: { lotIds: [a.id, b.id], keepLotId: a.id, title: "שני ספרים משותפים" }, headers: { origin } });
     expect(merged.ok()).toBeTruthy();
     await page.request.post(`/api/inventory/${a.inventoryItemId}/review-notes`, { data: { text: "הערה רק לספר הראשון" }, headers: { origin } });

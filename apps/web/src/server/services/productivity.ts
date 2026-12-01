@@ -160,6 +160,8 @@ export interface ProductivityReport {
   previousTotals: Partial<Record<MetricId, Cell>> | null;
   /** operations per Israeli day, for the chart (and the previous period, day by day) */
   chart: { date: string; ops: number; previousOps: number | null }[];
+  /** "hour" when the period is one day (the x axis is the hour of the day), otherwise "day" */
+  chartUnit: "hour" | "day";
   /** the date a metric's data begins (null = no data at all): a figure for an earlier day is "not available", not zero */
   coverage: Partial<Record<MetricId, string | null>>;
   /** metrics whose data starts after the period begins */
@@ -254,15 +256,17 @@ export async function productivityReport(user: UserPrincipal, f: ProductivityFil
     for (const [id, list] of m) prevPerUser[id] = cellsOf(list);
   }
 
-  // the chart: operations per Israeli day (the previous period lined up day by day)
-  const dayIndex = (d: Date) => israelDate(d);
-  const days = daysOf(r);
-  const opsByDay = new Map<string, number>();
-  for (const e of mine) opsByDay.set(dayIndex(e.at), (opsByDay.get(dayIndex(e.at)) ?? 0) + 1);
-  const prevDays = prev ? daysOf(prev) : null;
-  const prevByDay = new Map<string, number>();
-  if (prevMine) for (const e of prevMine) prevByDay.set(dayIndex(e.at), (prevByDay.get(dayIndex(e.at)) ?? 0) + 1);
-  const chart = days.map((date, i) => ({ date, ops: opsByDay.get(date) ?? 0, previousOps: prevDays ? (prevByDay.get(prevDays[i] ?? "") ?? 0) : null }));
+  // the chart: operations per Israeli day (the previous period lined up day by day); a single day is shown by the hour
+  const byHour = r.days === 1;
+  const hourOf = (d: Date) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: IL_TZ, hour: "2-digit", hourCycle: "h23" }).format(d));
+  const bucket = (d: Date) => (byHour ? String(hourOf(d)).padStart(2, "0") : israelDate(d));
+  const keys = byHour ? Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0")) : daysOf(r);
+  const opsBy = new Map<string, number>();
+  for (const e of mine) opsBy.set(bucket(e.at), (opsBy.get(bucket(e.at)) ?? 0) + 1);
+  const prevKeys = prev ? (byHour ? keys : daysOf(prev)) : null;
+  const prevBy = new Map<string, number>();
+  if (prevMine) for (const e of prevMine) prevBy.set(bucket(e.at), (prevBy.get(bucket(e.at)) ?? 0) + 1);
+  const chart = keys.map((date, i) => ({ date, ops: opsBy.get(date) ?? 0, previousOps: prevKeys ? (prevBy.get(prevKeys[i] ?? "") ?? 0) : null }));
 
   // availability: honest about periods that start before the data does
   const partial: Partial<Record<MetricId, string>> = {};
@@ -301,6 +305,7 @@ export async function productivityReport(user: UserPrincipal, f: ProductivityFil
     totals: cellsOf(mine),
     previousTotals: prevMine ? cellsOf(prevMine) : null,
     chart,
+    chartUnit: byHour ? "hour" : "day",
     coverage,
     partial,
     unavailable,
