@@ -6,6 +6,7 @@ import { diffRows, diffText, type DiffPiece } from "@/lib/text-diff";
 import type { Segment } from "@/lib/rich-text";
 import { segmentStyle } from "@/components/ui/rich-text";
 import { cn } from "@/lib/cn";
+import { COMPARE_LEGEND } from "@/lib/version-compare";
 
 /*
  * The colored comparison of two versions of a catalog text ("שינויי המפקיד", and the consignor's own preview).
@@ -14,19 +15,21 @@ import { cn } from "@/lib/cn";
  * shown as deleted and re-added words. Colors are never the only signal (strike-through, underline, labels, legend).
  */
 
-export function DiffLegend({ className }: { className?: string }) {
+export function DiffLegend({ className, variant = "proposal" }: { className?: string; variant?: "proposal" | "version" }) {
+  // "proposal" = the consignor's proposal against the official text; "version" = an old saved version against the current details
+  const words = variant === "version" ? { added: COMPARE_LEGEND.added, removed: COMPARE_LEGEND.removed, format: COMPARE_LEGEND.format, same: COMPARE_LEGEND.same } : { added: "נוסף", removed: "נמחק", format: "שינוי עיצוב בלבד", same: "טקסט רגיל — ללא שינוי" };
   return (
-    <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted", className)} aria-label="מקרא ההשוואה">
+    <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted", className)} aria-label="מקרא ההשוואה" data-testid="diff-legend">
       <span className="inline-flex items-center gap-1.5">
-        <ins className="rounded-sm bg-green-soft px-1 font-medium text-green-2 no-underline [box-shadow:inset_0_-2px_0_var(--color-green)]">טקסט</ins> נוסף
+        <ins className="rounded-sm bg-green-soft px-1 font-medium text-green-2 no-underline [box-shadow:inset_0_-2px_0_var(--color-green)]">טקסט</ins> {words.added}
       </span>
       <span className="inline-flex items-center gap-1.5">
-        <del className="rounded-sm bg-danger-soft px-1 text-danger decoration-danger decoration-[1.5px]">טקסט</del> נמחק
+        <del className="rounded-sm bg-danger-soft px-1 text-danger decoration-danger decoration-[1.5px]">טקסט</del> {words.removed}
       </span>
       <span className="inline-flex items-center gap-1.5">
-        <span className="rounded-sm bg-info-soft px-1 text-info underline decoration-dotted decoration-2 underline-offset-4">טקסט</span> שינוי עיצוב בלבד
+        <span className="rounded-sm bg-info-soft px-1 text-info underline decoration-dotted decoration-2 underline-offset-4">טקסט</span> {words.format}
       </span>
-      <span>טקסט רגיל — ללא שינוי</span>
+      <span>{words.same}</span>
     </div>
   );
 }
@@ -86,6 +89,8 @@ export function DiffView({
   before,
   after,
   single = false,
+  side,
+  large = false,
   className,
   testId,
 }: {
@@ -93,6 +98,10 @@ export function DiffView({
   after: { text: string | null; segs?: Segment[] | null };
   /** a one-line field (the headline): no folding, no navigation */
   single?: boolean;
+  /** one side of a side-by-side comparison: "old" = the old text with what was removed marked, "new" = the new text with what was added marked (no folding) */
+  side?: "old" | "new";
+  /** the reading size of the catalog headline / description (version history), larger than the compact review panel */
+  large?: boolean;
   className?: string;
   testId?: string;
 }) {
@@ -125,7 +134,17 @@ export function DiffView({
     el.animate?.([{ outline: "2px solid var(--color-ink)" }, { outline: "2px solid transparent" }], { duration: 1200 });
   }
 
-  const empty = !before.text && !after.text;
+  const empty = side === "old" ? !before.text : side === "new" ? !after.text : !before.text && !after.text;
+  if (side) {
+    const shownPieces = diff.pieces.filter((p) => p.kind === "eq" || p.kind === "fmt" || p.kind === (side === "old" ? "del" : "ins"));
+    return (
+      <div className={cn("min-w-0", className)} data-testid={testId}>
+        <div dir="rtl" className={cn("whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-ink", large && "text-[16px] leading-[2]", single && (large ? "text-[21px] font-semibold leading-snug" : "text-[15px] font-medium"))}>
+          {empty ? <span className="text-faint">(ריק)</span> : shownPieces.map((p, i) => <Piece key={i} p={p} first={false} />)}
+        </div>
+      </div>
+    );
+  }
   const summary = [
     diff.wordsAdded ? `נוספו ${diff.wordsAdded} מילים` : null,
     diff.wordsRemoved ? `נמחקו ${diff.wordsRemoved} מילים` : null,
@@ -157,7 +176,7 @@ export function DiffView({
           )}
         </div>
       )}
-      <div ref={box} dir="rtl" className={cn("whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-ink", single && "text-[15px] font-medium")}>
+      <div ref={box} dir="rtl" className={cn("whitespace-pre-wrap break-words text-[14px] leading-[1.9] text-ink", large && "text-[16px] leading-[2]", single && (large ? "text-[21px] font-semibold leading-snug" : "text-[15px] font-medium"))}>
         {empty ? (
           <span className="text-faint">(ריק)</span>
         ) : single ? (

@@ -40,15 +40,26 @@ test("view an approved version beside the current details, then swap it in (the 
   const firstApproval = rows.nth(1);
   await expect(firstApproval).toHaveAttribute("data-kind", "APPROVED");
 
-  // look first: the current text struck out, the approved one added - nothing changed yet
+  // look first, FROM the old version TO now: what the old approved text had and is gone now is struck out (red), what was
+  // written since is added (green) - the direction never depends on what a restore would do. Nothing changed yet.
   await firstApproval.getByRole("button", { name: "צפייה והשוואה" }).click();
   const view = page.getByTestId("version-view");
   await expect(view).toBeVisible();
-  await expect(view.locator("del[data-diff=del]").first()).toBeVisible();
-  await expect(view.locator("ins[data-diff=ins]").filter({ hasText: "יחיאל" }).first()).toBeVisible();
+  await expect(view.locator("del[data-diff=del]").filter({ hasText: "יחיאל" }).first()).toBeVisible();
+  await expect(view.locator("ins[data-diff=ins]").filter({ hasText: "קצר" }).first()).toBeVisible();
+  await expect(view.locator("ins[data-diff=ins]").filter({ hasText: "יחיאל" })).toHaveCount(0);
+  await expect(page.getByTestId("diff-legend")).toContainText("היה בגרסה הישנה ואינו קיים");
+  await expect(page.getByTestId("version-extra-count")).toContainText("שדה אחד השתנה");
+  await expect(page.getByTestId("version-extra")).not.toHaveAttribute("open", "");
+  await expect(page.getByTestId("version-meta-old")).toContainText("גרסה מאושרת");
+  await expect(page.getByTestId("version-meta-current")).toBeVisible();
   await page.screenshot({ path: "test-results/details-versions-compare.png", fullPage: false });
-  await view.getByRole("tab", { name: "הגרסה המלאה" }).click();
+  await view.getByRole("tab", { name: "זו לצד זו" }).click();
+  await expect(view.getByTestId("version-catalogDescription-old")).toContainText("יחיאל");
+  await expect(view.getByTestId("version-catalogDescription-new")).not.toContainText("יחיאל");
+  await view.getByRole("tab", { name: "הגרסה הישנה בשלמותה" }).click();
   await expect(view).toContainText(first);
+  await expect(view.locator("del, ins")).toHaveCount(0);
   expect((await (await page.request.get(`/api/inventory/${itemId}`)).json()).item.catalogHeadline).toBe("חוברת חשובה");
 
   // then swap it in

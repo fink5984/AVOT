@@ -2,18 +2,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronUp, Eye, History, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/misc";
-import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
-import { DiffLegend, DiffView } from "@/components/consignor-changes/diff-view";
-import { segmentStyle } from "@/components/ui/rich-text";
+import { VersionViewDialog } from "./version-view-dialog";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { fmt, t } from "@/i18n";
-import type { Segment } from "@/lib/rich-text";
+import { fmt } from "@/i18n";
+import { FIELD_LABEL, type VersionField, type VersionViewMode } from "@/lib/version-compare";
 import type { DetailsVersionsState, DetailsVersionView } from "@/server/services/item-versions";
 
 /*
@@ -23,49 +21,12 @@ import type { DetailsVersionsState, DetailsVersionView } from "@/server/services
  * replaces stay in the history, so the swap can be reverted the same way.
  */
 
-const FIELDS = [
-  ["title", "שם הפריט"],
-  ["subtitle", "כותרת משנה"],
-  ["author", "מחבר / יוצר"],
-  ["printPlace", "מקום דפוס"],
-  ["printYear", "שנת דפוס"],
-  ["publisher", "מדפיס / הוצאה"],
-  ["edition", "מהדורה"],
-  ["extent", "היקף / דפים"],
-  ["itemType", "סוג הפריט"],
-  ["bibliographicNotes", "פרטים ביבליוגרפיים"],
-  ["conditionNotes", "מצב העותק"],
-  ["catalogHeadline", "כותרת קטלוגית"],
-  ["catalogDescription", "תיאור קטלוגי"],
-] as const;
-type FieldKey = (typeof FIELDS)[number][0];
-const LABEL = Object.fromEntries(FIELDS) as Record<FieldKey, string>;
-const LONG = new Set<FieldKey>(["bibliographicNotes", "conditionNotes", "catalogDescription"]);
 const PAGE = 15;
-
-const shown = (f: FieldKey, v: string | null) => (f === "itemType" && v ? (t.itemType[v as keyof typeof t.itemType] ?? v) : v);
-
 function tone(v: DetailsVersionView): Tone {
   if (v.kind === "APPROVED") return "green";
   if (v.source === "ai_addition" || v.source === "ai_analysis" || v.source === "ai_apply") return "info";
   if (v.source === "restore" || v.source === "ai_undo" || v.source === "rewrite_undo") return "warn";
   return "neutral";
-}
-
-const title = (v: DetailsVersionView) => `${v.label} · ${fmt.dateTime(new Date(v.at))}${v.userName ? ` · ${v.userName}` : ""}`;
-
-function Formatted({ text, segs }: { text: string | null; segs: Segment[] | null }) {
-  if (!text) return <span className="text-muted">(ריק)</span>;
-  if (!segs) return <>{text}</>;
-  return (
-    <>
-      {segs.map((s, i) => (
-        <span key={i} style={segmentStyle(s)}>
-          {s.t}
-        </span>
-      ))}
-    </>
-  );
 }
 
 export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabel }: { itemId: string; detailsVersion: number; canRestore: boolean; bookLabel?: string }) {
@@ -75,7 +36,7 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
   const [state, setState] = useState<DetailsVersionsState | null>(null);
   const [loading, setLoading] = useState(false);
   const [viewing, setViewing] = useState<DetailsVersionView | null>(null);
-  const [mode, setMode] = useState<"diff" | "full">("diff");
+  const [mode, setMode] = useState<VersionViewMode>("compare");
   const [busy, setBusy] = useState(false);
   const [onlyApproved, setOnlyApproved] = useState(false);
   const [limit, setLimit] = useState(PAGE);
@@ -165,7 +126,7 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
                 <Badge tone={tone(v)}>{v.kind === "APPROVED" ? "מאושרת" : v.label}</Badge>
                 <span className="text-[13px] text-ink">{fmt.dateTime(new Date(v.at))}</span>
                 {v.userName && <span className="text-[13px] text-ink-2">{v.kind === "APPROVED" ? `אישר: ${v.userName}` : v.userName}</span>}
-                {v.kind === "EDIT" && v.stepFields.length > 0 && <span className="text-[12px] text-muted">שונו: {v.stepFields.map((f) => LABEL[f as FieldKey]).join(", ")}</span>}
+                {v.kind === "EDIT" && v.stepFields.length > 0 && <span className="text-[12px] text-muted">שונו: {v.stepFields.map((f) => FIELD_LABEL[f as VersionField]).join(", ")}</span>}
                 {v.isCurrentApproval ? (
                   <Badge tone="info" dot={false}>
                     האישור הנוכחי
@@ -182,7 +143,7 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
                     variant="secondary"
                     icon={<Eye />}
                     onClick={() => {
-                      setMode(v.isCurrent ? "full" : "diff");
+                      setMode(v.isCurrent ? "old" : "compare");
                       setViewing(v);
                     }}
                   >
@@ -200,88 +161,16 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
         </div>
       )}
 
-      <Dialog
-        open={!!viewing}
+      <VersionViewDialog
+        viewing={viewing}
+        state={state}
+        mode={mode}
+        onMode={setMode}
         onClose={() => setViewing(null)}
-        title={viewing ? title(viewing) : ""}
-        description={
-          viewing && (
-            <>
-              {viewing.isCurrent ? "הגרסה זהה לפרטים הנוכחיים של הספר." : mode === "diff" ? "מה ישתנה בפרטי הספר אם תוחזר הגרסה הזו: נמחק = מה שיוסר מהפרטים הנוכחיים, נוסף = מה שיבוא במקומו." : "הגרסה המלאה, כפי שנשמרה."}
-              {viewing.reconstructed && " הגרסה שוחזרה מיומן הפעולות (נשמרה לפני שהגרסאות נשמרו אוטומטית)."}
-              {!viewing.formatKnown && " ההדגשות של גרסה זו לא נשמרו: הטקסט יוחזר כמות שהוא, בלי הדגשות (אלא אם התיאור זהה לנוכחי)."}
-            </>
-          )
-        }
-        width="xl"
-        footer={
-          viewing && (
-            <>
-              <Button onClick={() => setViewing(null)}>סגירה</Button>
-              {canRestore && !viewing.isCurrent && (
-                <Button variant="primary" icon={<RotateCcw />} loading={busy} onClick={() => void restore(viewing)} data-testid="version-restore">
-                  החזרה לגרסה זו
-                </Button>
-              )}
-            </>
-          )
-        }
-      >
-        {viewing && current && (
-          <div className="space-y-4" data-testid="version-view">
-            {!viewing.isCurrent && (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-md border border-rule p-0.5" role="tablist" aria-label="אופן התצוגה">
-                  {(
-                    [
-                      ["diff", "השוואה לפרטים הנוכחיים"],
-                      ["full", "הגרסה המלאה"],
-                    ] as const
-                  ).map(([m, label]) => (
-                    <button key={m} type="button" role="tab" aria-selected={mode === m} className={cn("rounded px-3 py-1 text-[13px]", mode === m ? "bg-ink text-paper" : "text-ink-2 hover:bg-stone")} onClick={() => setMode(m)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {mode === "diff" && <DiffLegend />}
-              </div>
-            )}
-            {mode === "diff" && !viewing.isCurrent ? (
-              <>
-                {FIELDS.filter(([f]) => viewing.changedFields.includes(f) || (f === "catalogDescription" && !viewing.changedFields.length)).map(([f, label]) => (
-                  <section key={f}>
-                    <h3 className="mb-1 text-[12.5px] font-semibold text-ink-2">{label}</h3>
-                    <div className={cn("rounded-md border border-rule bg-paper px-3 py-2 text-[13.5px] leading-relaxed", LONG.has(f) && "whitespace-pre-wrap")}>
-                      <DiffView
-                        single={!LONG.has(f)}
-                        before={{ text: shown(f, current.values[f]), segs: f === "catalogDescription" ? current.descriptionSegs : null }}
-                        after={{ text: shown(f, viewing.values[f]), segs: f === "catalogDescription" ? (viewing.formatKnown ? viewing.descriptionSegs : current.values.catalogDescription === viewing.values.catalogDescription ? current.descriptionSegs : null) : null }}
-                      />
-                    </div>
-                  </section>
-                ))}
-                {viewing.changedFields.length > 0 && (
-                  <p className="text-[12px] text-muted">
-                    ללא שינוי: {FIELDS.filter(([f]) => !viewing.changedFields.includes(f) && viewing.values[f]).map(([, l]) => l).join(", ") || "—"}
-                  </p>
-                )}
-              </>
-            ) : (
-              <dl className="space-y-3">
-                {FIELDS.filter(([f]) => viewing.values[f]).map(([f, label]) => (
-                  <div key={f}>
-                    <dt className="text-[12.5px] font-semibold text-ink-2">{label}</dt>
-                    <dd className={cn("mt-0.5 text-[13.5px] leading-relaxed text-ink", LONG.has(f) && "whitespace-pre-wrap")}>
-                      {f === "catalogDescription" ? <Formatted text={viewing.values[f]} segs={viewing.formatKnown ? viewing.descriptionSegs : null} /> : shown(f, viewing.values[f])}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-            <p className="text-[12px] text-muted">הגרסה כוללת את פרטי הספר והתיאור הקטלוגי (כולל הדגשות). תמונות, מיקום ומחיר אינם חלק מהגרסה.</p>
-          </div>
-        )}
-      </Dialog>
+        canRestore={canRestore}
+        busy={busy}
+        onRestore={(v) => void restore(v)}
+      />
     </Panel>
   );
 }
