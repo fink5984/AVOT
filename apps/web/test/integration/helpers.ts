@@ -3,6 +3,7 @@ import type { DevicePrincipal, UserPrincipal } from "@/server/auth/principal";
 import { createPairingCode, pairDevice } from "@/server/services/devices";
 import { createConsignor } from "@/server/services/consignors";
 import { createItem, type ItemInput } from "@/server/services/inventory";
+import { assignToCatalog } from "@/server/services/assignments";
 import { API_VERSION } from "@avot/shared";
 import { randomUUID } from "node:crypto";
 
@@ -103,4 +104,17 @@ export async function releaseStandInPhoto(p: UserPrincipal, itemId: string) {
 export async function dropStandInPhoto(itemId: string) {
   const gone = await db.photoAsset.deleteMany({ where: { inventoryItemId: itemId, files: { some: { originalFilename: { startsWith: "it-" } } } } });
   if (gone.count) await db.inventoryItem.update({ where: { id: itemId }, data: { photoCount: { decrement: gone.count } } });
+}
+
+/**
+ * A book in a catalog, the only way there is now: received in the inventory, photographed (complete), then assigned. (Creating a
+ * book straight inside a catalog is closed: createLot / importLots refuse.) Returns the lot, like createLot used to.
+ */
+export async function createLotReady(
+  p: UserPrincipal,
+  catalogId: string,
+  input: { title: string; subtitle?: string | null; author?: string | null; printYear?: string | null; printPlace?: string | null; internalNotes?: string | null; consignorId?: string; shortDescription?: string | null; description?: string | null; textFormat?: Parameters<typeof assignToCatalog>[2]["textFormat"]; lotNumber?: number; opId?: string },
+) {
+  const { item } = await createReadyItem(p, { title: input.title, subtitle: input.subtitle, author: input.author, printYear: input.printYear, printPlace: input.printPlace, internalNotes: input.internalNotes, consignorId: input.consignorId ?? (await consignorOf(p)), opId: input.opId });
+  return assignToCatalog(p, item.id, { catalogId, title: input.title, shortDescription: input.shortDescription, description: input.description, textFormat: input.textFormat, lotNumber: input.lotNumber });
 }

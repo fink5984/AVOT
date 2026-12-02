@@ -110,7 +110,6 @@ export function CatalogHeaderActions({
         items={[
           { label: "הדפסת תוויות לפריטים", icon: <Printer />, onSelect: () => router.push(`/catalogs/${catalogId}/labels`) },
           "separator",
-          ...(canImport ? [{ label: "ייבוא פריטים מ-CSV", icon: <FileUp />, onSelect: () => setImportOpen(true) }] : []),
           ...(canExport ? [{ label: "ייצוא קטלוג ל-Excel", icon: <FileDown />, onSelect: () => void downloadXlsx() }] : []),
           { label: "ייצוא נתוני פריטים ל-CSV", icon: <FileDown />, onSelect: () => (window.location.href = `/api/catalogs/${catalogId}/lots-csv`) },
           ...(canImportSales ? (["separator", { label: "ייבוא תוצאות מכירה", icon: <ReceiptText />, onSelect: () => setSalesOpen(true) }] as const) : []),

@@ -7,7 +7,7 @@ import { can } from "@/server/auth/permissions";
 import { storage, keys } from "@/server/storage";
 import { createCatalog } from "@/server/services/catalogs";
 import { assignToCatalog, setLotCommercialStatus } from "@/server/services/assignments";
-import { createLot, deleteLot, listLots, moveLotToCatalog, updateLot } from "@/server/services/lots";
+import { deleteLot, listLots, moveLotToCatalog, updateLot } from "@/server/services/lots";
 import { createConsignor } from "@/server/services/consignors";
 import { createItem, updateItem } from "@/server/services/inventory";
 import { healLotNumbers, DIFFERENT_CONSIGNORS_MESSAGE, addBooksToLot, dissolveLot, lotCandidates, mergeLots, removeBookFromLot, reorderLotMembers } from "@/server/services/lot-members";
@@ -25,7 +25,7 @@ import { hasForbiddenDash } from "@/server/ai/text";
 import { createCustomer } from "@/server/services/customers";
 import { recordSale, releasePurchase } from "@/server/services/sales";
 import { addReviewNote, updateReviewNote } from "@/server/services/review-notes";
-import { createReadyItem, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
+import { createLotReady, createReadyItem, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
 
 /* A fake provider: records every request, never touches the network. */
 class FakeProvider implements AiProvider {
@@ -852,9 +852,9 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       expect(await nums()).toEqual([1, 2, 3]);
     });
 
-    it("an ordinary lot behaves as before: one founding member, status sync, list row, sale, quick add and CSV row", async () => {
+    it("an ordinary lot behaves as before: one founding member, status sync, list row, sale, and CSV row", async () => {
       const catalog = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `Q${++seq}-${Date.now() % 100000}`, name: "רגיל" });
-      const lot = await createLot(ctx.editor, catalog.id, { title: "ספר מהיר", consignorId: anna.id });
+      const lot = await createLotReady(ctx.editor, catalog.id, { title: "ספר מהיר", consignorId: anna.id });
       const m = await members(lot.id);
       expect(m).toHaveLength(1);
       expect(m[0]!.inventoryItemId).toBe(lot.inventoryItemId);

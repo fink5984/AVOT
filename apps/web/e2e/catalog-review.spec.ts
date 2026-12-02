@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { apiConsignor, createCatalog, login } from "./helpers";
+import { apiConsignor, createCatalog, login, addLotViaInventory } from "./helpers";
 
 /** The lots of a catalog show the review state of each book (from the inventory), can be filtered and sorted by it, and become cards on a phone. */
 test.describe("catalog lots: review state", () => {
@@ -9,7 +9,7 @@ test.describe("catalog lots: review state", () => {
     const consignor = await apiConsignor(page, "מפקיד E2E-קטלוג-בדיקה");
     const { catalogId } = await createCatalog(page, `קטלוג בדיקה E2E ${Date.now()}`);
     const mk = async (title: string) => {
-      const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title, author: "מחבר", consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
+      const r = await addLotViaInventory(page, catalogId, { title, author: "מחבר", consignorId: consignor.id, opId: crypto.randomUUID() });
       expect(r.ok()).toBeTruthy();
       return (await r.json()).lot as { id: string; inventoryItemId: string };
     };

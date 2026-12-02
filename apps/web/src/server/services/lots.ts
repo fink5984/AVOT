@@ -16,6 +16,7 @@ import { createItemTx, findItemByOpId, itemProgress, setItemCategoryNote, type C
 import { locationInclude, locationLabel } from "./location-label";
 import { openNoteCounts } from "./review-notes";
 import { assertLotCatalogEditable } from "./catalog-ownership";
+import { CATALOG_INTAKE_BLOCKED } from "@/lib/photo-gate";
 import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
 import { LOT_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type TextFormat } from "@/lib/rich-text";
@@ -102,74 +103,12 @@ export async function getLotForUser(user: UserPrincipal, lotId: string) {
   return lot;
 }
 
-/** New book received into inventory and assigned to this catalog. */
-export async function createLot(user: UserPrincipal, catalogId: string, input: LotInput) {
-  const catalog = await getCatalog(user, catalogId);
-  const lotOfPriorRequest = async () => {
-    const prior = await findItemByOpId(user.organizationId, input.opId);
-    return prior ? db.lot.findFirst({ where: { inventoryItemId: prior.id, catalogId }, orderBy: { assignedAt: "desc" } }) : null;
-  };
-  const already = await lotOfPriorRequest();
-  if (already) return already;
-  if (catalog.status === "ARCHIVED") throw new AppError("CONFLICT", "הקטלוג בארכיון — לא ניתן להוסיף אליו פריטים");
-  const requirements = (input.requirements ?? catalog.defaultRequirements ?? DEFAULT_REQUIREMENTS) as CategoryRequirements;
-  const lot = await createLotTx(user, catalog, catalogId, input, requirements).catch(async (err) => {
-    // an identical request (same opId) finished first: its lot is the answer
-    const raced = await lotOfPriorRequest();
-    if (raced) return raced;
-    throw err;
-  });
-  await db.catalog.update({ where: { id: catalogId }, data: { updatedAt: new Date() } });
-  return lot;
-}
-
-async function createLotTx(user: UserPrincipal, catalog: { id: string; number: string }, catalogId: string, input: LotInput, requirements: CategoryRequirements) {
-  return db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "Catalog" WHERE id = ${catalogId}::uuid FOR UPDATE`;
-    const next = await nextLotNumber(tx, catalogId);
-    const lotNumber = input.lotNumber ?? next.lotNumber;
-    if (input.lotNumber) {
-      const clash = await tx.lot.findUnique({ where: { catalogId_lotNumber: { catalogId, lotNumber } } });
-      if (clash) throw new AppError("CONFLICT", `פריט מספר ${lotNumber} כבר קיים בקטלוג`);
-    }
-    const item = await createItemTx(
-      tx,
-      user,
-      { title: input.title, subtitle: input.subtitle, author: input.author, printYear: input.printYear, printPlace: input.printPlace, internalNotes: input.internalNotes, consignorId: input.consignorId, opId: input.opId },
-      { requirements },
-    );
-    const created = await tx.lot.create({
-      data: {
-        organizationId: user.organizationId,
-        catalogId,
-        inventoryItemId: item.id,
-        lotNumber,
-        sortOrder: next.sortOrder,
-        title: input.title,
-        subtitle: input.subtitle ?? null,
-        shortDescription: input.shortDescription ?? null,
-        description: input.description ?? null,
-        internalNotes: input.internalNotes ?? null,
-        author: input.author ?? null,
-        printYear: input.printYear ?? null,
-        printPlace: input.printPlace ?? null,
-        textFormat: nextTextFormat(null, input.textFormat, { description: input.description ?? null }, { description: false }),
-        requirements: asJson(requirements),
-        assignedById: user.userId,
-      },
-    });
-    await addFounderMember(tx, created);
-    await tx.lotDescriptionVersion.create({
-      data: { lotId: created.id, version: 1, title: created.title, shortDescription: created.shortDescription, description: created.description, createdById: user.userId },
-    });
-    await syncItemCommercial(tx, user, item.id, { reason: `שויך לקטלוג ${catalog.number}`, refId: created.id });
-    await audit(
-      user,
-      { action: "lot.created", entityType: "lot", entityId: created.id, lotId: created.id, inventoryItemId: item.id, data: { lotNumber: created.lotNumber, title: created.title, inventoryNumber: item.inventoryNumber } },
-      tx,
-    );
-    return created;
-  });
+/**
+ * CLOSED. A new book used to be received and assigned to a catalog in one step; it is now received in the inventory,
+ * photographed, and only then assigned (assignToCatalog / "הוסף ספרים מהמלאי"), so a book never sits in a catalog unphotographed.
+ */
+export async function createLot(_user: UserPrincipal, _catalogId: string, _input: LotInput): Promise<never> {
+  throw new AppError("CONFLICT", CATALOG_INTAKE_BLOCKED, { code: "CATALOG_INTAKE_BLOCKED" });
 }
 
 export async function updateLot(user: UserPrincipal, lotId: string, input: z.infer<typeof lotPatchSchema>) {

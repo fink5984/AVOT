@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiConsignor, login } from "./helpers";
+import { apiConsignor, login, addLotViaInventory } from "./helpers";
 
 /*
  * Working position of lists: the editor opens a book from page 3 of the inventory (or from a filtered catalog table), works,
@@ -111,7 +111,7 @@ test.describe("returning to a list", () => {
     const catalogId = (await made.json()).catalog.id as string;
     const lots: string[] = [];
     for (let i = 1; i <= 40; i++) {
-      const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title: `פריט ניווט ${String(i).padStart(2, "0")}`, consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
+      const r = await addLotViaInventory(page, catalogId, { title: `פריט ניווט ${String(i).padStart(2, "0")}`, consignorId: consignor.id, opId: crypto.randomUUID() });
       lots.push((await r.json()).lot.id);
     }
     await page.goto(`/catalogs/${catalogId}`);

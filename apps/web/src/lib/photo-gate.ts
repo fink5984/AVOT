@@ -25,6 +25,12 @@ export const PHOTO_GATE_MESSAGES: Record<PhotoGateAction, string> = {
   combine: "לא ניתן להוסיף את הספר ללוט משולב לפני השלמת הצילום.",
 };
 
+/**
+ * A book is never created straight INTO a catalog: it is received in the inventory, photographed, and only then assigned.
+ * (The new-book entry points of the catalog page, the duplicate-as-new-book action and the lots CSV import are closed.)
+ */
+export const CATALOG_INTAKE_BLOCKED = "לא ניתן ליצור ספר חדש ישירות בקטלוג: ספר משויך לקטלוג רק לאחר השלמת הצילום. יש לקלוט את הספר במלאי, לצלם אותו, ואז לשייך אותו לקטלוג.";
+
 /** the sentence of the analysis (kept: the first user of the rule) */
 export const PHOTO_GATE_MESSAGE = PHOTO_GATE_MESSAGES.ai;
 

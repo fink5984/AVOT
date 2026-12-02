@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { login } from "./helpers";
+import { login, addLotViaInventory } from "./helpers";
 
 /*
  * Consignor portal end to end: an admin gives a consignor access from the consignor card, the consignor activates the
@@ -31,7 +31,7 @@ async function bookInCatalog(page: Page, consignorId: string, title: string) {
   const houses = (await (await page.request.get("/api/houses")).json()).houses as { id: string }[];
   const cat = await page.request.post("/api/catalogs", { data: { auctionHouseId: houses[0]!.id, number: `P${Date.now().toString().slice(-8)}`, name: `קטלוג פורטל ${title}` }, headers: { origin: o } });
   const catalogId = (await cat.json()).catalog.id as string;
-  const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title, consignorId, opId: crypto.randomUUID() }, headers: { origin: o } });
+  const r = await addLotViaInventory(page, catalogId, { title, consignorId, opId: crypto.randomUUID() });
   expect(r.ok()).toBeTruthy();
   const lot = (await r.json()).lot as { id: string; inventoryItemId: string };
   const patch = await page.request.patch(`/api/inventory/${lot.inventoryItemId}`, {

@@ -2,12 +2,12 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { createCatalog } from "@/server/services/catalogs";
 import { createConsignor } from "@/server/services/consignors";
-import { createLot, duplicateLot, lotInputSchema, lotPatchSchema, moveLotToCatalog, updateLot } from "@/server/services/lots";
+import { lotInputSchema, lotPatchSchema, moveLotToCatalog, updateLot } from "@/server/services/lots";
 import { createItem, itemPatchSchema, updateItem } from "@/server/services/inventory";
 import { assignToCatalog } from "@/server/services/assignments";
 import { lotsCsv } from "@/server/services/exports";
 import { ITEM_FORMAT_FIELDS, readTextFormat } from "@/lib/rich-text";
-import { completePhotography, createReadyItem, hasDb, makeOrg } from "./helpers";
+import { createLotReady, createReadyItem, hasDb, makeOrg } from "./helpers";
 
 /* Bold / underline / color of the catalog description: kept beside the plain text, never inside it. */
 describe.skipIf(!hasDb)("catalog description formatting (real database)", () => {
@@ -24,7 +24,7 @@ describe.skipIf(!hasDb)("catalog description formatting (real database)", () => 
   it("a lot saves formatting of its description with the text, keeps the text plain, and drops formatting that does not match", async () => {
     const c = await catalog();
     // as the API route does: the schema trims the text before the service sees it
-    const lot = await createLot(
+    const lot = await createLotReady(
       ctx.editor,
       c.id,
       lotInputSchema.parse({
@@ -67,14 +67,11 @@ describe.skipIf(!hasDb)("catalog description formatting (real database)", () => 
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).textFormat).toBeNull();
   });
 
-  it("a duplicate and a move to another catalog keep the formatting", async () => {
+  it("a move to another catalog keeps the formatting", async () => {
     const c = await catalog();
-    const lot = await createLot(ctx.editor, c.id, lotInputSchema.parse({ title: "ספר", consignorId, description: "אדום כאן", textFormat: { description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] } }));
-    const copy = await duplicateLot(ctx.editor, lot.id, consignorId);
-    expect(await format(copy.id)).toEqual({ description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] });
+    const lot = await createLotReady(ctx.editor, c.id, lotInputSchema.parse({ title: "ספר", consignorId, description: "אדום כאן", textFormat: { description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] } }));
+    expect(await format(lot.id)).toEqual({ description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] });
     const target = await catalog();
-    // a move is an assignment: the book has to be photographed first
-    await completePhotography(ctx.org.id, lot.inventoryItemId);
     const moved = await moveLotToCatalog(ctx.editor, lot.id, target.id);
     expect(moved.id).not.toBe(lot.id);
     expect(await format(moved.id)).toEqual({ description: [{ t: "אדום", c: "#b42318" }, { t: " כאן" }] });

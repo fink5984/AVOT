@@ -1,12 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiConsignor, createCatalog, login } from "./helpers";
+import { apiConsignor, createCatalog, login, addLotViaInventory } from "./helpers";
 
 /* Starting prices, sale-results import, customers, "נמכרו", smart shipping hints, finishing a sale - through the real screens. */
 
 async function addLot(page: Page, catalogId: string, title: string) {
   const origin = new URL(page.url()).origin;
   const consignor = await apiConsignor(page);
-  const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title, consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
+  const r = await addLotViaInventory(page, catalogId, { title, consignorId: consignor.id, opId: crypto.randomUUID() });
   expect(r.ok()).toBeTruthy();
 }
 

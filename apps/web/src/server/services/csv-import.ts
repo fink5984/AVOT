@@ -10,6 +10,7 @@ import { assertHouse } from "../auth/houses";
 import { addFounderMember } from "./lot-members";
 import { createItemTx } from "./inventory";
 import { syncItemCommercial } from "./assignments";
+import { CATALOG_INTAKE_BLOCKED } from "@/lib/photo-gate";
 
 /** Accepted column headers (English keys or Hebrew labels) → field. */
 const HEADER_MAP: Record<string, string> = {
@@ -186,71 +187,11 @@ async function checkBarcodes(orgId: string, preview: ImportPreview) {
  * inventory and assigned to the catalog. Rows without a number get the next
  * free numbers in file order.
  */
-export async function importLots(user: UserPrincipal, catalogId: string, text: string, dryRun: boolean) {
-  const catalog = await db.catalog.findFirst({ where: { id: catalogId, organizationId: user.organizationId } });
-  if (!catalog) throw notFound("הקטלוג");
-  assertHouse(user, catalog.auctionHouseId);
-  const preview = parseLotsCsv(text);
-  if (preview.rows.length > 2000) throw new AppError("VALIDATION", "ניתן לייבא עד 2000 פריטים בקובץ אחד");
-
-  const existing = await db.lot.findMany({ where: { catalogId }, select: { lotNumber: true } });
-  const taken = new Set(existing.map((l) => l.lotNumber));
-  for (const r of preview.rows) {
-    if (r.lotNumber && taken.has(r.lotNumber)) preview.errors.push({ line: r.line, message: `פריט מספר ${r.lotNumber} כבר קיים בקטלוג` });
-  }
-  await checkBarcodes(user.organizationId, preview);
-  await resolveConsignors(user.organizationId, preview);
-  if (dryRun || preview.errors.length) return { ...preview, imported: 0 };
-
-  const requirements = (catalog.defaultRequirements ?? DEFAULT_REQUIREMENTS) as unknown as CategoryRequirements;
-  const imported = await db.$transaction(
-    async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Catalog" WHERE id = ${catalogId}::uuid FOR UPDATE`;
-      const agg = await tx.lot.aggregate({ where: { catalogId }, _max: { lotNumber: true, sortOrder: true } });
-      let nextNumber = (agg._max.lotNumber ?? 0) + 1;
-      let sort = agg._max.sortOrder ?? 0;
-      const used = new Set([...taken, ...preview.rows.map((r) => r.lotNumber).filter((n): n is number => !!n)]);
-      for (const r of preview.rows) {
-        let lotNumber = r.lotNumber;
-        if (!lotNumber) {
-          while (used.has(nextNumber)) nextNumber++;
-          lotNumber = nextNumber;
-          used.add(lotNumber);
-        }
-        const item = await createItemTx(tx, user, itemFields(r), { requirements });
-        const lot = await tx.lot.create({
-          data: {
-            organizationId: user.organizationId,
-            catalogId,
-            inventoryItemId: item.id,
-            lotNumber,
-            sortOrder: ++sort,
-            title: r.title,
-            subtitle: r.subtitle ?? null,
-            author: r.author ?? null,
-            printYear: r.printYear ?? null,
-            printPlace: r.printPlace ?? null,
-            shortDescription: r.shortDescription ?? null,
-            internalNotes: r.internalNotes ?? null,
-            requirements: asJson(requirements),
-            assignedById: user.userId,
-          },
-        });
-        await addFounderMember(tx, lot);
-        await tx.lotDescriptionVersion.create({
-          data: { lotId: lot.id, version: 1, title: lot.title, shortDescription: lot.shortDescription, source: "IMPORT", createdById: user.userId },
-        });
-        await syncItemCommercial(tx, user, item.id, { reason: `ייבוא CSV לקטלוג ${catalog.number}`, refId: lot.id });
-      }
-      return preview.rows.length;
-    },
-    { timeout: 180_000 },
-  );
-  await audit(user, { action: "lot.imported_csv", entityType: "catalog", entityId: catalogId, data: { count: imported } });
-  return { ...preview, imported };
+/** CLOSED: it created new books inside a catalog before they were photographed. Receive them with "ייבוא CSV" in the inventory. */
+export async function importLots(_user: UserPrincipal, _catalogId: string, _text: string, _dryRun: boolean): Promise<never> {
+  throw new AppError("CONFLICT", CATALOG_INTAKE_BLOCKED, { code: "CATALOG_INTAKE_BLOCKED" });
 }
 
-/** All-or-nothing import of books into inventory only (no catalog). Lot numbers in the file are ignored. */
 export async function importItems(user: UserPrincipal, text: string, dryRun: boolean) {
   const preview = parseLotsCsv(text);
   if (preview.rows.length > 2000) throw new AppError("VALIDATION", "ניתן לייבא עד 2000 ספרים בקובץ אחד");

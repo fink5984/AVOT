@@ -12,7 +12,7 @@ import { savePhotographerNotes } from "@/server/services/photographer-notes";
 import { finishCapture } from "@/server/services/capture-finish";
 import { loadCaptureContext } from "@/server/services/capture-context";
 import { claimNextPrintJob, createPrinter, describePrintJob, reportPrintJob } from "@/server/services/printing";
-import { completePhotography, hasDb, makeOrg, pairAgent } from "./helpers";
+import { createLotReady, hasDb, makeOrg, pairAgent } from "./helpers";
 
 describe.skipIf(!hasDb)("consignors, photographer notes, label on finish (real database)", () => {
   let ctx: Awaited<ReturnType<typeof makeOrg>>;
@@ -89,30 +89,26 @@ describe.skipIf(!hasDb)("consignors, photographer notes, label on finish (real d
       expect((await getConsignor(ctx.editor, anna.id)).bookCount).toBeGreaterThanOrEqual(1);
     });
 
-    it("catalog quick add / full form (createLot) refuses without a consignor and stores it on the physical book", async () => {
-      await expect(createLot(ctx.editor, catalog.id, { title: "בלי מפקיד בקטלוג" })).rejects.toThrow(/יש לבחור מפקיד/);
-      expect(await db.inventoryItem.count({ where: { organizationId: ctx.org.id, title: "בלי מפקיד בקטלוג" } })).toBe(0);
-      expect(await db.lot.count({ where: { catalogId: catalog.id } })).toBe(0);
-      const lot = await createLot(ctx.editor, catalog.id, { title: "בקטלוג", consignorId: boaz.id });
+    it("a new book can no longer be created inside a catalog (it is received in the inventory, photographed, then assigned)", async () => {
+      await expect(createLot(ctx.editor, catalog.id, { title: "חדש בקטלוג", consignorId: boaz.id })).rejects.toThrow("לא ניתן ליצור ספר חדש ישירות בקטלוג");
+      expect(await db.inventoryItem.count({ where: { organizationId: ctx.org.id, title: "חדש בקטלוג" } })).toBe(0);
+      expect(await db.lot.count({ where: { catalogId: catalog.id, title: "חדש בקטלוג" } })).toBe(0);
+      // the way in: the inventory (consignor mandatory), then photography, then the assignment
+      const lot = await createLotReady(ctx.editor, catalog.id, { title: "בקטלוג", consignorId: boaz.id });
       const item = await db.inventoryItem.findUniqueOrThrow({ where: { id: lot.inventoryItemId } });
       expect(item.consignorId).toBe(boaz.id);
     });
 
-    it("an additional physical copy needs its own consignor — never copied from the first", async () => {
-      const lot = await createLot(ctx.editor, catalog.id, { title: "עותק ראשון", consignorId: anna.id });
-      await expect(duplicateLot(ctx.editor, lot.id, undefined)).rejects.toThrow(/יש לבחור מפקיד/);
-      const copy = await duplicateLot(ctx.editor, lot.id, boaz.id);
-      const [first, second] = await Promise.all([db.inventoryItem.findUniqueOrThrow({ where: { id: lot.inventoryItemId } }), db.inventoryItem.findUniqueOrThrow({ where: { id: copy.inventoryItemId } })]);
-      expect(first.consignorId).toBe(anna.id);
-      expect(second.consignorId).toBe(boaz.id);
+    it("an additional physical copy is a new book: it cannot be created from the lot either (receive it in the inventory)", async () => {
+      const lot = await createLotReady(ctx.editor, catalog.id, { title: "עותק ראשון", consignorId: anna.id });
+      await expect(duplicateLot(ctx.editor, lot.id, boaz.id)).rejects.toThrow("לא ניתן ליצור ספר חדש ישירות בקטלוג");
+      expect(await db.inventoryItem.count({ where: { organizationId: ctx.org.id, title: { startsWith: "עותק ראשון (עותק)" } } })).toBe(0);
     });
 
     it("the consignor stays with the book when it moves between catalogs", async () => {
       const cat2 = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: "C2", name: "אחר" });
       const tavin = await createCatalog(ctx.editor, { auctionHouseId: ctx.house2.id, number: "T1", name: "טבין" });
-      const lot = await createLot(ctx.editor, catalog.id, { title: "נודד", consignorId: anna.id });
-      // a move is an assignment to another catalog: the book has to be photographed first
-      await completePhotography(ctx.org.id, lot.inventoryItemId);
+      const lot = await createLotReady(ctx.editor, catalog.id, { title: "נודד", consignorId: anna.id });
       const moved = await moveLotToCatalog(ctx.editor, lot.id, cat2.id);
       const again = await assignToCatalog(ctx.editor, moved.inventoryItemId, { catalogId: tavin.id, replaceActive: true });
       expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: again.inventoryItemId } })).consignorId).toBe(anna.id);
@@ -198,10 +194,9 @@ describe.skipIf(!hasDb)("consignors, photographer notes, label on finish (real d
       expect(a.consignorId).toBe(anna.id);
 
       const cat = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: "CSV", name: "ייבוא" });
-      const l = await importLots(ctx.editor, cat.id, csv(["קטלוג א,בועז לוי,מחבר"]), false);
-      expect(l.imported).toBe(1);
-      const lot = await db.lot.findFirstOrThrow({ where: { catalogId: cat.id }, include: { item: true } });
-      expect(lot.item.consignorId).toBe(boaz.id);
+      // the lots import (new books straight into a catalog) is closed
+      await expect(importLots(ctx.editor, cat.id, csv(["קטלוג א,בועז לוי,מחבר"]), false)).rejects.toThrow("לא ניתן ליצור ספר חדש ישירות בקטלוג");
+      expect(await db.lot.count({ where: { catalogId: cat.id } })).toBe(0);
     });
 
     it("a file without a consignor column cannot create books", async () => {
@@ -328,7 +323,7 @@ describe.skipIf(!hasDb)("consignors, photographer notes, label on finish (real d
 
     it("finishing a book from its catalog lot labels the physical book (InventoryItem), not the lot", async () => {
       const cat = await createCatalog(org.editor, { auctionHouseId: org.house.id, number: "F1", name: "סיום" });
-      const lot = await createLot(org.photographer, cat.id, { title: "מהקטלוג", consignorId: (await createConsignor(org.editor, { name: "מפקיד קטלוג" })).id });
+      const lot = await createLotReady(org.photographer, cat.id, { title: "מהקטלוג", consignorId: (await createConsignor(org.editor, { name: "מפקיד קטלוג" })).id });
       const r = await finishCapture(org.photographer, lot.id, { status: "PENDING_REVIEW", opId: randomUUID() });
       expect(r.itemId).toBe(lot.inventoryItemId);
       const jobs = await jobsOf(lot.inventoryItemId);

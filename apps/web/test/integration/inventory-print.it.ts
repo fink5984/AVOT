@@ -117,12 +117,10 @@ describe.skipIf(!hasDb)("quick add, catalog assignment, bulk location, print que
       await expect(assignToCatalog(ctx.editor, picking.id, { catalogId: cat2.id, replaceActive: true })).rejects.toThrow(/ליקוט/);
     });
 
-    it("'create new book' from a catalog is idempotent on opId and also lands in inventory", async () => {
+    it("'create new book' from a catalog is closed: nothing is created, neither a book nor a lot", async () => {
       const opId = randomUUID();
-      const [a, b] = await Promise.all([createLot(ctx.photographer, cat2.id, { title: "חדש מהקטלוג", opId, consignorId: await consignorOf(ctx.photographer) }), createLot(ctx.photographer, cat2.id, { title: "חדש מהקטלוג", opId, consignorId: await consignorOf(ctx.photographer) })]);
-      expect(a.id).toBe(b.id);
-      expect(await db.inventoryItem.count({ where: { organizationId: ctx.org.id, createOpId: opId } })).toBe(1);
-      expect(await db.lot.count({ where: { catalogId: cat2.id, inventoryItemId: a.inventoryItemId } })).toBe(1);
+      await expect(createLot(ctx.photographer, cat2.id, { title: "חדש מהקטלוג", opId, consignorId: await consignorOf(ctx.photographer) })).rejects.toThrow("לא ניתן ליצור ספר חדש ישירות בקטלוג");
+      expect(await db.inventoryItem.count({ where: { organizationId: ctx.org.id, createOpId: opId } })).toBe(0);
     });
   });
 

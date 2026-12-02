@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiConsignor, login, markPhotoComplete } from "./helpers";
+import { apiConsignor, login, markPhotoComplete, addLotViaInventory } from "./helpers";
 
 /*
  * The editor's workspace on the catalog's lot page, "הערות לבדיקה", and the photography gate of the AI - through the real
@@ -16,7 +16,7 @@ async function lotWithBook(page: Page, title: string) {
   const made = await page.request.post("/api/catalogs", { data: { auctionHouseId: houses[0]!.id, number: `W${Date.now().toString().slice(-8)}`, name: `קטלוג ${title}` }, headers: { origin } });
   expect(made.ok()).toBeTruthy();
   const catalogId = (await made.json()).catalog.id as string;
-  const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title, consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
+  const r = await addLotViaInventory(page, catalogId, { title, consignorId: consignor.id, opId: crypto.randomUUID() });
   expect(r.ok()).toBeTruthy();
   const lot = (await r.json()).lot as { id: string; lotNumber: number; inventoryItemId: string };
   return { catalogId, lotId: lot.id, itemId: lot.inventoryItemId, origin };
@@ -244,7 +244,7 @@ test.describe("a combined lot", () => {
     const made = await page.request.post("/api/catalogs", { data: { auctionHouseId: houses[0]!.id, number: `C${Date.now().toString().slice(-8)}`, name: "קטלוג משולב סביבת עבודה" }, headers: { origin } });
     const catalogId = (await made.json()).catalog.id as string;
     const add = async (title: string) => {
-      const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title, consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
+      const r = await addLotViaInventory(page, catalogId, { title, consignorId: consignor.id, opId: crypto.randomUUID() });
       return (await r.json()).lot as { id: string; inventoryItemId: string };
     };
     const a = await add("ספר ראשון בלוט");

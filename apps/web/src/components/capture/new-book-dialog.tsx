@@ -80,11 +80,9 @@ export function NewBookDialog({
       }
       setBusy("creating");
       // the same key on every attempt of this dialog: a retry after a lost response cannot create a second book
-      const r =
-        target.kind === "catalog"
-          ? await api<{ lot: { id: string } }>(`/api/catalogs/${target.catalogId}/lots`, { method: "POST", json: { title: name, consignorId: consignor.id, opId: opId.current } })
-          : await api<{ item: { id: string } }>("/api/inventory", { method: "POST", json: { title: name, consignorId: consignor.id, opId: opId.current } });
-      const id = "lot" in r ? r.lot.id : r.item.id;
+      // a new book is received in the inventory (never straight into a catalog: it is assigned after its photography is complete)
+      const r = await api<{ item: { id: string } }>("/api/inventory", { method: "POST", json: { title: name, consignorId: consignor.id, opId: opId.current } });
+      const id = r.item.id;
       opId.current = crypto.randomUUID();
       await onCreated(id);
       onClose();

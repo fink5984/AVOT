@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { apiConsignor, createCatalog, login } from "./helpers";
+import { apiConsignor, createCatalog, login, addLotViaInventory } from "./helpers";
 
 /** Selects characters [from, to) of the first text node of a rich editor, as a person dragging over them would. */
 async function selectChars(page: Page, label: string, from: number, to: number) {
@@ -74,7 +74,7 @@ test.describe("text formatting in inventory", () => {
     const origin = new URL(page.url()).origin;
     const consignor = await apiConsignor(page, "מפקיד E2E-עיצוב-לוט");
     const { catalogId } = await createCatalog(page, "קטלוג עיצוב E2E");
-    const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title: "לוט לעיצוב E2E", consignorId: consignor.id, opId: crypto.randomUUID() }, headers: { origin } });
+    const r = await addLotViaInventory(page, catalogId, { title: "לוט לעיצוב E2E", consignorId: consignor.id, opId: crypto.randomUUID() });
     expect(r.ok()).toBeTruthy();
     const lot = (await r.json()).lot as { id: string };
 

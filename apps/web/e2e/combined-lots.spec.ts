@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { apiConsignor, createCatalog, login } from "./helpers";
+import { apiConsignor, createCatalog, login, addLotViaInventory } from "./helpers";
 
 /**
  * Combined lots, through the real UI: select books in a catalog, "איחוד ללוט", the lot page ("הספרים בלוט", shared
@@ -14,7 +14,7 @@ test.describe("combined lots", () => {
     const boaz = await apiConsignor(page, "בועז E2E-איחוד");
     const { catalogId } = await createCatalog(page, "קטלוג איחוד E2E");
     const add = async (title: string, consignorId: string) => {
-      const r = await page.request.post(`/api/catalogs/${catalogId}/lots`, { data: { title, consignorId, opId: crypto.randomUUID() }, headers: { origin } });
+      const r = await addLotViaInventory(page, catalogId, { title, consignorId, opId: crypto.randomUUID() });
       expect(r.ok()).toBeTruthy();
       return (await r.json()).lot as { id: string; lotNumber: number };
     };

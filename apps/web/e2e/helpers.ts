@@ -98,13 +98,34 @@ export async function pickConsignor(dialog: Locator, name = E2E_CONSIGNOR) {
   await expect(combo).toHaveValue(name);
 }
 
+/**
+ * A book in a catalog, the only way there is now (creating a book straight inside a catalog is closed): received in the
+ * inventory, given a real photo, marked complete, assigned - and then put back to "not photographed" (the photo goes to the
+ * recycle bin), because the specs that use it go on to photograph the book themselves. Returns the assignment response
+ * ({ lot }), like the old POST /api/catalogs/:id/lots.
+ */
+export async function addLotViaInventory(page: Page, catalogId: string, data: { title: string; consignorId: string; author?: string; subtitle?: string; printYear?: string; printPlace?: string; shortDescription?: string; description?: string; internalNotes?: string; opId?: string; textFormat?: unknown }) {
+  const origin = new URL(page.url()).origin;
+  const made = await page.request.post("/api/inventory", { data: { title: data.title, consignorId: data.consignorId, author: data.author, subtitle: data.subtitle, printYear: data.printYear, printPlace: data.printPlace, internalNotes: data.internalNotes, opId: data.opId ?? randomUUID() }, headers: { origin } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  const itemId = (await made.json()).item.id as string;
+  const assetId = await uploadPhoto(page, itemId);
+  expect((await page.request.patch(`/api/inventory/${itemId}`, { data: { photoStatus: "COMPLETED" }, headers: { origin } })).ok()).toBeTruthy();
+  const r = await page.request.post(`/api/inventory/${itemId}/assign`, { data: { catalogId, title: data.title, shortDescription: data.shortDescription, description: data.description, textFormat: data.textFormat }, headers: { origin } });
+  if (r.ok()) {
+    await page.request.post("/api/assets/delete", { data: { assetIds: [assetId] }, headers: { origin } });
+    await page.request.patch(`/api/inventory/${itemId}`, { data: { photoStatus: "NOT_STARTED" }, headers: { origin } });
+  }
+  return r;
+}
+
+/** a lot with a title in the catalog (through the inventory), then the catalog page shows it */
 export async function quickAddLot(page: Page, title: string) {
-  await apiConsignor(page);
-  await page.getByLabel("הוספה מהירה של פריט").fill(title);
-  await page.getByRole("button", { name: "הוספה", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "ספר חדש" });
-  await pickConsignor(dialog);
-  await dialog.getByRole("button", { name: "הוספה לקטלוג" }).click();
+  const consignor = await apiConsignor(page);
+  const catalogId = page.url().split("/catalogs/")[1]!.split(/[?#]/)[0]!;
+  const r = await addLotViaInventory(page, catalogId, { title, consignorId: consignor.id });
+  expect(r.ok(), await r.text()).toBeTruthy();
+  await page.reload();
   await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
 }
 

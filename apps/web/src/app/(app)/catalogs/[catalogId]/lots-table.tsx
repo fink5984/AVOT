@@ -250,7 +250,6 @@ export function LotsTable({
     const items: MenuItems = [];
     if (perms.edit) {
       items.push({ label: "עריכת פרטים", icon: <Pencil />, onSelect: () => openEdit(l.id) });
-      if (l.bookCount < 2) items.push({ label: "עותק פיזי נוסף (ספר חדש)", icon: <Copy />, onSelect: () => setDupFor(l) });
       if (otherCatalogs.length && l.assignmentStatus === "ACTIVE") items.push({ label: "העברה לקטלוג אחר", icon: <ArrowRightLeft />, onSelect: () => setMoveIds([l.id]) });
     }
     if (perms.commercial) {
@@ -297,22 +296,10 @@ export function LotsTable({
     <PageBody>
       {perms.create && (
         <form onSubmit={quickAdd} className="card mb-4 flex items-center gap-2 p-2 ps-4 focus-within:border-ink/40 focus-within:ring-[3px] focus-within:ring-ink/6">
-          <Plus className="size-4.5 shrink-0 text-muted" aria-hidden />
-          <input
-            ref={quickRef}
-            value={quickTitle}
-            onChange={(e) => setQuickTitle(e.target.value)}
-            placeholder="צור ספר חדש בקטלוג — הקלידו את שם הספר ולחצו Enter"
-            className="h-9 min-w-0 flex-1 bg-transparent text-[14px] placeholder:text-faint focus:outline-none"
-            aria-label="הוספה מהירה של פריט"
-            maxLength={300}
-          />
-          <Button type="submit" variant="primary" size="sm" disabled={!quickTitle.trim()} icon={<CornerDownLeft />}>
-            הוספה
-          </Button>
-          <Button onClick={() => setFormOpen(true)} variant="ghost" size="sm" icon={<BookPlus />} className="hidden sm:inline-flex">
-            עם פרטים מלאים
-          </Button>
+          <Library className="size-4.5 shrink-0 text-muted" aria-hidden />
+          <span className="min-w-0 flex-1 text-[13.5px] text-ink-2" data-testid="catalog-intake-note">
+            ספר משויך לקטלוג רק לאחר שצולם. קולטים אותו במלאי, מצלמים, ואז מוסיפים אותו לכאן.
+          </span>
           {perms.edit && (
             <Button onClick={() => setPickerOpen(true)} size="sm" icon={<Library />}>
               הוסף ספרים מהמלאי
@@ -405,14 +392,11 @@ export function LotsTable({
                   <Button variant="primary" icon={<Library />} onClick={() => setPickerOpen(true)}>
                     הוסף ספרים מהמלאי
                   </Button>
-                  <Button icon={<Plus />} onClick={() => quickRef.current?.focus()}>
-                    צור ספר חדש
-                  </Button>
                 </div>
               )
             }
           >
-            הקלידו שם ספר בשדה ההוספה שלמעלה, או ייבאו רשימה מקובץ CSV מתפריט ״עוד״.
+            קולטים ספרים במלאי, מצלמים אותם, ואז מוסיפים אותם לקטלוג עם ״הוסף ספרים מהמלאי״.
           </EmptyState>
         ) : visible.length === 0 ? (
           <EmptyState title="אין פריטים התואמים לסינון" />
