@@ -35,15 +35,19 @@ export interface AiGalleryItem extends GalleryRef {
   evidenceFor: EvidenceRef[];
 }
 
-/** Writes the AI's recommendation. A gallery a person already edited keeps their choice; only the AI columns change. */
-export async function writeAiGallery(tx: Tx, organizationId: string, itemId: string, picks: AiGalleryItem[], main: GalleryRef | null) {
+/**
+ * Writes the AI's recommendation. A gallery a person already edited keeps their choice; only the AI columns change.
+ * `recommendationOnly` (completing older, approved books): nothing is selected, so nothing published changes until a
+ * person takes the recommendation ("איפוס לבחירת ה-AI").
+ */
+export async function writeAiGallery(tx: Tx, organizationId: string, itemId: string, picks: AiGalleryItem[], main: GalleryRef | null, opts: { recommendationOnly?: boolean } = {}) {
   const [assets, crops, existing, state] = await Promise.all([
     tx.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true } }),
     tx.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true } }),
     tx.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId } }),
     tx.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { galleryTouchedAt: true } }),
   ]);
-  const touched = !!state?.galleryTouchedAt;
+  const touched = !!state?.galleryTouchedAt || !!opts.recommendationOnly;
   const order = new Map(picks.map((p, i) => [refKey(p), i]));
   const pickBy = new Map(picks.map((p) => [refKey(p), p]));
   const mainKey = main ? refKey(main) : null;

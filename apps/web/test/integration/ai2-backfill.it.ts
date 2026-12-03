@@ -1,0 +1,132 @@
+/* Completing an older (pre AI 2.0), approved book: only what is missing, never the published text or gallery. */
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db } from "@/server/db";
+import { storage } from "@/server/storage";
+import { requestAnalysis, runAnalysis } from "@/server/services/ai-analysis";
+import { approveReview } from "@/server/services/item-review";
+import { backfillItem, LimitReached, planItem, selectItems, type Meter } from "@/server/services/ai-backfill";
+import { effectiveLotGallery, getItemGallery } from "@/server/services/gallery";
+import { itemCategories } from "@/server/services/categories";
+import { itemCrops } from "@/server/services/crops";
+import { findDesign } from "@/server/services/designs";
+import { createCatalog } from "@/server/services/catalogs";
+import { assignToCatalog } from "@/server/services/assignments";
+import { setProviderOverride } from "@/server/ai/providers";
+import { setWebSearchOverride } from "@/server/ai/research-providers";
+import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
+import { AI_FIELD_NAMES } from "@/server/ai/schema";
+import { closeRenderer } from "@/server/design/render";
+import { createPhotographedBook, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
+
+class Fake implements AiProvider {
+  readonly name = "openai" as const;
+  readonly model = "gpt-5.4-mini";
+  requests: ProviderRequest[] = [];
+  async generate(req: ProviderRequest): Promise<ProviderResponse> {
+    this.requests.push(req);
+    let body: unknown;
+    if (req.schemaName === "item_analysis")
+      body = {
+        itemType: { value: "BOOK", confidence: "high", note: null },
+        identification: { summary: "ספר", existingTitleCheck: "matches", conflicts: [] },
+        fields: Object.fromEntries(AI_FIELD_NAMES.map((k) => [k, { status: "unknown", value: null, confidence: null, source: null, imageIds: [], note: null }])),
+        findings: [{ kind: "stamp", imageIds: ["img-02"], transcription: "חותמת", reading: "probable", attribution: null, attributionBasis: null, significance: null }],
+        catalog: { headline: "ספר מעשה רוקח", description: "ספר מעשה רוקח. עם חותמת בעלים.", boldPhrases: [], confidence: "medium" },
+        imagesReviewed: [{ imageId: "img-01", shows: "כריכה", usable: true }, { imageId: "img-02", shows: "שער", usable: true }],
+        requiresReview: [],
+        warnings: [],
+      };
+    else if (req.schemaName === "backfill_categories") body = { primary: "קבלה", secondary: [], attributes: ["חותמת בעלות"], confidence: "high" };
+    else if (req.schemaName === "backfill_locate") body = { regions: [{ imageId: "img-02", finding: "f1", kind: "stamp", x: 0.2, y: 0.6, w: 0.4, h: 0.2, caption: "חותמת", confidence: "high" }] };
+    else throw new ProviderError("bad_request", `unexpected ${req.schemaName}`);
+    return { text: JSON.stringify(body), usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 50, reasoningTokens: 0, extraReasoningTokens: 0 }, model: this.model, requestId: null, finish: "completed" };
+  }
+}
+
+describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
+  let ctx: Awaited<ReturnType<typeof makeOrg>>;
+  const fake = new Fake();
+  const saved = { ...process.env };
+  let itemId = "";
+
+  beforeAll(async () => {
+    process.env.OPENAI_API_KEY = "sk-it-not-used";
+    process.env.BOOK_AI_PROVIDER = "openai";
+    process.env.BOOK_AI_PIPELINE = "1"; // the book is analysed the old way
+    ctx = await makeOrg("backfill");
+    setProviderOverride(fake);
+    setWebSearchOverride(async () => ({ text: JSON.stringify({ sources: [], summary: "", contradictions: [], requiresVerification: [], inaccessible: [], comparables: [], notes: [] }), citations: [], searched: [], searches: 1, hostOnly: false, usage: null, model: fake.model, requestId: null }));
+    const { item } = await createPhotographedBook(ctx.editor, { title: "מעשה רוקח" });
+    await dropStandInPhoto(item.id);
+    itemId = item.id;
+    for (const [i, category] of (["COVER", "TITLE_PAGE", "INTERIOR"] as const).entries()) {
+      const key = `orgs/${ctx.org.id}/it-backfill/${item.id}/${i}.jpg`;
+      const jpg = await sharp({ create: { width: 1000, height: 1400, channels: 3, background: { r: 215, g: 200, b: 170 } } }).jpeg().toBuffer();
+      await storage().putBuffer(key, jpg, "image/jpeg");
+      await db.photoAsset.create({ data: { organizationId: ctx.org.id, inventoryItemId: item.id, category, captureId: randomUUID(), source: "SIMULATOR", sequence: i + 1, sortOrder: i + 1, capturedAt: new Date(), files: { create: [{ role: "PRIMARY", originalFilename: "a.jpg", mimeType: "image/jpeg", extension: "jpg", sizeBytes: jpg.length, sha256: "0".repeat(64), storageKey: key, uploadStatus: "VERIFIED" }] } } });
+    }
+    const r = await requestAnalysis(ctx.editor, item.id, { requestKey: randomUUID() });
+    await runAnalysis(r.runId);
+    const v = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    await approveReview(ctx.admin, item.id, { detailsVersion: v.detailsVersion });
+    delete process.env.BOOK_AI_PIPELINE;
+    fake.requests = [];
+  }, 120_000);
+  afterAll(async () => {
+    setProviderOverride(null);
+    setWebSearchOverride(null);
+    await closeRenderer();
+    process.env = saved;
+  });
+
+  it("an old approved book gets no automatic processing; the plan (dry run) writes and sends nothing", async () => {
+    expect(await db.job.count({ where: { type: "CATALOG_FINALIZE", payload: { path: ["itemId"], equals: itemId } } })).toBe(0);
+    expect(await selectItems(ctx.org.id, { status: "approved" })).toEqual([itemId]);
+    const before = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId } });
+    const plan = await planItem(ctx.org.id, itemId);
+    expect(Object.fromEntries(plan.capabilities.map((c) => [c.capability, `${c.state}/${c.method}`]))).toEqual({ categories: "missing/ai", valuation: "missing/ai", gallery: "missing/derived", crops: "missing/ai", design: "missing/derived", finalize: "impossible/none" });
+    expect(fake.requests).toHaveLength(0);
+    expect(await db.itemAiState.findUnique({ where: { inventoryItemId: itemId } })).toEqual(before);
+    expect(await db.itemCategory.count({ where: { inventoryItemId: itemId } })).toBe(0);
+  });
+
+  it("a call limit stops before spending", async () => {
+    const plan = await planItem(ctx.org.id, itemId, ["categories"]);
+    await expect(backfillItem(ctx.org.id, plan, { costUsd: 0, calls: 3 }, { maxCalls: 3, maxCostUsd: null })).rejects.toBeInstanceOf(LimitReached);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("apply: fills what is missing; the text, approval, price and published gallery are unchanged", async () => {
+    const before = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
+    const catalog = await createCatalog(ctx.admin, { auctionHouseId: ctx.house.id, number: `B${Date.now() % 100000}`, name: "ישן" });
+    const lot = await assignToCatalog(ctx.admin, itemId, { catalogId: catalog.id });
+    const publishedBefore = await effectiveLotGallery(lot.id);
+    const meter: Meter = { costUsd: 0, calls: 0 };
+    const results = await backfillItem(ctx.org.id, await planItem(ctx.org.id, itemId), meter, { maxCalls: 20, maxCostUsd: 5 });
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+    // no whole-book analysis: only focused calls, and images only for the finding's photo
+    expect(fake.requests.map((r) => r.schemaName)).toEqual(["backfill_categories", "backfill_locate"]);
+    expect(new Set(fake.requests[1]!.images.map((i) => i.id.replace(/-(top|bottom)$/, "")))).toEqual(new Set(["img-02"]));
+
+    expect((await itemCategories(itemId)).primary?.name).toBe("קבלה");
+    expect((await itemCrops(ctx.org.id, itemId)).map((c) => c.kind)).toEqual(["stamp"]);
+    const gallery = await getItemGallery(ctx.org.id, itemId);
+    expect(gallery.hasRecommendation).toBe(true);
+    expect(gallery.pictures.some((p) => p.selected)).toBe(false);
+    expect(await effectiveLotGallery(lot.id)).toEqual(publishedBefore);
+    const valuation = await db.itemValuation.findFirstOrThrow({ where: { inventoryItemId: itemId } });
+    expect(valuation).toMatchObject({ status: "INSUFFICIENT", source: "BACKFILL", low: null, opening: null });
+    const design = (await findDesign(ctx.org.id, itemId, null))!;
+    expect(design).toMatchObject({ status: "PREVIEW", finalKey: null });
+
+    const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
+    for (const k of ["title", "catalogHeadline", "catalogDescription", "reviewStatus", "detailsVersion", "approvedVersion"] as const) expect(after[k]).toEqual(before[k]);
+    expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).startingPrice).toBeNull();
+
+    // a second run finds nothing to do
+    const again = await planItem(ctx.org.id, itemId, ["categories", "gallery", "crops", "design", "valuation"]);
+    expect(again.capabilities.every((c) => c.method === "none")).toBe(true);
+  }, 120_000);
+});
