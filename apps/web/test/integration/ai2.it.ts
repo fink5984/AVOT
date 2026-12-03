@@ -20,6 +20,8 @@ import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { finalizeItem } from "@/server/services/finalizer";
 import { freshFinal, renderFinal, findDesign, designView, editDesign } from "@/server/services/designs";
 import { closeRenderer } from "@/server/design/render";
+import { runDirectionJob } from "@/server/services/art-direction";
+import type { DesignPlan } from "@/server/design/plan";
 import { latestItemValuation, lotValuation, adoptRecommendedPrice } from "@/server/services/valuations";
 import { itemCategories, setItemCategories, listCategories, categoryReport } from "@/server/services/categories";
 import { effectiveLotGallery, getItemGallery, saveItemGallery } from "@/server/services/gallery";
@@ -80,6 +82,20 @@ function composition(categories: string[]) {
   };
 }
 
+/** The art director: the title page with the binding behind it, and a second composition of three. */
+function direction() {
+  const view = (imageId: string) => ({ imageId, show: "whole", x: null, y: null, w: null, h: null, tilt: null });
+  return {
+    titlePages: [],
+    finds: [],
+    gallery: ["img-02", "img-01", "img-03"].map((imageId) => ({ imageId, why: "נבחרה" })),
+    covers: [
+      { pictures: [view("img-02"), view("img-01")], arrangement: "behind", why: "שער וכריכה" },
+      { pictures: [view("img-02"), view("img-01"), view("img-03")], arrangement: "pile", why: "שלוש" },
+    ],
+  };
+}
+
 class Fake implements AiProvider {
   readonly name = "openai" as const;
   readonly model = "gpt-5.4-mini";
@@ -95,6 +111,7 @@ class Fake implements AiProvider {
     else if (req.schemaName === "item_observations") body = { images: req.images.map((i) => ({ imageId: i.id, shows: "עמוד", transcriptions: [], findings: [], condition: null })), summary: "תצפית" };
     else if (req.schemaName === "catalog_composition") body = composition(((req.schema as { properties: { categories: { properties: { primary: { enum: string[] } } } } }).properties.categories.properties.primary.enum.filter(Boolean)));
     else if (req.schemaName === "catalog_finalize") body = this.finalizeAnswer;
+    else if (req.schemaName === "cover_director") body = direction();
     else throw new ProviderError("bad_request", `unexpected ${req.schemaName}`);
     return { text: JSON.stringify(body), usage: { inputTokens: 3000, cachedInputTokens: 1000, outputTokens: 800, reasoningTokens: 100, extraReasoningTokens: 0 }, model: "gpt-5.4-mini", requestId: null, finish: "completed" };
   }
@@ -169,7 +186,10 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(run.error).toBeNull();
     expect(run.status).toBe("COMPLETED");
     expect(run.pipelineVersion).toBe(2);
-    expect(fake.requests.map((r) => r.schemaName)).toEqual(["item_analysis", "catalog_composition"]);
+    expect(fake.requests.map((r) => r.schemaName)).toEqual(["item_analysis", "catalog_composition", "cover_director"]);
+    // the art director saw every photo, with what the analysis found
+    expect(fake.requests[2]!.images.map((i) => i.id)).toEqual(fake.requests[0]!.images.map((i) => i.id));
+    expect(fake.requests[2]!.userText).toContain("משה סופר");
     // all four photos (and the zooms of the title page) went in the one visual request
     expect(fake.requests[0]!.images.map((i) => i.id)).toEqual(["img-01", "img-02", "img-02-top", "img-02-bottom", "img-03", "img-04"]);
     expect(fake.requests[0]!.maxOutputTokens).toBe(64_000);
@@ -211,6 +231,12 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(design.status).toBe("PREVIEW");
     expect(design.finalKey).toBeNull(); // no final image before approval
     expect(design.previewKey).not.toBeNull();
+    // its choice is the cover: how many pictures, which, how they lie; the other composition waits
+    const plan = design.plan as unknown as DesignPlan;
+    expect(plan.images).toHaveLength(2);
+    expect(plan.images[0]!.ref).toBe(`a:${gallery.pictures.find((p) => p.category === "TITLE_PAGE")!.assetId}`);
+    expect(plan.arrangement).toBe("behind");
+    expect(plan.alternatives.map((a) => [a.arrangement, a.images.length])).toEqual([["pile", 3]]);
     const ledger = await db.aiCall.findMany({ where: { runId: run.id } });
     expect(ledger.map((c) => c.purpose).sort()).toEqual(["compose", "final", "market", "research"]);
   }, 120_000);
@@ -333,7 +359,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     fake.requests = [];
     const retried = await analyse(second.id);
     expect(retried.status).toBe("COMPLETED");
-    expect(fake.requests.map((r) => r.schemaName)).toEqual(["catalog_composition"]);
+    expect(fake.requests.map((r) => r.schemaName)).toEqual(["catalog_composition", "cover_director"]);
     expect(calls).toBeGreaterThan(0);
     setWebSearchOverride(search);
   }, 180_000);
@@ -343,7 +369,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     fake.fail = (req) => (req.schemaName === "item_analysis" && req.images.filter((i) => !i.id.includes("-top") && !i.id.includes("-bottom")).length > 2 ? new ProviderError("truncated", "MAX_TOKENS") : null);
     const run = await analyse(item.id);
     expect(run.status).toBe("COMPLETED");
-    const sent = new Set(fake.requests.filter((r) => r.schemaName !== "catalog_composition").flatMap((r) => r.images.map((i) => i.id)));
+    const sent = new Set(fake.requests.filter((r) => r.schemaName !== "catalog_composition" && r.schemaName !== "cover_director").flatMap((r) => r.images.map((i) => i.id)));
     expect([...sent].sort()).toEqual(["img-01", "img-02", "img-02-bottom", "img-02-top", "img-03", "img-04"]);
     expect(fake.requests.some((r) => r.schemaName === "item_observations")).toBe(true);
   }, 120_000);
@@ -370,7 +396,23 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(edited.design!.issues.length).toBeGreaterThan(0);
     const varied = await editDesign(ctx.editor, item.id, null, { action: "variation", family: "dark" });
     expect(varied.design!.plan!.family).toBe("dark");
+    // another variation moves to the director's other composition: a different number of pictures
+    const next = await editDesign(ctx.editor, item.id, null, { action: "variation" });
+    expect(next.design!.plan!.images).toHaveLength(3);
+    expect(next.design!.plan!.arrangement).toBe("pile");
     // no model call for any of this
-    expect(fake.requests.filter((r) => r.schemaName !== "item_analysis" && r.schemaName !== "catalog_composition")).toHaveLength(0);
+    expect(fake.requests.filter((r) => r.schemaName === "cover_director")).toHaveLength(1);
+
+    // "choose the pictures again": in the background, one call, back to the recommended composition
+    const queued = await editDesign(ctx.editor, item.id, null, { action: "direct" });
+    expect(queued.design!.status).toBe("PENDING");
+    await expect(editDesign(ctx.editor, item.id, null, { action: "direct" })).rejects.toThrow(/כבר בעבודה/);
+    const job = await db.job.findFirstOrThrow({ where: { type: "DESIGN_RENDER", payload: { path: ["mode"], equals: "direct" } }, orderBy: { createdAt: "desc" } });
+    await runDirectionJob(job);
+    expect(fake.requests.filter((r) => r.schemaName === "cover_director")).toHaveLength(2);
+    const again = (await findDesign(ctx.org.id, item.id, null))!;
+    expect(again.status).toBe("PREVIEW");
+    expect(again.error).toBeNull();
+    expect((again.plan as unknown as DesignPlan).images).toHaveLength(2);
   }, 180_000);
 });

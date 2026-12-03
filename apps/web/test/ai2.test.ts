@@ -489,6 +489,11 @@ describe("the art director: how many pictures, which, and how", () => {
     expect(g.covers[0]!.pictures[1]!.box!.h).toBeCloseTo(0.33); // a cut on an enlarged half, brought back to the photo
     expect(g.covers[0]!.arrangement).toBeNull(); // "fan" is for three
     expect(g.covers[1]!.pictures[0]!.box).toBeNull(); // too small a cut: the whole photo
+    // asked for whole: beside a blank page the title page is cut anyway; beside a page worth seeing it stays whole
+    for (const [facing, cut] of [["blank", box], ["content", null], ["none", null]] as const) {
+      const whole = guardDirected({ gallery: [], covers: [{ pictures: [view("img-01", "whole")], arrangement: "hero", why: null }] }, images, [{ assetId: id(1), box, work: null, facing }]);
+      expect(whole.covers[0]!.pictures[0]!.box).toEqual(cut);
+    }
     expect(compositionsOf(g, new Set([ref(2)]))).toMatchObject({ main: [ref(2)], alternatives: [{ main: [ref(2)] }] });
     expect(compositionsOf({ covers: [] }, new Set())).toBeNull();
   });

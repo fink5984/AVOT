@@ -98,7 +98,7 @@ const ARR: Record<string, Slot[]> = {
   collage: [{ u: 0.5, v: 0.5, mw: 0.48, mh: 0.86 }, { u: 0.2, v: 0.3, mw: 0.36, mh: 0.55, rot: -4 }, { u: 0.8, v: 0.3, mw: 0.36, mh: 0.55, rot: 4 }, { u: 0.2, v: 0.74, mw: 0.34, mh: 0.46, rot: 3 }, { u: 0.8, v: 0.74, mw: 0.34, mh: 0.46, rot: -3 }],
   // the first in front, the second leaning out from behind it
   behind: [{ u: 0.4, v: 0.54, mw: 0.68, mh: 0.9, rot: -2 }, { u: 0.7, v: 0.43, mw: 0.56, mh: 0.8, rot: 8 }],
-  stairs: [{ u: 0.34, v: 0.41, mw: 0.62, mh: 0.78, rot: 4 }, { u: 0.67, v: 0.6, mw: 0.62, mh: 0.78, rot: -3.5 }],
+  stairs: [{ u: 0.37, v: 0.42, mw: 0.72, mh: 0.8, rot: 4 }, { u: 0.7, v: 0.63, mw: 0.52, mh: 0.7, rot: -3.5 }],
   // one over the other, each turned its own way
   pile: [{ u: 0.5, v: 0.56, mw: 0.62, mh: 0.84, rot: -2 }, { u: 0.7, v: 0.43, mw: 0.52, mh: 0.72, rot: 9 }, { u: 0.3, v: 0.42, mw: 0.52, mh: 0.72, rot: -11 }],
   heroTrio: [{ u: 0.36, v: 0.5, mw: 0.66, mh: 0.9 }, { u: 0.83, v: 0.19, mw: 0.3, mh: 0.32, rot: 4 }, { u: 0.8, v: 0.5, mw: 0.3, mh: 0.32, rot: -3 }, { u: 0.83, v: 0.81, mw: 0.3, mh: 0.32, rot: 3 }],

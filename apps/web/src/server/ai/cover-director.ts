@@ -28,6 +28,7 @@ export const DIRECTOR_RULES = `אתה המנהל האמנותי של קטלוג 
 - tl = הפינה העליונה השמאלית של הנייר, tr = העליונה הימנית, br = התחתונה הימנית, bl = התחתונה השמאלית.
 - לא העמוד שממול, לא עמוד ריק, לא דפים שמציצים מתחתיו, לא הכריכה ולא הרקע. כל דף השער ורק הוא.
 work = שם החיבור.
+facing = מה מצולם לצד דף השער באותו צילום: none (רק דף השער עצמו), blank (עמוד ריק או כמעט ריק, צד פנימי של כריכה), content (עמוד שיש בו משהו לראות: איור, דיוקן, הסכמה, טקסט).
 
 ## finds
 כל מה שנכתב או הוטבע ביד בעותק: הגהות בכתב יד בשוליים, הקדשות, חתימות, חותמות.
@@ -45,6 +46,8 @@ work = שם החיבור.
 - כמה תמונות: לפי מה שיש בספר, לא לפי תבנית. כשיש כמה דברים מעניינים (כמה שערים, כריכה מיוחדת, איור, מפה, עמוד מעוטר, עמוד עם הגהות, חותמות או הקדשה) - 3 עד 5. כשאין משהו מיוחד - 2: דף השער ואיתו כריכה או עמוד פנימי יפה. תמונה אחת רק כשאין שום צילום נוסף שמוסיף.
 - התמונה הראשונה היא הראשית: הגדולה ביותר ומונחת מקדימה, לרוב דף השער.
 - כל צילום פעם אחת בכל עיצוב.
+- חצי ריק אינו מוצג: דף שער שצולם פתוח ליד עמוד ריק - תמיד title_page, לעולם לא whole. כל צילום פתוח שצד אחד שלו ריק - רק detail של העמוד הכתוב.
+- ספר פתוח שלם (whole) רק כשרואים משהו בשני הצדדים - למשל פתיחה מאמצע הספר עם טקסט או איור בשני העמודים. כשצריך ספר פתוח, העדף צילום כזה.
 - show: whole = הספר או העמוד כפי שצולם (הרקע מוסר אוטומטית); title_page = רק דף השער עצמו (רק לצילום שסימנת ב-titlePages); detail = רק האזור x,y,w,h (איור, מפה, מסגרת מעוטרת, קטע מעניין בעמוד) - אזור גדול, לפחות רבע מרוחב הצילום. ב-whole וב-title_page: x,y,w,h = null.
 - כתב יד קטן, חתימה וחותמת אינם תמונה בעיצוב: הם מוגדלים בנפרד (finds). עמוד שלם שהם עליו יכול להיות תמונה.
 - arrangement לפי מספר התמונות: 1: hero (מרכזית), bleed (גדולה), elegant (מרווחת). 2: behind (השנייה מציצה מאחור), overlap (חופפות), stairs (מדורגות), side (זו לצד זו), bigsmall (גדולה וקטנה), pagesPair (שני עמודים זקופים). 3: fan (מניפה), pile (ערימה עקומה), cascade (מדורגות), heroPair (ראשית ושתיים בצד), pagesStack (עמוד גדול ושניים קטנים). 4: spreadFan (מניפה רחבה), heroTrio (ראשית ושלוש בצד), grid (רשת). 5: heroQuad (ראשית וארבע סביבה), collage.
@@ -60,9 +63,10 @@ const point = obj({ x: { type: "number" }, y: { type: "number" } });
 
 const nn = { type: ["number", "null"] };
 const SHOWS = ["whole", "title_page", "detail"] as const;
+const FACING = ["none", "blank", "content"] as const;
 
 export const DIRECTOR_SCHEMA = obj({
-  titlePages: { type: "array", items: obj({ imageId: { type: "string" }, tl: point, tr: point, br: point, bl: point, work: ns }) },
+  titlePages: { type: "array", items: obj({ imageId: { type: "string" }, tl: point, tr: point, br: point, bl: point, work: ns, facing: { type: "string", enum: [...FACING] } }) },
   finds: { type: "array", items: obj({ imageId: { type: "string" }, kind: { type: "string", enum: [...CROP_KINDS] }, ...box, captionHe: ns, quote: ns, importance: { type: "number" }, confidence: { type: "string", enum: [...CONFIDENCES] } }) },
   gallery: { type: "array", items: obj({ imageId: { type: "string" }, why: ns }) },
   covers: { type: "array", items: obj({ pictures: { type: "array", items: obj({ imageId: { type: "string" }, show: { type: "string", enum: [...SHOWS] }, x: nn, y: nn, w: nn, h: nn, tilt: nn }) }, arrangement: { type: "string", enum: [...ALL_ARRANGEMENTS] }, why: ns }) },
@@ -71,7 +75,7 @@ export const DIRECTOR_SCHEMA = obj({
 const boxZ = { x: z.number(), y: z.number(), w: z.number(), h: z.number() };
 const pointZ = z.object({ x: z.number(), y: z.number() });
 export const directorZ = z.object({
-  titlePages: z.array(z.object({ imageId: z.string(), tl: pointZ, tr: pointZ, br: pointZ, bl: pointZ, work: z.string().nullable().default(null) })).default([]),
+  titlePages: z.array(z.object({ imageId: z.string(), tl: pointZ, tr: pointZ, br: pointZ, bl: pointZ, work: z.string().nullable().default(null), facing: z.enum(FACING).catch("none").default("none") })).default([]),
   finds: z.array(z.object({ imageId: z.string(), kind: z.enum(CROP_KINDS), ...boxZ, captionHe: z.string().nullable().default(null), quote: z.string().nullable().default(null), importance: z.number().default(1), confidence: z.enum(CONFIDENCES).default("medium") })).default([]),
   gallery: z.array(z.object({ imageId: z.string(), why: z.string().nullable().default(null) })).default([]),
   covers: z
@@ -90,6 +94,8 @@ export interface DirectedPage {
   /** the page's surrounding rectangle and, when valid, its four corners */
   box: Box & { quad?: Quad | null };
   work: string | null;
+  /** what the same photo shows beside the title page */
+  facing?: (typeof FACING)[number];
 }
 export interface DirectedFind {
   assetId: string;
@@ -139,7 +145,10 @@ export function guardDirected(answer: { gallery: z.infer<typeof directorZ>["gall
       const img = byId.get(p.imageId);
       if (!img || pictures.length >= 5 || pictures.some((x) => x.assetId === img.assetId)) continue;
       let area: DirectedCover["pictures"][number]["box"] = null;
-      if (p.show === "title_page") area = pages.find((x) => x.assetId === img.assetId)?.box ?? null;
+      const page = pages.find((x) => x.assetId === img.assetId);
+      if (p.show === "title_page") area = page?.box ?? null;
+      // a title page beside a blank one is cut even when the whole photo was asked for: half of it shows nothing
+      else if (p.show === "whole" && page?.facing === "blank") area = page.box;
       else if (p.show === "detail" && p.x !== null && p.y !== null && p.w !== null && p.h !== null) {
         const inside = validBox({ x: p.x, y: p.y, w: p.w, h: p.h });
         const whole = inside ? unzoom(inside, img.zoomBox) : null;
@@ -215,12 +224,12 @@ async function refinePages(organizationId: string, itemId: string, settings: Res
     const view = views[n]!;
     const found = r.value.pages.find((x) => x.imageId === view.id);
     const quad = found ? validQuad([found.tl, found.tr, found.br, found.bl].map((c) => [view.around.x + c.x * view.around.w, view.around.y + c.y * view.around.h] as [number, number])) : null;
-    if (!quad) return { assetId: p.assetId, box: p.box, work: p.work };
+    if (!quad) return { assetId: p.assetId, box: p.box, work: p.work, facing: p.facing };
     const xs = quad.map((c) => c[0]);
     const ys = quad.map((c) => c[1]);
     const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     // a second marking far smaller than the first one found something else
-    return box.w * box.h < p.box.w * p.box.h * 0.6 ? { assetId: p.assetId, box: p.box, work: p.work } : { assetId: p.assetId, box: { ...box, quad }, work: p.work };
+    return box.w * box.h < p.box.w * p.box.h * 0.6 ? { assetId: p.assetId, box: p.box, work: p.work, facing: p.facing } : { assetId: p.assetId, box: { ...box, quad }, work: p.work, facing: p.facing };
   });
   return { pages: refined, costUsd: r.costUsd ?? 0 };
 }
@@ -318,7 +327,7 @@ export async function directCover(
     if (around.w * around.h > 0.8 || around.w < 0.12 || around.h < 0.2 || pages.some((x) => x.assetId === img.assetId)) continue;
     // the whole photo this marking belongs to (an enlarged part points back to it)
     const whole = img.zoomOf ? (byId.get(img.zoomOf) ?? img) : img;
-    pages.push({ assetId: img.assetId, box: { ...around, quad }, work: p.work, data: whole.data });
+    pages.push({ assetId: img.assetId, box: { ...around, quad }, work: p.work, facing: p.facing, data: whole.data });
   }
   const finds: DirectedFind[] = [];
   for (const f of [...r.value.finds].sort((a, b) => b.importance - a.importance)) {

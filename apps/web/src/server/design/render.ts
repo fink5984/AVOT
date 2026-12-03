@@ -59,6 +59,14 @@ export async function brandMarks(): Promise<{ gold: string; dark: string }> {
   return { gold: await read("mark_gold.png"), dark: await read("mark_dark.png") };
 }
 
+/** the server's own Chromium (installed by railpack.json); on a developer machine playwright's own is used */
+const systemChromium = () => (process.platform === "linux" && existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
+/**
+ * The server runs as the container's root, where Chromium's own sandbox cannot start: there the container is the
+ * isolation (the page is our own HTML, no script, no network). DESIGN_CHROMIUM_NO_SANDBOX=false turns it back on.
+ */
+const sandboxed = () => (process.env.DESIGN_CHROMIUM_NO_SANDBOX ? process.env.DESIGN_CHROMIUM_NO_SANDBOX !== "true" : !systemChromium());
+
 async function getBrowser(): Promise<Browser> {
   if (browser) {
     const b = await browser.catch(() => null);
@@ -68,8 +76,8 @@ async function getBrowser(): Promise<Browser> {
   browser = (async () => {
     const { chromium } = await import("playwright-core");
     const b = await chromium.launch({
-      executablePath: process.env.CHROME_PATH || undefined,
-      chromiumSandbox: process.env.DESIGN_CHROMIUM_NO_SANDBOX !== "true",
+      executablePath: process.env.CHROME_PATH || systemChromium(),
+      chromiumSandbox: sandboxed(),
       args: ["--disable-gpu", "--disable-dev-shm-usage", "--disable-extensions", "--disable-background-networking", "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND"],
       timeout: 30_000,
     });
