@@ -5,7 +5,8 @@ import { budgetsFor, capabilitiesFor, imageTokens } from "@/server/ai/capabiliti
 import { guardCategories, guardGallery, iou, unzoom, validBox, visualFacts } from "@/server/ai/composition";
 import { guardEstimate, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "@/server/ai/valuation";
 import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, yearConflict, yearsIn } from "@/server/design/content";
-import { makePlan, planSchema, type PlanPicture } from "@/server/design/plan";
+import { ARRANGEMENTS, PAGE_ARRANGEMENTS, arrangementFits, makePlan, planSchema, variationBrief, type PlanPicture } from "@/server/design/plan";
+import { compositionsOf, guardDirected } from "@/server/ai/cover-director";
 import { buildHtml, type EmbeddedPicture } from "@/server/design/html";
 import { emptyCopy, type DesignCopy } from "@/server/design/types";
 import { keepItemOnly, squareUp, straightenPage, trimToItem, validQuad } from "@/server/design/mask";
@@ -399,5 +400,96 @@ describe("corners that are not a page shape", () => {
       expect(y).toBeLessThanOrEqual(Math.max(...held.map((c) => c[1])) + 0.01);
     }
     expect(Math.min(...held.map((c) => c[0]))).toBeLessThan(15);
+  });
+});
+
+describe("the art director: how many pictures, which, and how", () => {
+  const photos: PlanPicture[] = [1, 2, 3, 4, 5].map((n) => ({ ref: `a:${id(n)}`, role: n === 1 ? "title_page" : "inner_page", isCrop: false }));
+  const ref = (n: number) => `a:${id(n)}`;
+  const box = { x: 0.1, y: 0.1, w: 0.6, h: 0.8 };
+  const copy = emptyCopy("ספר");
+  const brief = {
+    main: [ref(1), ref(2)],
+    magnify: [],
+    boxes: { [ref(1)]: box },
+    arrangement: "behind",
+    tilts: { [ref(2)]: 40 },
+    alternatives: [
+      { main: [ref(1), ref(3), ref(4), ref(5)], boxes: { [ref(1)]: box }, arrangement: "spreadFan" },
+      { main: [ref(1)], boxes: { [ref(1)]: box }, arrangement: "hero" },
+    ],
+  };
+
+  it("the plan takes the number, cuts, arrangement and lean as chosen, with the other compositions kept", () => {
+    const p = makePlan(photos, brief, copy, { seedKey: "k" });
+    expect(planSchema.parse(p)).toEqual(p);
+    expect(p.images.map((i) => i.ref)).toEqual([ref(1), ref(2)]);
+    expect(p.arrangement).toBe("behind");
+    expect(p.images[0]!.box).toEqual(box);
+    expect(p.images[1]!.rot).toBe(12); // a wild lean is held back
+    expect(p.alternatives.map((a) => [a.arrangement, a.images.length])).toEqual([["spreadFan", 4], ["hero", 1]]);
+    // a plan stored before the alternatives existed is still read
+    const { alternatives: _gone, ...old } = p;
+    expect(planSchema.parse(old).alternatives).toEqual([]);
+  });
+
+  it("another variation changes the number of pictures, goes round, and never loses a cut", () => {
+    let p = makePlan(photos, brief, copy, { seedKey: "k" });
+    const counts = [p.images.length];
+    for (let i = 1; i <= 3; i++) {
+      p = makePlan(photos, variationBrief(p, false), copy, { seedKey: "k", shuffle: i, history: [p] });
+      counts.push(p.images.length);
+      expect(p.images[0]!.box).toEqual(box);
+      expect(arrangementFits(p.arrangement, p.images.length)).toBe(true);
+    }
+    expect(counts).toEqual([2, 4, 1, 2]);
+    // another family or palette: the same pictures
+    const kept = makePlan(photos, variationBrief(p, true), copy, { seedKey: "k", shuffle: 9, history: [p], force: { family: "dark" } });
+    expect(kept.images.map((i) => [i.ref, i.box])).toEqual(p.images.map((i) => [i.ref, i.box]));
+    expect(kept.arrangement).toBe(p.arrangement);
+    expect(kept.alternatives).toHaveLength(2);
+  });
+
+  it("every arrangement has a place on the page for each of its pictures", () => {
+    const pic: EmbeddedPicture = { uri: "data:image/png;base64,AAAA", width: 100, height: 150, paper: "#eeddcc", isCrop: false };
+    for (let count = 1; count <= 5; count++)
+      for (const arrangement of [...ARRANGEMENTS[count]!, ...PAGE_ARRANGEMENTS[count]!]) {
+        const p = makePlan(photos, { main: photos.slice(0, count).map((x) => x.ref), magnify: [], arrangement }, copy, { seedKey: "k" });
+        expect(p.arrangement).toBe(arrangement);
+        const html = buildHtml({ plan: p, copy, pictures: new Map(photos.map((x) => [x.ref, pic])), branding: { houseName: "x", marks: null, lotNumber: null }, fontsCss: "" });
+        const places = [...html.matchAll(/class="pic"[^>]*style="(left:[^;]+;top:[^;]+);/g)].map((m) => m[1]);
+        expect(places).toHaveLength(count);
+        expect(new Set(places).size, `${arrangement} lays ${count} pictures one exactly on another`).toBe(count);
+      }
+  });
+
+  it("the director's answer is held to this book's photos", () => {
+    const images = [
+      { id: "img-01", assetId: id(1), zoomBox: null },
+      { id: "img-02", assetId: id(2), zoomBox: null },
+      { id: "img-02-top", assetId: id(2), zoomBox: { x: 0, y: 0, w: 1, h: 0.55 } },
+    ];
+    const view = (imageId: string, show: "whole" | "title_page" | "detail", at: [number, number, number, number] | null = null) => ({ imageId, show, x: at?.[0] ?? null, y: at?.[1] ?? null, w: at?.[2] ?? null, h: at?.[3] ?? null, tilt: null });
+    const g = guardDirected(
+      {
+        gallery: [{ imageId: "img-02-top", why: "שער" }, { imageId: "img-02", why: "שוב" }, { imageId: "img-99", why: null }],
+        covers: [
+          { pictures: [view("img-01", "title_page"), view("img-02-top", "detail", [0.1, 0.2, 0.8, 0.6]), view("img-99", "whole"), view("img-01", "whole")], arrangement: "fan", why: null },
+          { pictures: [view("img-02", "detail", [0.4, 0.4, 0.05, 0.05])], arrangement: "hero", why: null },
+          { pictures: [view("img-99", "whole")], arrangement: "hero", why: null },
+        ],
+      },
+      images,
+      [{ assetId: id(1), box, work: null }],
+    );
+    expect(g.gallery.map((x) => x.assetId)).toEqual([id(2)]);
+    expect(g.covers).toHaveLength(2);
+    expect(g.covers[0]!.pictures.map((p) => p.assetId)).toEqual([id(1), id(2)]);
+    expect(g.covers[0]!.pictures[0]!.box).toEqual(box);
+    expect(g.covers[0]!.pictures[1]!.box!.h).toBeCloseTo(0.33); // a cut on an enlarged half, brought back to the photo
+    expect(g.covers[0]!.arrangement).toBeNull(); // "fan" is for three
+    expect(g.covers[1]!.pictures[0]!.box).toBeNull(); // too small a cut: the whole photo
+    expect(compositionsOf(g, new Set([ref(2)]))).toMatchObject({ main: [ref(2)], alternatives: [{ main: [ref(2)] }] });
+    expect(compositionsOf({ covers: [] }, new Set())).toBeNull();
   });
 });

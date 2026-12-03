@@ -96,6 +96,14 @@ const ARR: Record<string, Slot[]> = {
   pagesStack: [{ u: 0.34, v: 0.5, mw: 0.66, mh: 0.99, rot: -1.5 }, { u: 0.79, v: 0.27, mw: 0.44, mh: 0.52, rot: 3 }, { u: 0.78, v: 0.74, mw: 0.44, mh: 0.52, rot: -2.5 }],
   grid: [{ u: 0.27, v: 0.27, mw: 0.46, mh: 0.46 }, { u: 0.73, v: 0.27, mw: 0.46, mh: 0.46 }, { u: 0.27, v: 0.74, mw: 0.46, mh: 0.46 }, { u: 0.73, v: 0.74, mw: 0.46, mh: 0.46 }],
   collage: [{ u: 0.5, v: 0.5, mw: 0.48, mh: 0.86 }, { u: 0.2, v: 0.3, mw: 0.36, mh: 0.55, rot: -4 }, { u: 0.8, v: 0.3, mw: 0.36, mh: 0.55, rot: 4 }, { u: 0.2, v: 0.74, mw: 0.34, mh: 0.46, rot: 3 }, { u: 0.8, v: 0.74, mw: 0.34, mh: 0.46, rot: -3 }],
+  // the first in front, the second leaning out from behind it
+  behind: [{ u: 0.4, v: 0.54, mw: 0.68, mh: 0.9, rot: -2 }, { u: 0.7, v: 0.43, mw: 0.56, mh: 0.8, rot: 8 }],
+  stairs: [{ u: 0.34, v: 0.41, mw: 0.62, mh: 0.78, rot: 4 }, { u: 0.67, v: 0.6, mw: 0.62, mh: 0.78, rot: -3.5 }],
+  // one over the other, each turned its own way
+  pile: [{ u: 0.5, v: 0.56, mw: 0.62, mh: 0.84, rot: -2 }, { u: 0.7, v: 0.43, mw: 0.52, mh: 0.72, rot: 9 }, { u: 0.3, v: 0.42, mw: 0.52, mh: 0.72, rot: -11 }],
+  heroTrio: [{ u: 0.36, v: 0.5, mw: 0.66, mh: 0.9 }, { u: 0.83, v: 0.19, mw: 0.3, mh: 0.32, rot: 4 }, { u: 0.8, v: 0.5, mw: 0.3, mh: 0.32, rot: -3 }, { u: 0.83, v: 0.81, mw: 0.3, mh: 0.32, rot: 3 }],
+  spreadFan: [{ u: 0.37, v: 0.52, mw: 0.44, mh: 0.8, rot: -3 }, { u: 0.63, v: 0.52, mw: 0.44, mh: 0.8, rot: 3 }, { u: 0.18, v: 0.48, mw: 0.38, mh: 0.68, rot: -11 }, { u: 0.82, v: 0.48, mw: 0.38, mh: 0.68, rot: 11 }],
+  heroQuad: [{ u: 0.5, v: 0.5, mw: 0.52, mh: 0.92 }, { u: 0.17, v: 0.28, mw: 0.32, mh: 0.48, rot: -6 }, { u: 0.83, v: 0.28, mw: 0.32, mh: 0.48, rot: 6 }, { u: 0.18, v: 0.76, mw: 0.32, mh: 0.44, rot: 5 }, { u: 0.82, v: 0.76, mw: 0.32, mh: 0.44, rot: -5 }],
 };
 
 export const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");

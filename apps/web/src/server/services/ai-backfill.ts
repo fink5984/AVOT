@@ -6,7 +6,8 @@ import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { focusedCall } from "../ai/focused-call";
 import { prepareImages } from "../ai/images";
 import { enumName, guardCategories, unzoom, validBox, iou, visualFacts, type Box } from "../ai/composition";
-import { confirmCloseups, directCover, type DirectedFind } from "../ai/cover-director";
+import { compositionsOf, confirmCloseups, directCover, emptyDirection, type DirectedFind } from "../ai/cover-director";
+import { analysisFindings, writeDirectedGallery } from "./art-direction";
 import { storage } from "../storage";
 import { CROP_KINDS, CONFIDENCES, type AnalysisResult } from "../ai/schema";
 import { runMarketResearch } from "../ai/market-research";
@@ -111,7 +112,7 @@ export async function planItem(organizationId: string, itemId: string, wanted: C
       if (d?.planSource === "MANUAL") return cap("design", "manual", "none", "נערך ידנית");
       if (d) return cap("design", "present", "none", "קיים");
       if (!hasText || !photos) return cap("design", "impossible", "none", "אין תיאור קטלוגי או תמונות");
-      return cap("design", "missing", "ai", `ניסוח טקסטי השער מהתוכן ${approved ? "המאושר" : "הנוכחי"} (ללא תמונות)`);
+      return cap("design", "missing", "ai", `בחירת תמונות וחיתוכים מכל הצילומים, וטקסטי השער מהתוכן ${approved ? "המאושר" : "הנוכחי"}`);
     },
     finalize: async () => {
       const d = item.designs[0];
@@ -346,6 +347,7 @@ const KIND_CAPTION: Record<string, string> = { gloss: "הגהה בכתב יד", 
 /** The close-ups the director found that the book does not have yet. */
 async function addFinds(organizationId: string, itemId: string, finds: DirectedFind[]) {
   const ids = new Map<DirectedFind, string>();
+  const created = new Set<string>();
   const existing = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true, sourceAssetId: true, box: true } });
   for (const f of finds) {
     if (!MAGNIFY_ORDER.includes(f.kind)) continue;
@@ -356,9 +358,12 @@ async function addFinds(organizationId: string, itemId: string, finds: DirectedF
     }
     if (f.importance < 2) continue;
     const made = await tryMakeCrop({ organizationId, itemId, assetId: f.assetId, sourceKind: f.sourceKind, box: f.box, kind: f.kind, findingKey: null, caption: f.caption, confidence: f.confidence, forGallery: true, forDesign: true, source: "AI" });
-    if (made) ids.set(f, made.id);
+    if (made) {
+      ids.set(f, made.id);
+      created.add(made.id);
+    }
   }
-  return ids;
+  return { ids, created };
 }
 
 async function fillDesign(organizationId: string, itemId: string, settings: ResolvedAiSettings, meter: Meter, limits: BackfillLimits) {
@@ -367,21 +372,24 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   // where the title pages are, and everything written by hand that the description may point at
   assertRoom(meter, limits);
   meter.calls++;
-  let directed: Awaited<ReturnType<typeof directCover>> = { pages: [], finds: [], costUsd: 0 };
+  let directed = emptyDirection();
   try {
-    directed = await directCover(organizationId, itemId, settings, text, { category: "backfill" });
+    directed = await directCover(organizationId, itemId, settings, text, { category: "backfill", findings: await analysisFindings(itemId) });
     meter.costUsd += directed.costUsd;
   } catch (err) {
     log.warn("backfill cover director failed, using the stored close-ups", { itemId, err });
   }
-  const found = await addFinds(organizationId, itemId, directed.finds);
+  // the catalog pictures it chose, from the photos themselves (a recommendation only, for an approved book)
+  await writeDirectedGallery(organizationId, itemId, directed.gallery, { recommendationOnly: subject.approved }).catch((err) => log.warn("backfill directed gallery not saved", { itemId, err }));
+  const { ids: found, created } = await addFinds(organizationId, itemId, directed.finds);
   const pictures = await designPictures(organizationId, subject.itemIds);
   const known = new Set(pictures.map((p) => p.ref));
   const boxes: NonNullable<Parameters<typeof upsertDesign>[1]["brief"]>["boxes"] & object = {};
   const pages = directed.pages.map((p) => ({ ref: `a:${p.assetId}`, box: p.box })).filter((p) => known.has(p.ref)).slice(0, 3);
   for (const p of pages) boxes[p.ref] = p.box;
-  // a title page says what the book is; a binding comes after it
-  const main = pages.length ? pages.map((p) => p.ref) : ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 3).map((p) => p.ref);
+  // the director's choice; without one: the title pages, else the title-page photo and the binding
+  const chosenCover = compositionsOf(directed, known);
+  const main = chosenCover?.main ?? (pages.length ? pages.map((p) => p.ref) : ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 3).map((p) => p.ref));
   // close-ups: what the director marked as the copy's distinction first, then by kind and readability
   const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true, storageKey: true } });
   const weight = new Map([...found].map(([f, id]) => [id, f.importance]));
@@ -399,6 +407,9 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
       const check = await confirmCloseups(organizationId, itemId, settings, await Promise.all(candidates.map(async (c) => ({ id: c.id, kind: c.kind, data: await store.getBuffer(c.storageKey) }))), { category: "backfill" });
       meter.costUsd += check.costUsd;
       confirmed = check.ids;
+      // a close-up made just now that does not show what it was made for is not kept as one of the book's close-ups
+      const wrong = candidates.filter((c) => created.has(c.id) && !confirmed.has(c.id)).map((c) => c.id);
+      if (wrong.length) await db.itemCrop.updateMany({ where: { id: { in: wrong } }, data: { removedAt: new Date() } });
     } catch (err) {
       log.warn("close-up check failed, the cover goes without close-ups", { itemId, err });
     }
@@ -431,7 +442,8 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   }
   // every close-up on the cover says what it is; when the model's caption did not hold, the plain kind of thing it is
   for (const c of chosen) if (!copy.captions[c.id] && KIND_CAPTION[c.kind]) copy.captions[c.id] = { he: KIND_CAPTION[c.kind]!, en: null, quote: null };
-  const design = await upsertDesign(subject, { brief: main.length ? { main, magnify, boxes } : null, copy, source: "AUTO" }, settings.pipeline.design);
+  const brief = chosenCover ? { ...chosenCover, magnify, reason: chosenCover.why } : main.length ? { main, magnify, boxes } : null;
+  const design = await upsertDesign(subject, { brief, copy, source: "AUTO" }, settings.pipeline.design);
   if (!design) return;
   await db.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId, designCopy: asJson(copy) }, update: {} });
   await renderPreview(design.id);

@@ -13,7 +13,9 @@ import { categoryIdsByName, writeItemCategories } from "./categories";
 import { tryMakeCrop, sourceFileOf, type SourceKind } from "./crops";
 import { writeAiGallery, type AiGalleryItem, type GalleryRef } from "./gallery";
 import { saveValuation } from "./valuations";
-import { designSubject, enqueueRender, renderPreview, upsertDesign, wantsDesign } from "./designs";
+import { designPictures, designSubject, enqueueRender, renderPreview, upsertDesign, wantsDesign } from "./designs";
+import { compositionsOf, type Direction } from "../ai/cover-director";
+import { writeDirectedGallery } from "./art-direction";
 import { RendererUnavailable } from "../design/render";
 
 /*
@@ -57,6 +59,8 @@ export async function applyOutputs(a: {
   imagesFingerprint: string | null;
   userId: string | null;
   source?: "AI" | "BACKFILL";
+  /** the art director, who sees the photos: chooses the catalog pictures and what the cover is made of */
+  direct?: (text: { headline: string; description: string }, findings: { text: string; assetIds: string[] }[]) => Promise<Direction>;
 }): Promise<{ problems: string[] }> {
   const { organizationId, itemId, outputs: o } = a;
   const problems: string[] = [];
@@ -142,6 +146,20 @@ export async function applyOutputs(a: {
     await db.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { galleryStale: null } });
   });
 
+  /* the art director looks at the photos themselves. Without an answer, the composition's own choices stay. */
+  let direction: Direction | null = null;
+  if (a.direct && a.settings.design.enabled) {
+    try {
+      direction = await a.direct(
+        { headline: item.catalogHeadline ?? "", description: item.catalogDescription ?? "" },
+        o.findings.map((f) => ({ text: findingLabel.get(f.key) ?? f.kind, assetIds: f.imageIds.map((id) => assetOfImage.get(id)).filter((x): x is string => !!x) })),
+      );
+      await writeDirectedGallery(organizationId, itemId, direction.gallery);
+    } catch (err) {
+      log.warn("art direction not available, keeping the composition's choices", { itemId, runId: a.runId, err });
+    }
+  }
+
   /* the cover design: texts from the model, verified again against the catalog text at every render */
   let copy: DesignCopy | null = null;
   let brief: PlanBrief | null = null;
@@ -180,6 +198,13 @@ export async function applyOutputs(a: {
     const subject = await designSubject(organizationId, itemId, null);
     const special = !!o.highlight?.main && o.highlight.verified;
     if (!wantsDesign(a.settings.design, { houseId: null, aiNeeded: o.design?.needed ?? true, special, estimate: o.estimate?.mid ?? o.estimate?.low ?? null })) return;
+    // what the director saw decides the pictures, their number, cuts and arrangement; the look and close-ups stay
+    const directed = direction ? compositionsOf(direction, new Set((await designPictures(organizationId, subject.itemIds)).map((p) => p.ref))) : null;
+    if (directed) {
+      // "no design needed" was said without seeing the photos: with several pictures worth showing there is one
+      const family = brief?.family === "plain" && directed.main.length > 1 ? null : (brief?.family ?? null);
+      brief = { ...directed, family, magnify: brief?.magnify ?? [], reason: directed.why ?? brief?.reason ?? null };
+    }
     const design = await upsertDesign(subject, { brief, copy, source: "AI" }, a.settings.design);
     if (!design) return;
     await db.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { designStale: null } });

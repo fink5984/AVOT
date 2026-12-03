@@ -56,36 +56,34 @@ export function CropsTab({ itemId, crops, photos, canEdit, onChanged }: { itemId
       {crops.length === 0 ? (
         <p className="py-6 text-center text-[13px] text-muted">אין תקריבים.</p>
       ) : (
-        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
           {crops.map((c) => (
-            <li key={c.id} className="card overflow-hidden" data-testid="crop-card" data-kind={c.kind}>
-              <a href={c.url} target="_blank" rel="noopener noreferrer" className="block aspect-[4/3] bg-stone-2">
+            <li key={c.id} data-testid="crop-card" data-kind={c.kind} title={c.reason ?? undefined}>
+              <a href={c.url} target="_blank" rel="noopener noreferrer" className="block aspect-[4/3] overflow-hidden rounded-lg bg-stone ring-1 ring-rule hover:ring-rule-strong">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={c.thumbUrl} alt={c.caption ?? CROP_KIND_LABEL[c.kind] ?? "תקריב"} className="size-full object-contain" loading="lazy" />
               </a>
-              <div className="space-y-1 px-2 py-1.5 text-[12px]">
-                <div className="font-medium">{CROP_KIND_LABEL[c.kind] ?? c.kind}{c.caption ? `: ${c.caption}` : ""}</div>
-                {c.reason && <div className="line-clamp-2 text-muted">{c.reason}</div>}
-                <div className="text-muted">
+              <div className="space-y-0.5 pt-1 text-[12px]">
+                <div className="truncate text-ink-2" title={c.caption ?? undefined}>{CROP_KIND_LABEL[c.kind] ?? c.kind}{c.caption ? `: ${c.caption}` : ""}</div>
+                <div className="truncate text-[11.5px] text-muted">
                   {c.source === "MANUAL" ? "נקבע ידנית" : "הצעת AI"}
-                  {c.confidence ? ` · ביטחון ${c.confidence === "high" ? "גבוה" : c.confidence === "medium" ? "בינוני" : "נמוך"}` : ""}
+                  {c.lowResolution && <span className="text-warn"> · רזולוציה נמוכה</span>}
                 </div>
-                {c.lowResolution && <div className="text-warn">רזולוציית האזור נמוכה - ייתכן שיראה מטושטש</div>}
                 {c.stale && <div className="text-warn">תמונת המקור השתנה מאז החיתוך</div>}
                 {canEdit && (
-                  <div className="space-y-1 pt-1">
-                    <Checkbox label="בעיצוב" checked={c.forDesign} onChange={(e) => act(c.id, () => api(`/api/crops/${c.id}`, { method: "PATCH", json: { forDesign: e.target.checked } }), "עודכן")} />
-                    <div className="flex flex-wrap gap-1">
-                      <Button size="sm" variant="ghost" icon={<Crop />} onClick={() => setEditing({ crop: c, assetId: c.sourceAssetId })}>
-                        גבולות
-                      </Button>
-                      <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === c.id} onClick={() => act(c.id, () => api(`/api/crops/${c.id}`, { method: "PATCH", json: { recut: true } }), "התקריב נוצר מחדש")}>
-                        מחדש
-                      </Button>
-                      <Button size="sm" variant="ghost" icon={<Trash2 />} onClick={() => act(c.id, () => api(`/api/crops/${c.id}`, { method: "DELETE" }), "התקריב הוסר (תמונת המקור לא שונתה)")}>
-                        הסרה
-                      </Button>
-                    </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <Checkbox label="בשער" checked={c.forDesign} onChange={(e) => act(c.id, () => api(`/api/crops/${c.id}`, { method: "PATCH", json: { forDesign: e.target.checked } }), "עודכן")} />
+                    <span className="flex gap-0.5">
+                      <button type="button" className="rounded p-1.5 text-muted hover:bg-stone hover:text-ink" aria-label="גבולות" title="תיקון גבולות" onClick={() => setEditing({ crop: c, assetId: c.sourceAssetId })}>
+                        <Crop className="size-3.5" aria-hidden />
+                      </button>
+                      <button type="button" className="rounded p-1.5 text-muted hover:bg-stone hover:text-ink disabled:opacity-40" aria-label="מחדש" title="יצירה מחדש" disabled={busy === c.id} onClick={() => act(c.id, () => api(`/api/crops/${c.id}`, { method: "PATCH", json: { recut: true } }), "התקריב נוצר מחדש")}>
+                        <RotateCcw className="size-3.5" aria-hidden />
+                      </button>
+                      <button type="button" className="rounded p-1.5 text-muted hover:bg-stone hover:text-danger" aria-label="הסרה" title="הסרה (תמונת המקור לא משתנה)" onClick={() => act(c.id, () => api(`/api/crops/${c.id}`, { method: "DELETE" }), "התקריב הוסר (תמונת המקור לא שונתה)")}>
+                        <Trash2 className="size-3.5" aria-hidden />
+                      </button>
+                    </span>
                   </div>
                 )}
               </div>

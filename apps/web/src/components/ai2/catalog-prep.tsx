@@ -11,17 +11,14 @@ import { api, errorMessage } from "@/lib/api";
 import { stageText } from "@/lib/ai-stages";
 import { cn } from "@/lib/cn";
 import type { CatalogPrep } from "@/server/services/catalog-prep";
-import { GalleryTab } from "./gallery-tab";
-import { CropsTab } from "./crops-tab";
-import { DesignStudio } from "./design-studio";
 import { ValuationView } from "./valuation-view";
 
 /*
- * "הכנה לקטלוג" on the book screen: collapsed by default (the screen stays simple), a readiness line, and one tab per
- * area - highlight and categories, estimate, gallery, close-ups, cover design.
+ * "הכנה לקטלוג" on the book screen: collapsed by default (the screen stays simple), a readiness line, highlight and
+ * categories, and the estimate. The pictures (close-ups, catalog gallery, cover) are in BookMedia, with the photos.
  */
 
-type Tab = "summary" | "valuation" | "gallery" | "crops" | "design";
+type Tab = "summary" | "valuation";
 
 export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string; /** changes when the page's data changed (details version, AI status): reload */ stamp: string; bookLabel?: string }) {
   const [data, setData] = useState<CatalogPrep | null>(null);
@@ -81,11 +78,6 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
               {data.valuation.low}-{data.valuation.high} {data.valuation.currency}
             </span>
           )}
-          <span className="num">
-            {data.gallery.pictures.some((p) => p.selected) || !data.gallery.hasRecommendation
-              ? `${data.gallery.pictures.filter((p) => p.selected).length} תמונות לקטלוג`
-              : `${data.gallery.pictures.filter((p) => p.aiSelected).length} תמונות מומלצות, ממתינות לאישור`}
-          </span>
           <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} aria-hidden />
         </span>
       </button>
@@ -98,9 +90,6 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
             items={[
               { value: "summary", label: "היילייט וקטגוריות" },
               ...(data.seesValue ? [{ value: "valuation" as const, label: "הערכת שווי" }] : []),
-              { value: "gallery", label: "גלריה", count: data.gallery.pictures.filter((p) => p.selected).length },
-              { value: "crops", label: "תקריבים", count: data.crops.length },
-              { value: "design", label: "עיצוב" },
             ]}
           />
           {data.finalize && data.finalize.notes.length > 0 && (
@@ -116,15 +105,6 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
             <>
               {data.stale.valuation && !data.valuation?.stale && <p className="text-[12.5px] text-warn">{data.stale.valuation}</p>}
               {data.valuation ? <ValuationView v={data.valuation} /> : <p className="py-4 text-center text-[13px] text-muted">עדיין לא בוצעה הערכת שווי.</p>}
-            </>
-          )}
-          {tab === "gallery" && <GalleryTab itemId={itemId} gallery={data.gallery} canEdit={data.canEdit} onSaved={load} />}
-          {tab === "crops" && <CropsTab itemId={itemId} crops={data.crops} photos={data.gallery.pictures} canEdit={data.canEdit} onChanged={load} />}
-          {tab === "design" && (
-            <>
-              {data.stale.design && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">{data.stale.design}: מומלץ לבדוק את העיצוב</p>}
-              {data.lot && <p className="text-[12px] text-muted">הספר נמצא בקטלוג (פריט <span className="num">{data.lot.lotNumber}</span>): העיצוב של הלוט, עם מספר הלוט, נערך בדף הפריט בקטלוג.</p>}
-              <DesignStudio url={`/api/inventory/${itemId}/design`} initial={data.design} canEdit={data.canEdit} onChanged={load} />
             </>
           )}
         </div>

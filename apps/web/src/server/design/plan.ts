@@ -12,7 +12,7 @@ import { z } from "zod";
 import { MAGNIFIER_SHAPES, type DesignCopy } from "./types";
 import { DESIGN_FAMILIES, type DesignFamily } from "../ai/pipeline-settings";
 
-export const ENGINE_VERSION = "avot-covers-2.2";
+export const ENGINE_VERSION = "avot-covers-2.3";
 
 export const PALETTES = ["maroon", "navy", "bronze", "forest", "indigo", "burgundy", "espresso", "midnight", "ink", "ivory", "slate"] as const;
 export type Palette = (typeof PALETTES)[number];
@@ -34,16 +34,24 @@ const FAMILY_HE_FONTS: Record<DesignFamily, (typeof HE_FONTS)[number][]> = {
   minimal: ["frank400", "bellefair"],
 };
 
+/** by the number of pictures; the first picture of a plan lies in front */
 export const ARRANGEMENTS: Record<number, string[]> = {
   1: ["hero", "bleed", "elegant"],
-  2: ["overlap", "side", "bigsmall"],
-  3: ["fan", "cascade", "heroPair"],
-  4: ["grid"],
-  5: ["collage"],
+  2: ["overlap", "side", "bigsmall", "behind", "stairs"],
+  3: ["fan", "cascade", "heroPair", "pile"],
+  4: ["grid", "heroTrio", "spreadFan"],
+  5: ["collage", "heroQuad"],
 };
-/** for title pages cut out of their photos (upright pages): as large as the space allows */
-export const PAGE_ARRANGEMENTS: Record<number, string> = { 1: "hero", 2: "pagesPair", 3: "pagesStack" };
-export const ALL_ARRANGEMENTS = [...new Set([...Object.values(ARRANGEMENTS).flat(), ...Object.values(PAGE_ARRANGEMENTS)])];
+/** for pictures cut to a page or a detail (upright pages): as large as the space allows */
+export const PAGE_ARRANGEMENTS: Record<number, string[]> = {
+  1: ["hero", "elegant"],
+  2: ["pagesPair", "behind", "stairs"],
+  3: ["pagesStack", "pile", "fan"],
+  4: ["heroTrio", "spreadFan"],
+  5: ["heroQuad", "collage"],
+};
+export const ALL_ARRANGEMENTS = [...new Set([...Object.values(ARRANGEMENTS).flat(), ...Object.values(PAGE_ARRANGEMENTS).flat()])];
+export const arrangementFits = (a: string, count: number) => !!ARRANGEMENTS[count]?.includes(a) || !!PAGE_ARRANGEMENTS[count]?.includes(a);
 /** quad: the page's four corners, when it lies tilted - it is then straightened */
 const boxSchema = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().min(0.05).max(1), h: z.number().min(0.05).max(1), quad: z.array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])).length(4).nullish() });
 export type PictureBox = z.infer<typeof boxSchema>;
@@ -83,6 +91,8 @@ export const planSchema = z.object({
   panelWidth: num(300, 460),
   arrangement: z.string().refine((a) => ALL_ARRANGEMENTS.includes(a), "פריסה לא מוכרת"),
   images: z.array(planImageSchema).min(1).max(5),
+  /** other good compositions of the same book (other pictures, number, arrangement): "another variation" moves among them */
+  alternatives: z.array(z.object({ arrangement: z.string().max(40), images: z.array(planImageSchema).min(1).max(5) })).max(4).default([]),
   magnifiers: z.array(magnifierSchema).max(3).default([]),
   badge: z.object({ show: z.boolean(), where: z.enum(["image", "panel"]) }),
   hook: z.enum(["ribbon", "strip", "kicker", "none"]),
@@ -134,14 +144,22 @@ export interface PlanPicture {
   sourceRef?: string;
 }
 
-export interface PlanBrief {
-  family?: DesignFamily | "plain" | null;
+/** Which pictures stand on the cover, how they are cut and how they lie. */
+export interface PlanComposition {
   /** most important first */
   main: string[];
-  magnify: { ref: string; shape: (typeof MAGNIFIER_SHAPES)[number] }[];
-  reason?: string | null;
   /** by picture ref: the area of the photo to show */
   boxes?: Record<string, PictureBox>;
+  arrangement?: string | null;
+  /** by picture ref: how much it leans, in degrees */
+  tilts?: Record<string, number>;
+}
+
+export interface PlanBrief extends PlanComposition {
+  family?: DesignFamily | "plain" | null;
+  magnify: { ref: string; shape: (typeof MAGNIFIER_SHAPES)[number] }[];
+  reason?: string | null;
+  alternatives?: PlanComposition[];
 }
 
 export interface PlanOptions {
@@ -198,23 +216,44 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const palettes = FAMILY_PALETTES[layoutFamily].filter((p) => p !== last?.palette);
   const palette = opts.force?.palette ?? R.pick(palettes.length ? palettes : FAMILY_PALETTES[layoutFamily]);
 
-  let chosen = [...new Set(b.main)].filter((r) => known.has(r)).slice(0, 5);
-  if (!chosen.length) chosen = defaultBrief(pictures).main.slice(0, 2);
-  if (!chosen.length) chosen = [pictures[0]!.ref];
   // a magnified close-up is not repeated as a main picture
   const magnifiers = b.magnify.filter((m) => known.has(m.ref)).slice(0, 2);
   const magnified = new Set(magnifiers.map((m) => m.ref));
-  const withoutDuplicates = chosen.filter((r) => !magnified.has(r));
-  if (withoutDuplicates.length) chosen = withoutDuplicates;
-  if (family === "plain") chosen = chosen.slice(0, 1);
-  const boxes = family === "plain" ? {} : (b.boxes ?? {});
-  const pages = chosen.some((r) => boxes[r]);
-  if (pages) chosen = chosen.slice(0, 3);
 
-  const options = ARRANGEMENTS[chosen.length]!.filter((a) => a !== last?.arrangement);
-  const arrangement = opts.force?.arrangement ?? (pages ? PAGE_ARRANGEMENTS[chosen.length]! : R.pick(options.length ? options : ARRANGEMENTS[chosen.length]!));
+  // as many pictures as the composition names (1-5): the number is a decision, never a template
+  const pictureList = (c: PlanComposition) => {
+    let list = [...new Set(c.main)].filter((r) => known.has(r)).slice(0, 5);
+    const withoutDuplicates = list.filter((r) => !magnified.has(r));
+    if (withoutDuplicates.length) list = withoutDuplicates;
+    return family === "plain" ? list.slice(0, 1) : list;
+  };
+  const place = (c: PlanComposition, list: string[]) => {
+    const boxes = family === "plain" ? {} : (c.boxes ?? {});
+    return list.map((ref) => {
+      const tilt = c.tilts?.[ref];
+      const rot = Number(R.range(-5, 5).toFixed(1));
+      return { ref, rot: tilt === undefined ? rot : Math.max(-12, Math.min(12, tilt)), scale: Number(R.range(0.93, 1.05).toFixed(3)), jx: Number(R.range(-0.025, 0.025).toFixed(3)), jy: Number(R.range(-0.025, 0.025).toFixed(3)), hidden: false, box: boxes[ref] ?? null };
+    });
+  };
+  const arrangementOf = (c: PlanComposition, list: string[]) => {
+    if (c.arrangement && arrangementFits(c.arrangement, list.length)) return c.arrangement;
+    const all = (family !== "plain" && list.some((r) => c.boxes?.[r]) ? PAGE_ARRANGEMENTS : ARRANGEMENTS)[list.length]!;
+    const options = all.filter((a) => a !== last?.arrangement);
+    return R.pick(options.length ? options : all);
+  };
+
+  let chosen = pictureList(b);
+  if (!chosen.length) chosen = pictureList({ main: defaultBrief(pictures).main.slice(0, 2) });
+  if (!chosen.length) chosen = [pictures[0]!.ref];
+
+  const arrangement = opts.force?.arrangement ?? arrangementOf(b, chosen);
   const panelSide: "start" | "end" = R.chance(0.72) ? "start" : "end";
-  const images = chosen.map((ref) => ({ ref, rot: Number(R.range(-5, 5).toFixed(1)), scale: Number(R.range(0.93, 1.05).toFixed(3)), jx: Number(R.range(-0.025, 0.025).toFixed(3)), jy: Number(R.range(-0.025, 0.025).toFixed(3)), hidden: false, box: boxes[ref] ?? null }));
+  const images = place(b, chosen);
+  const alternatives = (family === "plain" ? [] : (b.alternatives ?? []))
+    .map((c) => ({ c, list: pictureList(c) }))
+    .filter((x) => x.list.length)
+    .slice(0, 4)
+    .map(({ c, list }) => ({ arrangement: arrangementOf(c, list), images: place(c, list) }));
   // corners that do not collide with each other or with a ribbon (top outer corner)
   const hasHook = !!copy.hookHe && family !== "plain";
   // a ribbon holds a few words only
@@ -240,6 +279,7 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
     panelWidth: Math.round(rich ? R.range(420, 440) : R.range(360, 420)),
     arrangement,
     images,
+    alternatives,
     magnifiers: mags,
     badge: { show: copy.badges.length > 0 && hook !== "ribbon" && family !== "plain", where: rich || mags.length ? "panel" : R.pick(["image", "panel"] as const) },
     hook,
@@ -255,7 +295,29 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   });
 }
 
-/** Every picture a plan refers to (for loading and for checking that they belong to the book). */
+/**
+ * What "another variation" composes from: the next stored composition (the current one goes to the end of the line), so
+ * the number of pictures changes too. `keep`: the same pictures and cuts (another family or palette was asked for).
+ */
+export function variationBrief(plan: DesignPlan, keep: boolean): PlanBrief {
+  const composition = (c: { arrangement: string; images: DesignPlan["images"] }, fixed: boolean): PlanComposition => ({
+    main: c.images.map((i) => i.ref),
+    boxes: Object.fromEntries(c.images.flatMap((i) => (i.box ? [[i.ref, i.box]] : []))),
+    arrangement: fixed ? c.arrangement : null,
+  });
+  const current = { arrangement: plan.arrangement, images: plan.images };
+  const [next, ...rest] = keep ? [] : plan.alternatives;
+  return {
+    // without stored compositions: the same pictures, laid out differently
+    ...(next ? composition(next, true) : composition(current, keep)),
+    family: plan.family,
+    magnify: plan.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })),
+    reason: plan.reason,
+    alternatives: next ? [...rest, current].map((c) => composition(c, true)) : plan.alternatives.map((c) => composition(c, true)),
+  };
+}
+
+/** Every picture a plan draws (for loading and for checking that they belong to the book). */
 export function planRefs(plan: DesignPlan): string[] {
   return [...new Set([...plan.images.map((i) => i.ref), ...plan.magnifiers.map((m) => m.ref), ...(plan.bgPageRef ? [plan.bgPageRef] : [])])];
 }

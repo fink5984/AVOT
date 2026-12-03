@@ -12,6 +12,7 @@ import { recoverOrphanRuns, runAiAnalysisJob } from "../services/ai-analysis";
 import { runAiRewriteJob } from "../services/ai-rewrite";
 import { runFinalizeJob } from "../services/finalizer";
 import { runDesignRenderJob } from "../services/designs";
+import { runDirectionJob } from "../services/art-direction";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
 import { concurrencyFromEnv, LANES, laneOf, maxAttempts, type Concurrency, type Lane } from "./lanes";
 import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
@@ -57,7 +58,7 @@ async function handle(job: Job) {
   else if (job.type === "AI_ANALYZE") await runAiAnalysisJob(job);
   else if (job.type === "AI_REWRITE") await runAiRewriteJob(job);
   else if (job.type === "CATALOG_FINALIZE") await runFinalizeJob(job);
-  else if (job.type === "DESIGN_RENDER") await runDesignRenderJob(job);
+  else if (job.type === "DESIGN_RENDER") await ((job.payload as { mode?: string }).mode === "direct" ? runDirectionJob(job) : runDesignRenderJob(job));
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });
     if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);

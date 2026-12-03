@@ -19,7 +19,7 @@ import type { DesignView } from "@/server/services/designs";
 
 const FAMILY: Record<string, string> = { split: "חצוי", twotone: "דו-גוני", dark: "כהה", parchment: "קלף", minimal: "מינימליסטי", plain: "תמונה רגילה ללא עיצוב" };
 const PALETTE: Record<string, string> = { maroon: "בורדו", navy: "כחול", bronze: "ברונזה", forest: "ירוק", indigo: "אינדיגו", burgundy: "יין", espresso: "חום כהה", midnight: "כחול לילה", ink: "שחור", ivory: "שנהב", slate: "אפור" };
-const ARRANGEMENT: Record<string, string> = { hero: "תמונה מרכזית", bleed: "תמונה גדולה", elegant: "מרווחת", overlap: "חופפות", side: "זו לצד זו", bigsmall: "גדולה וקטנה", fan: "מניפה", cascade: "מדורגות", heroPair: "ראשית ושתיים", grid: "רשת", collage: "קולאז׳" };
+const ARRANGEMENT: Record<string, string> = { hero: "תמונה מרכזית", bleed: "תמונה גדולה", elegant: "מרווחת", overlap: "חופפות", side: "זו לצד זו", bigsmall: "גדולה וקטנה", behind: "אחת מאחורי השנייה", stairs: "מדורגות באלכסון", fan: "מניפה", cascade: "מדורגות", heroPair: "ראשית ושתיים", pile: "ערימה עקומה", grid: "רשת", heroTrio: "ראשית ושלוש", spreadFan: "מניפה רחבה", collage: "קולאז׳", heroQuad: "ראשית וארבע" };
 const SHAPE: Record<string, string> = { circle: "עגול", oval: "אובלי", rect: "מלבני" };
 const CORNER: Record<string, string> = { "bottom-outer": "למטה בחוץ", "bottom-inner": "למטה בפנים", "top-outer": "למעלה בחוץ", "top-inner": "למעלה בפנים" };
 const PROFILE: Record<string, string> = { bidspirit: "קטלוג 5:3 (2000×1200)", wide: "רחב 16:9", square: "ריבוע" };
@@ -31,6 +31,8 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   BLOCKED: { label: "ממתין להתאמה", tone: "danger" },
   FAILED: { label: "הרינדור נכשל", tone: "danger" },
 };
+/** layouts of cut-out title pages */
+const PAGE_LAYOUT: Record<string, string> = { pagesPair: "שני דפי שער", pagesStack: "דפי שער בערימה" };
 const TEXT_FIELDS: [keyof DesignCopy, string][] = [["titleHe", "שם"], ["subtitleHe", "כותרת משנה"], ["authorHe", "מחבר"], ["placeHe", "מקום"], ["yearHe", "שנה עברית"], ["titleEn", "שם באנגלית"], ["placeEn", "מקום באנגלית"], ["yearEn", "שנה לועזית"], ["hookHe", "שורת הדגשה"], ["hookEn", "שורת הדגשה באנגלית"]];
 
 export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string }) {
@@ -39,6 +41,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
   const [plan, setPlan] = useState<DesignPlan | null>(initial.design?.plan ?? null);
   const [copy, setCopy] = useState<DesignCopy | null>(initial.design?.copy ?? null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
 
   const load = (v: DesignView) => {
     setView(v);
@@ -110,6 +113,11 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
               הורדה
             </ButtonLink>
           )}
+          {canEdit && (
+            <Button size="sm" aria-expanded={editing} onClick={() => setEditing((x) => !x)}>
+              {editing ? "סגירת העריכה" : "עריכת העיצוב"}
+            </Button>
+          )}
           {canEdit && view.approved && (
             <Button size="sm" variant="primary" loading={busy === "render" || pending} onClick={() => send("render", { action: "render" }, "הרינדור הסופי נכנס לתור")}>
               הפקת תמונה סופית
@@ -120,15 +128,15 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
 
       {image && !d.plainChosen ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={image} alt="תצוגה מקדימה של תמונת השער" className="w-full rounded-md border border-rule" data-testid="design-image" />
+        <img src={image} alt="תצוגה מקדימה של תמונת השער" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
       ) : (
-        <div className="flex aspect-[5/3] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
+        <div className="mx-auto flex aspect-[5/3] w-full max-w-[640px] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
           <ImageOff className="me-2 size-4" aria-hidden />
           {d.plainChosen ? "תפורסם התמונה הראשית הרגילה" : "אין עדיין תצוגה מקדימה"}
         </div>
       )}
       {d.error && <p className="rounded-md bg-danger-soft px-3 py-2 text-[12.5px] text-danger">{d.error}</p>}
-      {(d.issues.length > 0 || d.warnings.length > 0) && (
+      {editing && (d.issues.length > 0 || d.warnings.length > 0) && (
         <ul className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" data-testid="design-issues">
           {d.issues.map((i, n) => (
             <li key={`i${n}`}>
@@ -141,12 +149,17 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
         </ul>
       )}
 
-      {canEdit && plan && (
+      {canEdit && plan && editing && (
         <>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" icon={<RefreshCw />} loading={busy === "variation"} onClick={() => send("variation", { action: "variation" })}>
               וריאציה חדשה
             </Button>
+            {view.lotNumber === null && (
+              <Button size="sm" loading={busy === "direct" || pending} title="הבינה המלאכותית עוברת שוב על כל הצילומים ובוחרת תמונות, חיתוכים וסידור (בתשלום)" onClick={() => send("direct", { action: "direct" }, "בחירת התמונות מחדש נכנסה לתור")}>
+                בחירת תמונות מחדש
+              </Button>
+            )}
             {d.hasAiPlan && (
               <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === "reset"} onClick={() => send("reset", { action: "reset" }, "שוחזרה הצעת ה-AI")}>
                 איפוס להצעת ה-AI
@@ -182,7 +195,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
                 <Select value={plan.arrangement} onChange={(e) => patch({ arrangement: e.target.value })}>
                   {view.options.arrangements.map((a) => (
                     <option key={a} value={a}>
-                      {ARRANGEMENT[a] ?? a}
+                      {ARRANGEMENT[a] ?? PAGE_LAYOUT[a] ?? a}
                     </option>
                   ))}
                 </Select>

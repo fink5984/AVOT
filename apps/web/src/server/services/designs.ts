@@ -19,7 +19,7 @@ import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } fro
 import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
-import { ALL_ARRANGEMENTS, ENGINE_VERSION, makePlan, PALETTES, planRefs, planSchema, PROFILES, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
+import { ALL_ARRANGEMENTS, ENGINE_VERSION, makePlan, PALETTES, planRefs, planSchema, PROFILES, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
 import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
 import { cutCrop, pixelBox, sourceFileOf, sourceFingerprint, defaultSourceKind, type SourceKind } from "./crops";
@@ -412,6 +412,7 @@ export async function enqueueRender(organizationId: string, designId: string, cr
 }
 
 export async function runDesignRenderJob(job: Job) {
+  // mode "direct" (choosing the pictures again) is services/art-direction.ts
   const { designId, mode } = job.payload as { designId: string; mode?: "final" | "preview" };
   const design = await db.itemDesign.findUnique({ where: { id: designId } });
   if (!design) return;
@@ -513,6 +514,8 @@ export const designEditSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("plan"), plan: planSchema }),
   /** a new variation of the layout, without any AI call */
   z.object({ action: z.literal("variation"), family: z.enum([...DESIGN_FAMILIES, "plain"]).optional(), palette: z.enum(PALETTES).optional(), arrangement: z.string().optional() }),
+  /** the AI looks at all the photos again and chooses pictures, cuts and arrangement (a paid call, in the background) */
+  z.object({ action: z.literal("direct") }),
   /** the texts: each is shown only if the catalog text supports it */
   z.object({ action: z.literal("copy"), copy: designCopySchema }),
   z.object({ action: z.literal("reset") }),
@@ -534,14 +537,24 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
   if (!design) throw notFound("העיצוב");
   const id = design.id;
   const changed = { status: design.finalKey ? "STALE" : "PREVIEW", error: null, updatedAt: new Date() } as const;
+  if (input.action === "direct") {
+    if (lotId) throw new AppError("CONFLICT", "בחירת התמונות מחדש נעשית בדף הספר");
+    if (design.status === "PENDING") throw new AppError("CONFLICT", "העיצוב כבר בעבודה");
+    await db.itemDesign.update({ where: { id }, data: { status: "PENDING", error: null, updatedAt: new Date() } });
+    await enqueueJob({ organizationId: user.organizationId, type: "DESIGN_RENDER", payload: { designId: id, mode: "direct" }, priority: PRIORITY.interactive, createdById: user.userId });
+    await audit(user, { action: "design.direct", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, lotId: null, data: { designId: id } });
+    return designView(user, itemId, lotId);
+  }
   if (input.action === "plan") {
     const known = new Set((await designPictures(user.organizationId, subject.itemIds)).map((p) => p.ref));
-    if (planRefs(input.plan).some((r) => !known.has(r))) throw new AppError("VALIDATION", "העיצוב מפנה לתמונה שאינה שייכת לספר");
+    const stored = input.plan.alternatives.flatMap((a) => a.images.map((i) => i.ref));
+    if ([...planRefs(input.plan), ...stored].some((r) => !known.has(r))) throw new AppError("VALIDATION", "העיצוב מפנה לתמונה שאינה שייכת לספר");
     await db.itemDesign.update({ where: { id }, data: { plan: asJson(input.plan), planSource: "MANUAL", profile: input.plan.profile, plainChosen: false, ...changed } });
   } else if (input.action === "variation") {
     const pictures = await designPictures(user.organizationId, subject.itemIds);
     const current = planSchema.safeParse(design.plan);
-    const brief: PlanBrief | null = current.success ? { family: current.data.family, main: current.data.images.map((i) => i.ref), magnify: current.data.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })), reason: current.data.reason } : null;
+    // "another variation" moves to another composition; asking for a family or palette keeps the pictures and their cuts
+    const brief: PlanBrief | null = current.success ? variationBrief(current.data, !!(input.family || input.palette || input.arrangement)) : null;
     const shuffle = Math.floor(Date.now() / 1000) % 100_000;
     const plan = makePlan(pictures, brief, copyOf(design, subject), {
       seedKey: lotId ?? itemId,

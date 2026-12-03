@@ -17,6 +17,7 @@ import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/c
 import { db } from "@/server/db";
 import { ConsignorChangesBanner, ConsignorChangesPanel } from "@/components/consignor-changes/consignor-changes-panel";
 import { CatalogPrepPanel } from "@/components/ai2/catalog-prep";
+import { BookMedia } from "@/components/ai2/book-media";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getItemDetail>>>;
 
@@ -69,7 +70,8 @@ export async function BookWorkspace({
       {/* "המפקיד הציע שינויים": at the top of the page, linking to the panel (open and prominent below the photos) */}
       {pendingChange && <ConsignorChangesBanner status={pendingChange.status} consignor={pendingChange.consignor.name} bookLabel={bookLabel} />}
       <AiActivity bookLabel={bookLabel} itemId={item.id} initial={{ aiStatus: ai.aiStatus, aiError: ai.aiError, detailsVersion: item.detailsVersion, photoStatus: item.photoStatus, notes: stamp, activity: ai.activity }} currentUserId={user.userId} />
-      {gallery}
+      {/* source photos, close-ups, catalog pictures and the cover - one place */}
+      <BookMedia key={`media-${item.id}`} itemId={item.id} source={gallery} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} />
       {pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
       {showNotes && <ReviewNotesPanel itemId={item.id} initial={notes.get(item.id) ?? []} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} bookLabel={bookLabel} />}
       {beforePanel}
@@ -115,7 +117,7 @@ export async function BookWorkspace({
         catalogLock={managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
         consignorManaged={managed ? { state: item.reviewStatus !== "APPROVED" ? "pending" : approver?.role === "CONSIGNOR" ? "approved_by_consignor" : "approved", draftPending: consignorDraft > 0 } : null}
       />
-      {/* highlight, categories, estimate, gallery, close-ups and cover: collapsed until opened */}
+      {/* highlight, categories and the estimate: collapsed until opened */}
       <CatalogPrepPanel key={`prep-${item.id}`} itemId={item.id} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} bookLabel={bookLabel} />
       {/* "היסטוריית גרסאות": every change and every approval, viewed beside the current details before anything is brought back */}
       <ItemVersionsPanel itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />

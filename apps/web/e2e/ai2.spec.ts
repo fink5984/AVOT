@@ -49,19 +49,21 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await expect(valuation).toContainText("לא נמכר");
   await shot(page, "02-valuation", "[data-testid=catalog-prep]");
 
-  await tab(/גלריה/).click();
-  const gallery = prep.getByTestId("gallery-tab");
+  const media = page.getByTestId("book-media");
+  const mediaTab = (name: string | RegExp) => media.getByRole("tablist", { name: "תמונות הספר" }).getByRole("tab", { name });
+  await mediaTab(/תמונות לקטלוג/).click();
+  const gallery = media.getByTestId("gallery-tab");
   await expect(gallery.locator("[data-testid=gallery-picture][data-selected=true]")).toHaveCount(5);
-  await shot(page, "03-gallery", "[data-testid=catalog-prep]");
+  await shot(page, "03-gallery", "[data-testid=book-media]");
   // remove one picture and save: the person's choice is kept
   await gallery.locator("[data-testid=gallery-picture]").nth(3).getByRole("button", { name: "הסרה מהגלריה" }).click();
   await gallery.getByRole("button", { name: "שמירת הגלריה" }).click();
   await expect(gallery.locator("[data-testid=gallery-picture][data-selected=true]")).toHaveCount(4);
 
-  await tab(/תקריבים/).click();
-  await expect(prep.getByTestId("crop-card")).toHaveCount(2);
-  await shot(page, "04-crops", "[data-testid=catalog-prep]");
-  await prep.getByTestId("crop-card").first().getByRole("button", { name: "גבולות" }).click();
+  await mediaTab(/תקריבים/).click();
+  await expect(media.getByTestId("crop-card")).toHaveCount(2);
+  await shot(page, "04-crops", "[data-testid=book-media]");
+  await media.getByTestId("crop-card").first().getByRole("button", { name: "גבולות" }).click();
   const editor = page.getByTestId("crop-editor-area");
   await expect(editor.locator("img")).toHaveJSProperty("complete", true);
   const box = (await editor.boundingBox())!;
@@ -72,15 +74,16 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await shot(page, "05-crop-editor");
   await page.getByRole("dialog").getByRole("button", { name: "שמירה" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(prep.getByTestId("crop-card").filter({ hasText: "נקבע ידנית" })).toHaveCount(1);
+  await expect(media.getByTestId("crop-card").filter({ hasText: "נקבע ידנית" })).toHaveCount(1);
 
-  await tab("עיצוב").click();
-  const studio = prep.getByTestId("design-studio");
+  await mediaTab("תמונת שער").click();
+  const studio = media.getByTestId("design-studio");
   const image = studio.getByTestId("design-image");
   await expect(image).toBeVisible({ timeout: 60_000 });
   await expect(image).toHaveJSProperty("complete", true);
-  await shot(page, "06-design-studio", "[data-testid=catalog-prep]");
+  await shot(page, "06-design-studio", "[data-testid=book-media]");
   const before = await image.getAttribute("src");
+  await studio.getByRole("button", { name: "עריכת העיצוב" }).click();
   await studio.getByLabel("משפחה").selectOption("dark");
   await expect(image).not.toHaveAttribute("src", before!, { timeout: 60_000 });
 
@@ -135,12 +138,11 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await page.goto("/reports");
   await expect(page.getByTestId("category-report")).toContainText("מוסר");
 
-  // phone width: the book page with the open preparation panel does not scroll sideways
+  // phone width: the book page with its cover tab does not scroll sideways
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/inventory/${id}`);
-  const small = page.getByTestId("catalog-prep");
-  await small.getByRole("button", { expanded: false }).click();
-  await small.getByRole("tablist", { name: "הכנה לקטלוג" }).getByRole("tab", { name: "עיצוב" }).click();
+  const small = page.getByTestId("book-media");
+  await small.getByRole("tablist", { name: "תמונות הספר" }).getByRole("tab", { name: "תמונת שער" }).click();
   await expect(small.getByTestId("design-studio")).toBeVisible();
   await expect.poll(() => small.getByTestId("design-image").evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBeGreaterThan(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
