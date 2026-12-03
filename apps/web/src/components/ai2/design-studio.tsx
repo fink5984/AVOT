@@ -35,7 +35,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
 const PAGE_LAYOUT: Record<string, string> = { pagesPair: "שני דפי שער", pagesStack: "דפי שער בערימה" };
 const TEXT_FIELDS: [keyof DesignCopy, string][] = [["titleHe", "שם"], ["subtitleHe", "כותרת משנה"], ["authorHe", "מחבר"], ["placeHe", "מקום"], ["yearHe", "שנה עברית"], ["titleEn", "שם באנגלית"], ["placeEn", "מקום באנגלית"], ["yearEn", "שנה לועזית"], ["hookHe", "שורת הדגשה"], ["hookEn", "שורת הדגשה באנגלית"]];
 
-export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string }) {
+export function DesignStudio({ url, initial, canEdit, onChanged, label, preparing }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string; /** the AI is still preparing the book: its cover is on the way */ preparing?: boolean }) {
   const toast = useToast();
   const [view, setView] = useState(initial);
   const [plan, setPlan] = useState<DesignPlan | null>(initial.design?.plan ?? null);
@@ -73,6 +73,13 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
 
   const d = view.design;
   if (!view.enabled && !d) return <p className="py-4 text-[13px] text-muted">יצירת עיצובים כבויה בהגדרות AI.</p>;
+  if (!d && preparing) {
+    return (
+      <p className="py-6 text-center text-[13px] text-muted" data-testid="design-studio" data-status="PREPARING">
+        ה-AI מכין את תמונת השער: היא תופיע כאן מעצמה בעוד רגע.
+      </p>
+    );
+  }
   if (!d) {
     return (
       <div className="space-y-2 py-4 text-center" data-testid="design-studio">

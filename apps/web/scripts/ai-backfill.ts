@@ -1,6 +1,6 @@
 /**
  * Completes the AI 2.0 data of books that were analysed before it existed - only what is missing, never a full
- * re-analysis, never a change to a title, description, price, approval or published gallery
+ * re-analysis, never a change to a title, description, price, approval or a gallery a person edited
  * (src/server/services/ai-backfill.ts). WITHOUT --apply nothing is written and nothing is sent to a provider.
  *
  *   npm run ai:backfill -w apps/web -- [options]

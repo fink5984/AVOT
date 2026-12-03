@@ -36,18 +36,17 @@ export interface AiGalleryItem extends GalleryRef {
 }
 
 /**
- * Writes the AI's recommendation. A gallery a person already edited keeps their choice; only the AI columns change.
- * `recommendationOnly` (completing older, approved books): nothing is selected, so nothing published changes until a
- * person takes the recommendation ("איפוס לבחירת ה-AI").
+ * Writes the AI's choice. It is the book's catalog gallery at once, without an approval step. A gallery a person
+ * already edited keeps their choice; only the AI columns change.
  */
-export async function writeAiGallery(tx: Tx, organizationId: string, itemId: string, picks: AiGalleryItem[], main: GalleryRef | null, opts: { recommendationOnly?: boolean } = {}) {
+export async function writeAiGallery(tx: Tx, organizationId: string, itemId: string, picks: AiGalleryItem[], main: GalleryRef | null) {
   const [assets, crops, existing, state] = await Promise.all([
     tx.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true } }),
     tx.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true } }),
     tx.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId } }),
     tx.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { galleryTouchedAt: true } }),
   ]);
-  const touched = !!state?.galleryTouchedAt || !!opts.recommendationOnly;
+  const touched = !!state?.galleryTouchedAt;
   const order = new Map(picks.map((p, i) => [refKey(p), i]));
   const pickBy = new Map(picks.map((p) => [refKey(p), p]));
   const mainKey = main ? refKey(main) : null;
@@ -130,12 +129,11 @@ export async function getItemGallery(organizationId: string, itemId: string) {
       ...entryView({ cropId: c.id }),
     })),
   ].sort((a, b) => Number(b.selected) - Number(a.selected) || a.sortOrder - b.sortOrder);
-  const hasChoice = entries.length > 0;
   return {
     pictures,
     hasRecommendation: entries.some((e) => e.aiSelected),
     editedByPerson: !!item.aiState?.galleryTouchedAt,
-    inForce: hasChoice && (!!item.aiState?.galleryTouchedAt || item.reviewStatus === "APPROVED"),
+    inForce: entries.some((e) => e.selected),
     stale: item.aiState?.galleryStale ?? null,
     warnings: unprovenFindings(entries),
   };
@@ -216,12 +214,11 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
   const lot = await tx.lot.findUnique({ where: { id: lotId }, include: { members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, select: { inventoryItemId: true } } } });
   if (!lot) return { source: "all", pictures: [] };
   const itemIds = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
-  const [display, displayCrops, assets, entries, items] = await Promise.all([
+  const [display, displayCrops, assets, entries] = await Promise.all([
     tx.lotDisplayAsset.findMany({ where: { lotId } }),
     tx.lotDisplayCrop.findMany({ where: { lotId } }),
     tx.photoAsset.findMany({ where: { inventoryItemId: { in: itemIds }, deletedAt: null }, select: { id: true, inventoryItemId: true, category: true, sortOrder: true } }),
     tx.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: itemIds } }, include: { crop: { select: { id: true, sourceAssetId: true, removedAt: true } } } }),
-    tx.inventoryItem.findMany({ where: { id: { in: itemIds } }, select: { id: true, reviewStatus: true, aiState: { select: { galleryTouchedAt: true } } } }),
   ]);
   const bookOrder = new Map(itemIds.map((id, i) => [id, i]));
   const catOrder = new Map(PHOTO_CATEGORIES.map((c, i) => [c as string, i]));
@@ -246,7 +243,8 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
     return { source: "lot", pictures: mainFirst(merged) };
   }
 
-  const inForce = new Set(items.filter((i) => i.aiState?.galleryTouchedAt || i.reviewStatus === "APPROVED").map((i) => i.id).filter((id) => entries.some((e) => e.inventoryItemId === id && e.selected)));
+  // a book with chosen pictures (the AI's or a person's) shows them; one without any shows all its photos
+  const inForce = new Set(entries.filter((e) => e.selected).map((e) => e.inventoryItemId));
   const out: EffectivePicture[] = [];
   let source: EffectiveGallery["source"] = "all";
   for (const itemId of itemIds) {

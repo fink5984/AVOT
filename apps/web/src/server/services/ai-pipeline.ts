@@ -48,8 +48,8 @@ export async function researchStep(ctx: RunContext, settings: ResolvedAiSettings
 
 export async function marketStep(ctx: RunContext, settings: ResolvedAiSettings, result: AnalysisResult): Promise<MarketRecord> {
   const id = identificationFrom(result);
-  await ctx.progress("market");
   const market = settings.pipeline.market;
+  if (market.enabled && settings.research.enabled) await ctx.progress("market");
   const out = await ctx.stage("market", hashOf([id, market, settings.research]), () =>
     runMarketResearch({ organizationId: ctx.run.organizationId, itemId: ctx.run.inventoryItemId, cfg: settings.cfg, research: settings.research, market, identification: id, meter: searchMeter(ctx, "market") }),
   );
@@ -99,7 +99,9 @@ export async function composeStep(a: ComposeArgs): Promise<ComposedPipeline> {
   });
   ctx.research = research;
   const market = await marketStep(ctx, settings, result);
-  if (market.status !== "completed") partial.push(`מחקר מחירים: ${market.reason ?? "לא הושלם"}`);
+  // switched off in the settings is a choice, not a missing part
+  const priced = settings.pipeline.market.enabled && settings.research.enabled;
+  if (priced && market.status !== "completed") partial.push(`מחקר מחירים: ${market.reason ?? "לא הושלם"}`);
 
   const facts = visualFacts(result, a.sent);
   for (const i of facts.images) i.category = a.categoryOfAsset.get(i.assetId) ?? "";
@@ -171,7 +173,8 @@ export async function composeStep(a: ComposeArgs): Promise<ComposedPipeline> {
   for (const v of research.requiresVerification.slice(0, 4)) result.requiresReview.push({ field: "research", reason: `מחקר חיצוני - נדרש אימות אנושי: ${v}` });
   if (research.status === "failed" || (research.status === "skipped" && settings.research.enabled)) result.warnings.push(`המחקר החיצוני לא בוצע: ${research.reason ?? "סיבה לא ידועה"}`);
 
-  const estimate = guardEstimate({ ...composed.valuation, confidence: composed.valuation.confidence }, market.comparables, cc.currency);
+  // without the research and without a sale of our own there is nothing an estimate could rest on
+  const estimate = priced || market.comparables.length ? guardEstimate({ ...composed.valuation, confidence: composed.valuation.confidence }, market.comparables, cc.currency) : null;
   const cropKeys = new Set(facts.crops.filter((c) => composed!.crops.some((x) => x.key === c.key && x.forGallery)).map((c) => c.key));
   const gallery = guardGallery(composed.gallery, facts, cropKeys);
   for (const m of gallery.missingEvidence) result.requiresReview.push({ field: "images", reason: `חסרה תמונה שמוכיחה: ${m}` });

@@ -35,7 +35,8 @@ export function BookMedia({ itemId, source, stamp }: { itemId: string; /** the p
 
   // while something is still being prepared look again
   // (a finished analysis keeps writing its gallery, close-ups and cover for a moment)
-  const busy = !!data && (data.aiActive || data.finalize?.status === "PENDING" || data.design.design?.status === "PENDING" || (data.run?.pipeline === true && data.run.status === "COMPLETED" && !!data.run.progress && !["done", "partial"].includes(data.run.progress.stage)));
+  const preparing = !!data && (data.aiActive || (data.run?.pipeline === true && data.run.status === "COMPLETED" && !!data.run.progress && !["done", "partial"].includes(data.run.progress.stage)));
+  const busy = preparing || (!!data && (data.finalize?.status === "PENDING" || data.design.design?.status === "PENDING"));
   useEffect(() => {
     if (!busy) return;
     const timer = setInterval(() => document.visibilityState === "visible" && void load(), 4000);
@@ -63,12 +64,12 @@ export function BookMedia({ itemId, source, stamp }: { itemId: string; /** the p
       {tab !== "source" && (
         <div className="card space-y-3 px-5 py-4">
           {tab === "crops" && <CropsTab itemId={itemId} crops={data.crops} photos={data.gallery.pictures} canEdit={data.canEdit} onChanged={load} />}
-          {tab === "catalog" && <GalleryTab itemId={itemId} gallery={data.gallery} canEdit={data.canEdit} onSaved={load} />}
+          {tab === "catalog" && <GalleryTab itemId={itemId} gallery={data.gallery} canEdit={data.canEdit} onSaved={load} preparing={preparing} />}
           {tab === "cover" && (
             <>
               {data.stale.design && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">{data.stale.design}: מומלץ לבדוק את העיצוב</p>}
               {data.lot && <p className="text-[12px] text-muted">הספר נמצא בקטלוג (פריט <span className="num">{data.lot.lotNumber}</span>): העיצוב של הלוט, עם מספר הלוט, נערך בדף הפריט בקטלוג.</p>}
-              <DesignStudio url={`/api/inventory/${itemId}/design`} initial={data.design} canEdit={data.canEdit} onChanged={load} />
+              <DesignStudio url={`/api/inventory/${itemId}/design`} initial={data.design} canEdit={data.canEdit} onChanged={load} preparing={preparing} />
             </>
           )}
         </div>

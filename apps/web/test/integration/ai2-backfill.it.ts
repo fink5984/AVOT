@@ -1,4 +1,4 @@
-/* Completing an older (pre AI 2.0), approved book: only what is missing, never the published text or gallery. */
+/* Completing an older (pre AI 2.0), approved book: only what is missing, never the published text. */
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -98,7 +98,7 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     expect(fake.requests).toHaveLength(0);
   });
 
-  it("apply: fills what is missing; the text, approval, price and published gallery are unchanged", async () => {
+  it("apply: fills what is missing; the text, approval and price are unchanged, the chosen pictures are in force", async () => {
     const before = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
     const catalog = await createCatalog(ctx.admin, { auctionHouseId: ctx.house.id, number: `B${Date.now() % 100000}`, name: "ישן" });
     const lot = await assignToCatalog(ctx.admin, itemId, { catalogId: catalog.id });
@@ -116,8 +116,10 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     expect((await itemCrops(ctx.org.id, itemId)).map((c) => c.kind)).toEqual(["stamp"]);
     const gallery = await getItemGallery(ctx.org.id, itemId);
     expect(gallery.hasRecommendation).toBe(true);
-    expect(gallery.pictures.some((p) => p.selected)).toBe(false);
-    expect(await effectiveLotGallery(lot.id)).toEqual(publishedBefore);
+    // no approval step: what was chosen is the catalog gallery, for the lot too
+    expect(gallery.pictures.some((p) => p.selected)).toBe(true);
+    expect(publishedBefore.source).toBe("all");
+    expect((await effectiveLotGallery(lot.id)).source).toBe("book");
     const valuation = await db.itemValuation.findFirstOrThrow({ where: { inventoryItemId: itemId } });
     expect(valuation).toMatchObject({ status: "INSUFFICIENT", source: "BACKFILL", low: null, opening: null });
     const design = (await findDesign(ctx.org.id, itemId, null))!;

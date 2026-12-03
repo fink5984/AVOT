@@ -13,6 +13,7 @@ import { requestAnalysis, runAnalysis, getAiState } from "@/server/services/ai-a
 import { approveReview } from "@/server/services/item-review";
 import { updateItem } from "@/server/services/inventory";
 import { setProviderOverride } from "@/server/ai/providers";
+import { savePipelineSettings } from "@/server/ai/settings";
 import { setWebSearchOverride, type WebSearchRequest } from "@/server/ai/research-providers";
 import { setLinkProbeOverride } from "@/server/ai/research-links";
 import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
@@ -225,7 +226,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     // the duplicate was dropped, the cover added, the signature close-up is evidence
     expect(chosen.filter((p) => p.type === "photo")).toHaveLength(3);
     expect(chosen.some((p) => p.cropId === signature.id)).toBe(true);
-    expect(gallery.inForce).toBe(false); // nothing changes for exports until approval or a person's edit
+    expect(gallery.inForce).toBe(true); // the AI's choice is the catalog gallery at once, without an approval step
 
     const design = (await findDesign(ctx.org.id, item.id, null))!;
     expect(design.status).toBe("PREVIEW");
@@ -325,6 +326,26 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const report = await categoryReport(ctx.org.id);
     expect(report.find((r) => r.category === "הלכה")!.items).toBe(1);
   }, 180_000);
+
+  it("the price research switched off: no search, no estimate, and the book is not marked as partial", async () => {
+    await savePipelineSettings(ctx.admin, { market: { enabled: false } });
+    const searched: string[] = [];
+    setWebSearchOverride(async (req) => {
+      searched.push(req.schemaName);
+      return search(req);
+    });
+    try {
+      const item = await newBook();
+      const run = await analyse(item.id);
+      expect(run.status).toBe("COMPLETED");
+      expect((run.progress as { stage: string }).stage).toBe("done");
+      expect(searched).not.toContain("market_comparables");
+      expect(await latestItemValuation(ctx.org.id, item.id)).toBeNull();
+    } finally {
+      setWebSearchOverride(search);
+      await savePipelineSettings(ctx.admin, {});
+    }
+  }, 120_000);
 
   it("a failure late in the run keeps what was paid for: the retry reuses the finished stages", async () => {
     const item = await newBook();

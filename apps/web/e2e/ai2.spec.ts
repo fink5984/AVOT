@@ -30,7 +30,7 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await page.goto(`/inventory/${id}`);
   const ai = page.locator("button[data-ai-status]");
   await ai.click();
-  await expect(page.getByTestId("ai-activity")).toBeVisible();
+  // the progress panel is shown only while it runs: against the fake model the run may end before it is seen
   await expect(ai).toHaveAttribute("data-ai-status", "COMPLETED", { timeout: 120_000 });
 
   const prep = page.getByTestId("catalog-prep");
@@ -57,8 +57,12 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await shot(page, "03-gallery", "[data-testid=book-media]");
   // remove one picture and save: the person's choice is kept
   await gallery.locator("[data-testid=gallery-picture]").nth(3).getByRole("button", { name: "הסרה מהגלריה" }).click();
-  await gallery.getByRole("button", { name: "שמירת הגלריה" }).click();
+  // saved at once, with nothing to approve; the other photos stay folded away until asked for
   await expect(gallery.locator("[data-testid=gallery-picture][data-selected=true]")).toHaveCount(4);
+  await expect(gallery.getByTestId("gallery-rest")).toHaveCount(0);
+  await gallery.getByRole("button", { name: /הוספת תמונות/ }).click();
+  await expect(gallery.getByTestId("gallery-rest")).toBeVisible();
+  await expect(gallery.getByRole("button", { name: /אישור|אימוץ|שמירת/ })).toHaveCount(0);
 
   await mediaTab(/תקריבים/).click();
   await expect(media.getByTestId("crop-card")).toHaveCount(2);

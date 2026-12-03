@@ -35,7 +35,7 @@ export async function analysisFindings(itemId: string): Promise<{ text: string; 
  * The director's catalog pictures, in its order, over the recommendation in force: a picture that proves a finding, the
  * cover and the title page stay even when it left them out. A person's own gallery is never changed (writeAiGallery).
  */
-export async function writeDirectedGallery(organizationId: string, itemId: string, chosen: Direction["gallery"], opts: { recommendationOnly?: boolean } = {}) {
+export async function writeDirectedGallery(organizationId: string, itemId: string, chosen: Direction["gallery"]) {
   if (!chosen.length) return;
   const [entries, essential] = await Promise.all([
     db.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId }, orderBy: { aiSortOrder: "asc" } }),
@@ -47,7 +47,7 @@ export async function writeDirectedGallery(organizationId: string, itemId: strin
     if (e.assetId && picks.some((p) => p.assetId === e.assetId)) continue;
     if (evidenceOf(e).length || (e.assetId && essential.some((a) => a.id === e.assetId))) picks.push({ assetId: e.assetId, cropId: e.cropId, reason: e.reason ?? "ראיה לממצא", evidenceFor: evidenceOf(e) });
   }
-  await db.$transaction((tx) => writeAiGallery(tx, organizationId, itemId, picks, { assetId: chosen[0]!.assetId }, opts), { timeout: 60_000 });
+  await db.$transaction((tx) => writeAiGallery(tx, organizationId, itemId, picks, { assetId: chosen[0]!.assetId }), { timeout: 60_000 });
 }
 
 /**
@@ -78,7 +78,7 @@ export async function runDirectionJob(job: Job) {
       { seedKey: itemId, shuffle: Math.floor(Date.now() / 1000) % 100_000, families: settings.pipeline.design.families, languages: was?.languages ?? settings.pipeline.design.languages, profile: was?.profile ?? settings.pipeline.design.profile, branding: was?.branding ?? { strip: true, logo: subject.isAvot } },
     );
     await db.itemDesign.update({ where: { id: designId }, data: { plan: asJson(plan), aiPlan: asJson(plan), planSource: "AI", plainChosen: false, updatedAt: new Date() } });
-    await writeDirectedGallery(organizationId, itemId, direction.gallery, { recommendationOnly: subject.approved }).catch((err) => log.warn("directed gallery not saved", { itemId, err }));
+    await writeDirectedGallery(organizationId, itemId, direction.gallery).catch((err) => log.warn("directed gallery not saved", { itemId, err }));
     await settle(null);
     await renderPreview(designId);
   } catch (err) {

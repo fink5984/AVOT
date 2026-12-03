@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -16,20 +16,28 @@ type Picture = ItemGalleryView["pictures"][number];
 const keyOf = (p: { assetId: string | null; cropId: string | null }) => (p.cropId ? `c:${p.cropId}` : `a:${p.assetId}`);
 const refOf = (k: string) => (k.startsWith("c:") ? { cropId: k.slice(2) } : { assetId: k.slice(2) });
 
-export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: string; gallery: ItemGalleryView; canEdit: boolean; onSaved: () => void }) {
+/*
+ * The book's catalog pictures. What the AI chose is already in the catalog: there is nothing to approve. A person adds or
+ * removes pictures and every change is saved at once; the other photos stay folded away until asked for.
+ */
+export function GalleryTab({ itemId, gallery, canEdit, onSaved, preparing }: { itemId: string; gallery: ItemGalleryView; canEdit: boolean; onSaved: () => void; /** the AI is still preparing the book */ preparing?: boolean }) {
   const toast = useToast();
   const initial = useMemo(() => gallery.pictures.filter((p) => p.selected).sort((a, b) => a.sortOrder - b.sortOrder).map(keyOf), [gallery]);
   const initialMain = useMemo(() => gallery.pictures.find((p) => p.isMain && p.selected), [gallery]);
   const [selected, setSelected] = useState<string[]>(initial);
   const [main, setMain] = useState<string | null>(initialMain ? keyOf(initialMain) : null);
   const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
+  // saves run one after another; the server's answer is read back only after the last one
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const waiting = useRef(0);
   useEffect(() => {
+    if (waiting.current) return;
     setSelected(initial);
     setMain(initialMain ? keyOf(initialMain) : null);
   }, [initial, initialMain]);
 
   const byKey = useMemo(() => new Map(gallery.pictures.map((p) => [keyOf(p), p])), [gallery]);
-  const dirty = selected.join() !== initial.join() || (initialMain ? keyOf(initialMain) : null) !== main;
   // findings that no chosen picture proves (a warning, never a block)
   const unproven = useMemo(() => {
     const all = new Map<string, string>();
@@ -41,11 +49,35 @@ export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: stri
     return [...all].filter(([k]) => !shown.has(k)).map(([, label]) => label);
   }, [gallery, selected]);
 
+  const write = (request: () => Promise<unknown>, done?: string) => {
+    waiting.current++;
+    setSaving(true);
+    queue.current = queue.current.then(async () => {
+      try {
+        await request();
+        if (done) toast.success(done);
+      } catch (e) {
+        toast.error(errorMessage(e));
+      } finally {
+        if (--waiting.current === 0) {
+          setSaving(false);
+          onSaved();
+        }
+      }
+    });
+  };
+  const save = (next: string[], nextMain: string | null) => {
+    setSelected(next);
+    setMain(nextMain);
+    write(() => api(`/api/inventory/${itemId}/gallery`, { method: "PUT", json: { selected: next.map(refOf), main: nextMain && next.includes(nextMain) ? refOf(nextMain) : null } }));
+  };
+  const reset = () => write(() => api(`/api/inventory/${itemId}/gallery`, { method: "DELETE" }), "הגלריה חזרה לבחירת ה-AI");
+
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const onDragEnd = (e: DragEndEvent) => {
     const over = e.over?.id;
     if (!over || over === e.active.id) return;
-    setSelected((s) => arrayMove(s, s.indexOf(String(e.active.id)), s.indexOf(String(over))));
+    save(arrayMove(selected, selected.indexOf(String(e.active.id)), selected.indexOf(String(over))), main);
   };
 
   const toggle = (k: string) => {
@@ -53,41 +85,15 @@ export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: stri
       const p = byKey.get(k)!;
       const lost = p.evidenceFor.filter((e) => !gallery.pictures.some((o) => keyOf(o) !== k && selected.includes(keyOf(o)) && o.evidenceFor.some((x) => x.key === e.key)));
       if (lost.length) toast.warning("זו התמונה היחידה בגלריה שמוכיחה ממצא", { detail: lost.map((l) => l.label).join(" · ") });
-      setSelected(selected.filter((x) => x !== k));
-      if (main === k) setMain(null);
-    } else setSelected([...selected, k]);
-  };
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      await api(`/api/inventory/${itemId}/gallery`, { method: "PUT", json: { selected: selected.map(refOf), main: main ? refOf(main) : null } });
-      toast.success("הגלריה נשמרה");
-      onSaved();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const reset = async () => {
-    setSaving(true);
-    try {
-      await api(`/api/inventory/${itemId}/gallery`, { method: "DELETE" });
-      toast.success("הגלריה אופסה לבחירת ה-AI");
-      onSaved();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+      save(selected.filter((x) => x !== k), main === k ? null : main);
+    } else save([...selected, k], main);
   };
 
   const chosen = selected.map((k) => byKey.get(k)!).filter(Boolean);
   const rest = gallery.pictures.filter((p) => !selected.includes(keyOf(p)));
   const move = (k: string, by: number) => {
     const at = selected.indexOf(k);
-    if (at + by >= 0 && at + by < selected.length) setSelected(arrayMove(selected, at, at + by));
+    if (at + by >= 0 && at + by < selected.length) save(arrayMove(selected, at, at + by), main);
   };
   const card = (p: Picture) => {
     const k = keyOf(p);
@@ -104,10 +110,7 @@ export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: stri
         canEdit={canEdit}
         onToggle={() => toggle(k)}
         onMove={at >= 0 ? (by) => move(k, by) : undefined}
-        onMain={() => {
-          if (!selected.includes(k)) setSelected([k, ...selected]);
-          setMain(k);
-        }}
+        onMain={() => save(selected.includes(k) ? selected : [k, ...selected], k)}
       />
     );
   };
@@ -117,36 +120,23 @@ export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: stri
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[13px] font-semibold">
           בקטלוג <span className="num text-muted">({chosen.length})</span>
+          {saving && <span className="ms-2 text-[12px] font-normal text-muted">שומר...</span>}
         </h3>
         {canEdit && (
           <div className="flex flex-wrap gap-2">
-            {gallery.hasRecommendation && initial.length > 0 && (
+            {gallery.hasRecommendation && gallery.editedByPerson && (
               <Button size="sm" variant="ghost" onClick={reset} disabled={saving}>
-                איפוס לבחירת ה-AI
+                חזרה לבחירת ה-AI
               </Button>
             )}
-            {(dirty || (initial.length > 0 && !gallery.editedByPerson)) && (
-            <Button size="sm" variant="primary" onClick={save} loading={saving} disabled={!dirty && gallery.editedByPerson}>
-              {dirty ? "שמירת הגלריה" : "אישור הגלריה"}
-            </Button>
+            {rest.length > 0 && (
+              <Button size="sm" icon={adding ? undefined : <Plus />} aria-expanded={adding} onClick={() => setAdding((x) => !x)}>
+                {adding ? "סגירה" : `הוספת תמונות (${rest.length})`}
+              </Button>
             )}
           </div>
         )}
       </div>
-      {/* a recommendation nobody took yet: say so plainly instead of an empty "for the catalog" */}
-      {canEdit && gallery.hasRecommendation && !initial.length && !dirty && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-info-soft px-3 py-2 text-[12.5px]" data-testid="gallery-recommendation">
-          <span>
-            ה-AI ממליץ על {gallery.pictures.filter((p) => p.aiSelected).length} תמונות. הן עדיין לא נבחרו: בספר שכבר אושר שום דבר לא משתנה בקטלוג בלי אישור, ובינתיים מוצגות בו כל התמונות.
-          </span>
-          <Button size="sm" variant="primary" onClick={reset} disabled={saving}>
-            אימוץ ההמלצה
-          </Button>
-        </div>
-      )}
-      {(initial.length > 0 || !gallery.hasRecommendation) && <p className="text-[12px] text-muted">
-        {gallery.inForce && initial.length ?"הגלריה הזו תשמש בקטלוג (לוט עם בחירות משלו שומר עליהן)." : "המלצה בלבד: כל עוד לא נשמרה כאן או שהספר לא אושר, הקטלוג מציג את כל התמונות."} הסרה מהגלריה אינה מוחקת תמונה.
-      </p>}
       {gallery.stale && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">{gallery.stale}</p>}
       {chosen.length > 0 && unproven.length > 0 && (
         <p className="flex items-start gap-2 rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" data-testid="gallery-unproven">
@@ -160,12 +150,14 @@ export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: stri
             {chosen.map(card)}
           </ul>
         </SortableContext>
-        {!chosen.length && <p className="rounded-md border border-dashed border-rule-strong py-6 text-center text-[13px] text-muted">עדיין לא נבחרו תמונות לקטלוג. מוסיפים מהרשימה שלמטה.</p>}
-        {rest.length > 0 && (
+        {!chosen.length && (
+          <p className="rounded-md border border-dashed border-rule-strong py-6 text-center text-[13px] text-muted">
+            {preparing ? "ה-AI עדיין מכין את הספר: התמונות לקטלוג יופיעו כאן בעוד רגע." : "לא נבחרו תמונות: הקטלוג מציג את כל תמונות הספר."}
+          </p>
+        )}
+        {adding && rest.length > 0 && (
           <>
-            <h3 className="border-t border-rule pt-3 text-[13px] font-semibold">
-              להוספה לקטלוג <span className="num text-muted">({rest.length})</span>
-            </h3>
+            <h3 className="border-t border-rule pt-3 text-[13px] font-semibold">שאר תמונות הספר</h3>
             <SortableContext items={[]} strategy={rectSortingStrategy}>
               <ul className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5" data-testid="gallery-rest">
                 {rest.map(card)}
@@ -189,7 +181,7 @@ function PictureCard({ id, p, sortable, order, selected, isMain, canEdit, onTogg
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={p.thumbUrl} alt={label} className="size-full object-contain" loading="lazy" draggable={false} />
         </div>
-        {selected && order >= 0 && <span className="num absolute start-1.5 top-1.5 rounded bg-ink px-1.5 text-[11px] font-semibold leading-5 text-paper">{order + 1}</span>}
+        {selected && order >= 0 && <span className="num absolute right-1.5 top-1.5 rounded bg-ink px-1.5 text-[11px] font-semibold leading-5 text-paper">{order + 1}</span>}
         {canEdit && (
           <button type="button" onClick={onToggle} className={cn("absolute end-1.5 top-1.5 flex size-6 items-center justify-center rounded-md shadow-card ring-1 ring-black/5", selected ? "bg-paper/90 text-ink" : "bg-ink text-paper")} aria-label={selected ? "הסרה מהגלריה" : "הוספה לגלריה"} title={selected ? "הסרה מהקטלוג" : "הוספה לקטלוג"}>
             {selected ? <Minus className="size-3.5" aria-hidden /> : <Plus className="size-3.5" aria-hidden />}

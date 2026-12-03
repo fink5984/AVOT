@@ -28,8 +28,9 @@ import type { PipelineOutputs } from "./ai-outputs";
 
 /*
  * Completing what older books are missing - one capability at a time, from what already exists, and a focused model call
- * only when it cannot be derived. Never re-analyses a whole book, never changes a title, description, price, approval or
- * a published gallery: everything new is a recommendation. Used by scripts/ai-backfill.ts (dry run by default).
+ * only when it cannot be derived. Never re-analyses a whole book, never changes a title, description, price or
+ * approval. The catalog pictures it chooses are in force at once; a gallery a person edited is kept. Used by
+ * scripts/ai-backfill.ts (dry run by default).
  */
 
 export const CAPABILITIES = ["categories", "valuation", "gallery", "crops", "design", "finalize"] as const;
@@ -262,7 +263,7 @@ async function fillValuation(organizationId: string, itemId: string, settings: R
   await db.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { valuationStale: null } });
 }
 
-async function fillGallery(organizationId: string, itemId: string, approved: boolean) {
+async function fillGallery(organizationId: string, itemId: string) {
   const basis = await basisOf(itemId);
   const assets = await db.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true, category: true } });
   const assetOf = (imageId: string) => basis.images.get(imageId.replace(/-(top|bottom)$/, ""))?.assetId ?? null;
@@ -288,7 +289,7 @@ async function fillGallery(organizationId: string, itemId: string, approved: boo
   }
   picks.sort((x, y) => sorted.findIndex((a) => a.id === x.assetId) - sorted.findIndex((a) => a.id === y.assetId));
   const main = sorted.find((a) => a.category === "TITLE_PAGE") ?? sorted[0];
-  await db.$transaction((tx) => writeAiGallery(tx, organizationId, itemId, picks, main ? { assetId: main.id } : null, { recommendationOnly: approved }), { timeout: 60_000 });
+  await db.$transaction((tx) => writeAiGallery(tx, organizationId, itemId, picks, main ? { assetId: main.id } : null), { timeout: 60_000 });
 }
 
 async function fillCrops(organizationId: string, itemId: string, settings: ResolvedAiSettings, meter: Meter, limits: BackfillLimits) {
@@ -379,8 +380,8 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   } catch (err) {
     log.warn("backfill cover director failed, using the stored close-ups", { itemId, err });
   }
-  // the catalog pictures it chose, from the photos themselves (a recommendation only, for an approved book)
-  await writeDirectedGallery(organizationId, itemId, directed.gallery, { recommendationOnly: subject.approved }).catch((err) => log.warn("backfill directed gallery not saved", { itemId, err }));
+  // the catalog pictures it chose, from the photos themselves
+  await writeDirectedGallery(organizationId, itemId, directed.gallery).catch((err) => log.warn("backfill directed gallery not saved", { itemId, err }));
   const { ids: found, created } = await addFinds(organizationId, itemId, directed.finds);
   const pictures = await designPictures(organizationId, subject.itemIds);
   const known = new Set(pictures.map((p) => p.ref));
@@ -467,7 +468,7 @@ export async function backfillItem(organizationId: string, plan: ItemPlan, meter
     try {
       await db.itemAiState.upsert({ where: { inventoryItemId: plan.itemId }, create: { inventoryItemId: plan.itemId, organizationId }, update: {} });
       if (capability === "categories") await fillCategories(organizationId, plan.itemId, settings, meter, limits);
-      else if (capability === "gallery") await fillGallery(organizationId, plan.itemId, plan.approved);
+      else if (capability === "gallery") await fillGallery(organizationId, plan.itemId);
       else if (capability === "crops") await fillCrops(organizationId, plan.itemId, settings, meter, limits);
       else if (capability === "valuation") await fillValuation(organizationId, plan.itemId, settings, meter, limits);
       else if (capability === "design") await fillDesign(organizationId, plan.itemId, settings, meter, limits);
