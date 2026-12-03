@@ -30,6 +30,7 @@ import { SEARCH_PRICE_USD } from "@/server/ai/research-core";
 import { DEFAULT_CATEGORIES } from "@/server/services/categories";
 import { PIPELINE_DEFAULTS } from "@/server/ai/pipeline-settings";
 import { cutCrop } from "@/server/services/crops";
+import { ellipsePad, roomyBox } from "@/server/services/designs";
 import { verifyCopy } from "@/server/design/content";
 import { makePlan, type PlanPicture } from "@/server/design/plan";
 import { brandMarks, closeRenderer, renderCover } from "@/server/design/render";
@@ -164,6 +165,7 @@ describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR)("AI 2.0 live check", () => {
       return { uri: `data:image/jpeg;base64,${r.data.toString("base64")}`, width: r.info.width, height: r.info.height, paper: "#d9ccb0", isCrop };
     };
     let n = 0;
+    const shapes = new Map(designMagnifiers(composed.design.magnify, facts).map((m) => [m.key, m.shape]));
     for (const img of facts.images) {
       const ref = `a:${uuid(++n)}`;
       refOf.set(img.id, ref);
@@ -175,7 +177,10 @@ describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR)("AI 2.0 live check", () => {
       refOf.set(c.key, ref);
       const cut = await cutCrop(originals.get(c.imageId)!, 0, c.box);
       fs.writeFileSync(path.join(out, `crop-${c.key}-${c.kind}.jpg`), cut.data);
-      pictures.set(ref, await embed(cut.data, true));
+      // the cover shows a close-up the way services/designs.ts cuts it: room around the area, or grown to fit an ellipse
+      const grown = shapes.get(c.key) === "rect" ? null : ellipsePad(c.box);
+      const shown = shapes.has(c.key) ? await cutCrop(originals.get(c.imageId)!, 0, grown ?? roomyBox(c.box)) : cut;
+      pictures.set(ref, { ...(await embed(shown.data, true)), padded: !!grown });
       planPictures.push({ ref, role: c.kind, isCrop: true });
     }
     const captions: DesignCopy["captions"] = {};
