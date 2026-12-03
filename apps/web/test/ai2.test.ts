@@ -1,0 +1,238 @@
+/* AI 2.0, the pure parts: queue order, model budgets, boxes, gallery guard, estimate guard, cover text verification, plan and HTML. */
+import { describe, expect, it } from "vitest";
+import { effectivePriority, laneOf, PRIORITY, concurrencyFromEnv } from "@/server/jobs/lanes";
+import { budgetsFor, capabilitiesFor, imageTokens } from "@/server/ai/capabilities";
+import { guardCategories, guardGallery, iou, unzoom, validBox, visualFacts } from "@/server/ai/composition";
+import { guardEstimate, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "@/server/ai/valuation";
+import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, yearConflict, yearsIn } from "@/server/design/content";
+import { makePlan, planSchema, type PlanPicture } from "@/server/design/plan";
+import { buildHtml, type EmbeddedPicture } from "@/server/design/html";
+import { emptyCopy, type DesignCopy } from "@/server/design/types";
+import { resolvePipelineSettings } from "@/server/ai/pipeline-settings";
+import type { AnalysisResult } from "@/server/ai/schema";
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+describe("queue order", () => {
+  const at = (min: number) => new Date(Date.now() - min * 60_000);
+  it("lanes keep a focused fix apart from book analyses", () => {
+    expect(laneOf("AI_REWRITE")).toBe("interactive");
+    expect(laneOf("AI_ANALYZE")).toBe("analysis");
+    expect(laneOf("PROCESS_FINAL")).toBe("image");
+    expect(laneOf("DESIGN_RENDER")).toBe("render");
+  });
+  it("urgency first; waiting raises low priority work but never above a focused fix", () => {
+    const fresh = (priority: number) => effectivePriority({ type: "AI_ANALYZE", priority, runAfter: at(0) });
+    expect(fresh(PRIORITY.manualAnalysis)).toBeGreaterThan(fresh(PRIORITY.autoAnalysis));
+    expect(fresh(PRIORITY.autoAnalysis)).toBeGreaterThan(fresh(PRIORITY.backfill));
+    const oldBackfill = effectivePriority({ type: "AI_ANALYZE", priority: PRIORITY.backfill, runAfter: at(600) });
+    expect(oldBackfill).toBeGreaterThan(fresh(PRIORITY.autoAnalysis));
+    expect(oldBackfill).toBeLessThan(PRIORITY.focusedFix);
+  });
+  it("concurrency comes from the environment within bounds", () => {
+    expect(concurrencyFromEnv({}).analysis).toBe(4);
+    expect(concurrencyFromEnv({ JOB_CONCURRENCY_ANALYSIS: "7", JOB_CONCURRENCY_INTERACTIVE: "99" })).toMatchObject({ analysis: 7, interactive: 2 });
+  });
+});
+
+describe("model budgets", () => {
+  it("no arbitrary 16-image / 14MB limit for a capable model; 64k output; a high input budget", () => {
+    const g = budgetsFor(capabilitiesFor("gemini", "gemini-3-flash-preview"));
+    expect(g.maxImages).toBeGreaterThanOrEqual(50);
+    expect(g.maxOutputTokens).toBe(64_000);
+    expect(g.maxInputTokens).toBeGreaterThanOrEqual(500_000);
+    expect(g.filesApi).toBe(true);
+    const o = budgetsFor(capabilitiesFor("openai", "gpt-5.4-mini"));
+    expect(o.maxInputTokens).toBe(400_000 - 64_000 - 4_000);
+  });
+  it("an unknown model stays conservative; explicit settings and environment win", () => {
+    expect(budgetsFor(capabilitiesFor("openai", "some-new-model"))).toMatchObject({ maxImages: 16, maxOutputTokens: 16_000 });
+    expect(budgetsFor(capabilitiesFor("gemini", "gemini-3.8-flash"), { maxImagesPerRequest: 2 }, { maxImagesPerRequest: 9 }).maxImages).toBe(2);
+    expect(budgetsFor(capabilitiesFor("gemini", "gemini-3.8-flash"), {}, { maxImagesPerRequest: 9 }).maxImages).toBe(9);
+  });
+  it("image tokens", () => {
+    expect(imageTokens("gemini", { width: 4000, height: 3000, detail: "high" })).toBe(1120);
+    expect(imageTokens("openai", { width: 1024, height: 1024, detail: "auto" })).toBe(Math.ceil(1024 * 1.2));
+  });
+  it("stored settings that are partial or broken fall back to defaults", () => {
+    expect(resolvePipelineSettings({ gallery: { targetMin: 9 } }, {}).gallery).toMatchObject({ targetMin: 9, targetMax: 12 });
+    expect(resolvePipelineSettings({ limits: { requestsPerMinute: "x" } }, {}).limits.requestsPerMinute).toBe(120);
+    expect(resolvePipelineSettings(null, { BOOK_AI_PIPELINE: "1" }).enabled).toBe(false);
+  });
+});
+
+describe("boxes and the gallery guard", () => {
+  it("only relative boxes are accepted: pixels and 0..1000 are rejected, never guessed", () => {
+    expect(validBox({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
+    expect(validBox({ x: 100, y: 200, w: 300, h: 40 })).toBeNull();
+    expect(validBox({ x: 120, y: 5, w: 900, h: 900 })).toBeNull();
+    expect(validBox({ x: 0.5, y: 0.5, w: 0.001, h: 0.2 })).toBeNull();
+    expect(validBox({ x: 0.9, y: 0.9, w: 0.5, h: 0.5 })).toEqual({ x: 0.9, y: 0.9, w: 0.1, h: 0.1 });
+  });
+  it("a box given on a zoomed half is mapped onto the full image", () => {
+    const bottom = { x: 0, y: 0.45, w: 1, h: 0.55 };
+    expect(unzoom({ x: 0.2, y: 0, w: 0.4, h: 0.5 }, bottom)).toEqual({ x: 0.2, y: 0.45, w: 0.4, h: 0.275 });
+    expect(unzoom({ x: 0.2, y: 0.3, w: 0.4, h: 0.5 }, null)).toEqual({ x: 0.2, y: 0.3, w: 0.4, h: 0.5 });
+    expect(iou({ x: 0, y: 0, w: 1, h: 1 }, { x: 0, y: 0, w: 1, h: 1 })).toBe(1);
+  });
+  const sent = [
+    { id: "img-01", assetId: "A", zoomOf: null, zoomBox: null },
+    { id: "img-02", assetId: "B", zoomOf: null, zoomBox: null },
+    { id: "img-02-top", assetId: "B", zoomOf: "img-02", zoomBox: { x: 0, y: 0, w: 1, h: 0.55 } },
+    { id: "img-03", assetId: "C", zoomOf: null, zoomBox: null },
+  ];
+  const result = {
+    imagesReviewed: [
+      { imageId: "img-01", shows: "כריכה", usable: true, role: "cover", quality: "good" },
+      { imageId: "img-02", shows: "שער", usable: true, role: "title_page", quality: "good" },
+      { imageId: "img-03", shows: "חתימה", usable: true, role: "signature", quality: "acceptable" },
+    ],
+    findings: [
+      { kind: "signature", imageIds: ["img-03"], transcription: "פלוני", reading: "probable", importance: "main", region: { imageId: "img-02-top", x: 0.1, y: 0.5, w: 0.2, h: 0.1 } },
+      { kind: "stamp", imageIds: ["img-99"], transcription: "חותמת", reading: "uncertain", importance: "secondary", region: null },
+    ],
+    cropCandidates: [{ imageId: "img-02", kind: "signature", x: 0.1, y: 0.275, w: 0.2, h: 0.055, caption: null, reason: null, confidence: "high" }],
+  } as unknown as AnalysisResult;
+  it("keys, zoom mapping and merging of the same area; findings without a real image are visible", () => {
+    const facts = visualFacts(result, sent);
+    expect(facts.findings.map((f) => f.key)).toEqual(["f1", "f2"]);
+    expect(facts.crops).toHaveLength(1); // the finding's box and the candidate are the same area
+    expect(facts.crops[0]).toMatchObject({ imageId: "img-02", assetId: "B", box: { x: 0.1, y: 0.275, w: 0.2, h: 0.055 }, findingKey: "f1" });
+    const g = guardGallery({ images: [{ id: "img-99", reason: "x", evidenceFor: [] }, { id: "img-01", reason: "כריכה", evidenceFor: [] }], main: "img-99", missingEvidence: [] }, facts, new Set());
+    // invented ids dropped, the title page added, the signature's picture added as evidence, the stamp reported as unproven
+    expect(g.items.map((i) => i.ref).sort()).toEqual(["img-01", "img-02", "img-03"]);
+    expect(g.items.find((i) => i.ref === "img-03")!.evidenceFor).toEqual(["f1"]);
+    expect(g.missingEvidence.join(" ")).toContain("f2");
+    expect(g.main).toBe("img-02");
+  });
+  it("categories only from the lists; the primary is never repeated", () => {
+    expect(guardCategories({ primary: "המצאה", secondary: ["קבלה", "קבלה", "מוסר"], attributes: ["חתימה", "x"], confidence: "high" }, { categories: ["קבלה", "מוסר"], attributes: ["חתימה"] })).toMatchObject({ primary: "קבלה", secondary: ["מוסר"], attributes: ["חתימה"] });
+  });
+});
+
+describe("price estimate guard", () => {
+  const c = (over: Partial<Comparable>): Comparable => ({ id: "c1", house: "קדם", saleName: null, lot: "1", url: "https://a.example.com/1", saleDate: null, description: "", printYear: null, edition: null, condition: null, features: null, openingPrice: 200, hammerPrice: 800, totalPrice: null, currency: "USD", sold: "sold", match: "same_edition", differences: null, priceSource: null, verification: "price_on_page", verifiedAt: "", ...over });
+  const raw = { low: 500, high: 900, mid: 2000, opening: 700, confidence: "high" as const, rationale: "x", warning: null, factorsUp: [], factorsDown: [] };
+
+  it("without a completed, verified sale there are no numbers - whatever the model said", () => {
+    for (const list of [[], [c({ sold: "unsold", hammerPrice: null })], [c({ sold: "unknown" })], [c({ verification: "unverified" })]]) {
+      expect(guardEstimate(raw, list, "USD")).toMatchObject({ status: "INSUFFICIENT", low: null, high: null, opening: null });
+    }
+  });
+  it("order is repaired, the opening is never above the low estimate, one sale = low confidence", () => {
+    const e = guardEstimate({ ...raw, low: 900, high: 500 }, [c({})], "USD");
+    expect(e).toMatchObject({ status: "OK", low: 500, high: 900, mid: 900, opening: 500, confidence: "low" });
+    expect(guardEstimate(raw, [c({}), c({ id: "c2" })], "USD").confidence).toBe("high");
+    expect(guardEstimate(raw, [c({ match: "similar_item" }), c({ id: "c2", match: "similar_item" })], "USD").confidence).toBe("low");
+  });
+  it("only links the search returned survive; an unsold lot carries no sale price", () => {
+    const answer = marketAnswerZ.parse({ comparables: [{ house: "קדם", url: "https://k.example.com/lot/1", sold: "unsold", hammerPrice: "1,200", openingPrice: 100 }, { house: "אחר", url: "https://made-up.example.com/2", sold: "sold", hammerPrice: 5 }], notes: [] });
+    const v = vetComparables(answer, [{ url: "https://k.example.com/lot/1" }], { max: 10, at: "now" });
+    expect(v.comparables).toHaveLength(1);
+    expect(v.dropped).toBe(1);
+    expect(v.comparables[0]).toMatchObject({ hammerPrice: null, openingPrice: 100, verification: "link_returned" });
+  });
+  it("a price counts as verified only when the figure is on the page", () => {
+    const page = `<p>${"מילים ".repeat(120)}</p><b>נמכר ב-$1,250</b>`;
+    expect(priceOnPage(page, c({ hammerPrice: 1250 }))).toBe(true);
+    expect(priceOnPage(page, c({ hammerPrice: 125 }))).toBe(false);
+    expect(priceOnPage(page, c({ hammerPrice: 250 }))).toBe(false);
+    expect(priceOnPage("<p>x</p>", c({}))).toBeNull();
+  });
+});
+
+describe("cover texts are verified against the approved catalog text", () => {
+  const headline = "חתימת רבי עקיבא איגר על ספר אמונת חכמים";
+  const description = 'ספר אמונת חכמים. זולקווא, תקצ"ב [1832].\nבשער חתימת רבי עקיבא איגר.\nאינה מהדורה ראשונה. ללא הקדשה.';
+  const old: DesignCopy = {
+    ...emptyCopy("אמונת חכמים"),
+    placeHe: "זולקווא",
+    yearHe: 'תר"ח',
+    yearEn: "1848",
+    authorHe: "רבי משה סופר",
+    hookHe: "חתימת רבי משה סופר",
+    badges: ["SIGNATURE", "FIRST_EDITION", "DEDICATION"],
+    quotes: { yearHe: 'זולקווא, תר"ח', authorHe: "רבי משה סופר" },
+    captions: { x: { he: "חתימת רבי משה סופר", en: "signature", quote: "בשער חתימת רבי משה סופר" }, y: { he: "חתימה בשער", en: null, quote: null } },
+  };
+
+  it("MANDATORY: an old year and an old signer never appear once the text was corrected", () => {
+    const v = verifyCopy(old, { headline, description });
+    const shown = JSON.stringify(v.copy);
+    for (const wrong of ["1848", 'תר"ח', "משה סופר"]) expect(shown).not.toContain(wrong);
+    expect(v.copy).toMatchObject({ titleHe: "אמונת חכמים", placeHe: "זולקווא", yearHe: null, yearEn: null, authorHe: null, hookHe: null });
+    expect(v.copy.badges).toEqual(["SIGNATURE"]); // not first edition ("אינה"), not dedication ("ללא")
+    expect(Object.keys(v.copy.captions)).toEqual(["y"]);
+    expect(v.needsRefresh).toBe(true);
+  });
+  it("a year still mentioned elsewhere is not shown when its sentence changed", () => {
+    const moved = 'ספר אמונת חכמים. זולקווא, תקצ"ב.\nנדפס לראשונה בשנת תר"ח.';
+    expect(verifyCopy(old, { headline: "אמונת חכמים", description: moved }).copy.yearHe).toBeNull();
+  });
+  it("a headline and a description with different years: no year at all", () => {
+    expect(yearConflict('אמונת חכמים - זולקווא תר"ח', 'זולקווא, תקצ"ב.')).toBe(true);
+    const v = verifyCopy({ ...emptyCopy("אמונת חכמים"), yearHe: 'תקצ"ב' }, { headline: 'אמונת חכמים תר"ח', description: 'אמונת חכמים. תקצ"ב' });
+    expect(v.copy.yearHe).toBeNull();
+  });
+  it("an unchanged text keeps everything; the name falls back to the approved headline", () => {
+    const fine = verifyCopy({ ...emptyCopy("אמונת חכמים"), yearHe: 'תקצ"ב', yearEn: "1832", placeHe: "זולקווא", quotes: { yearHe: 'זולקווא, תקצ"ב' } }, { headline, description });
+    expect(fine.issues).toEqual([]);
+    const renamed = verifyCopy({ ...emptyCopy("ספר שאינו כאן"), titleEn: "Old" }, { headline: "מעשה רוקח - אמסטרדם", description: "ספר מעשה רוקח." });
+    expect(renamed.copy).toMatchObject({ titleHe: "מעשה רוקח", titleEn: null });
+  });
+  it("years in both calendars, prefixes, badges and a deterministic copy without AI", () => {
+    expect(yearsIn('תקע"ב [1812]').map((y) => y.civil.at(-1))).toEqual([1812, 1812]);
+    expect(containsPhrase("נדפס בזולקווא", "זולקווא")).toBe(true);
+    expect(containsPhrase("זולקוואי", "זולקווא")).toBe(false);
+    expect(badgeSupported("STAMP", "עם חותמת בעלים")).toBe(true);
+    expect(badgeSupported("SIGNATURE", "אין חתימה")).toBe(false);
+    expect(badgeSupported("MANUSCRIPT", "מכתב מרבי פלוני")).toBe(false);
+    const a = autoCopy({ headline, description }, { title: "אמונת חכמים", printPlace: "זולקווא", author: "מחבר שאינו בטקסט" });
+    expect(a).toMatchObject({ titleHe: "אמונת חכמים", placeHe: "זולקווא", authorHe: null, yearHe: 'תקצ"ב' });
+    expect(contentHashOf("a", "b")).not.toBe(contentHashOf("a", "c"));
+  });
+});
+
+describe("layout plan and the page", () => {
+  const pictures: PlanPicture[] = [
+    { ref: `a:${id(1)}`, role: "title_page", isCrop: false },
+    { ref: `a:${id(2)}`, role: "cover", isCrop: false },
+    { ref: `a:${id(3)}`, role: "inner_page", isCrop: false },
+    { ref: `c:${id(9)}`, role: "signature", isCrop: true },
+  ];
+  const copy: DesignCopy = { ...emptyCopy('<img src=x onerror=alert(1)>"&'), hookHe: "</style><script>alert(2)</script>", badges: ["SIGNATURE"] };
+
+  it("deterministic; neighbours do not repeat; the material close-up is always there", () => {
+    const brief = { family: "split" as const, main: [pictures[0]!.ref], magnify: [{ ref: pictures[3]!.ref, shape: "oval" as const }] };
+    const a = makePlan(pictures, brief, copy, { seedKey: "k" });
+    expect(makePlan(pictures, brief, copy, { seedKey: "k" })).toEqual(a);
+    expect(planSchema.parse(a)).toEqual(a);
+    for (let i = 0; i < 40; i++) {
+      const p = makePlan(pictures, brief, copy, { seedKey: `item-${i}`, history: [a] });
+      expect(p.magnifiers.map((m) => m.ref)).toEqual([pictures[3]!.ref]); // never a matter of chance
+      expect(p.palette).not.toBe(a.palette);
+      const free = makePlan(pictures, null, copy, { seedKey: `item-${i}`, history: [a] });
+      expect(free.family).not.toBe(a.family);
+    }
+    expect(makePlan(pictures, brief, copy, { seedKey: "k", shuffle: 3 })).not.toEqual(a);
+  });
+  it("a plan cannot carry paths, URLs or unknown styles", () => {
+    const a = makePlan(pictures, null, copy, { seedKey: "k" });
+    expect(planSchema.safeParse({ ...a, images: [{ ...a.images[0]!, ref: "file:///etc/passwd" }] }).success).toBe(false);
+    expect(planSchema.safeParse({ ...a, images: [{ ...a.images[0]!, ref: "a:https://evil.example.com/x.png" }] }).success).toBe(false);
+    expect(planSchema.safeParse({ ...a, palette: "red;background:url(x)" }).success).toBe(false);
+    expect(planSchema.safeParse({ ...a, panelWidth: 5000 }).success).toBe(false);
+  });
+  it("every text is escaped and the page may load nothing but its own embedded assets", () => {
+    const pic: EmbeddedPicture = { uri: "data:image/png;base64,AAAA", width: 100, height: 150, paper: "#eeddcc", isCrop: false };
+    const plan = makePlan(pictures, { family: "split", main: [pictures[0]!.ref], magnify: [] }, copy, { seedKey: "x" });
+    plan.hook = "strip";
+    const html = buildHtml({ plan, copy, pictures: new Map(pictures.map((p) => [p.ref, pic])), branding: { houseName: "<b>x</b>", marks: null, lotNumber: 7 }, fontsCss: "" });
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;/style&gt;&lt;script&gt;");
+    expect(html).toContain("default-src 'none'");
+    expect(html).not.toMatch(/(src|href)="(https?|file):/);
+    expect(html).toContain("&lt;b&gt;x&lt;/b&gt;");
+  });
+});

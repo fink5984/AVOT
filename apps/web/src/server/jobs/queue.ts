@@ -44,6 +44,13 @@ export class LeaseLost extends Error {
 
 const UTC_NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 
+/**
+ * A Date as a raw-query parameter. Prisma sends it as "timestamptz", which a comparison or an assignment to a
+ * "timestamp" column converts with the SESSION time zone: on a server that is not in UTC a lease would last hours too
+ * long. Every date of a raw query goes through this.
+ */
+export const utc = (d: Date) => Prisma.sql`(${d}::timestamptz AT TIME ZONE 'UTC')`;
+
 const priorityCase = Prisma.raw(
   `COALESCE("priority", CASE "type"::text ${Object.entries(TYPE_PRIORITY)
     .map(([t, p]) => `WHEN '${t}' THEN ${Number(p)}`)
@@ -62,7 +69,7 @@ export async function claimLane(lane: Lane, limit: number, workerId = WORKER_ID,
     const running = await tx.$queryRaw<{ n: number; backfill: number }[]>`
       SELECT count(*)::int AS n, count(*) FILTER (WHERE "priority" <= ${PRIORITY.backfill})::int AS backfill FROM "Job"
       WHERE status = 'RUNNING' AND type IN (${types})
-        AND ("leaseExpiresAt" > ${UTC_NOW} OR ("leaseExpiresAt" IS NULL AND "lockedAt" > ${new Date(Date.now() - LEGACY_STALE_MS)}))`;
+        AND ("leaseExpiresAt" > ${UTC_NOW} OR ("leaseExpiresAt" IS NULL AND "lockedAt" > ${utc(new Date(Date.now() - LEGACY_STALE_MS))}))`;
     const free = limit - (running[0]?.n ?? 0);
     if (free <= 0) return [];
     const backfillRoom = lane === "analysis" ? Math.max(0, MAX_RUNNING_BACKFILL - (running[0]?.backfill ?? 0)) : free;
@@ -83,8 +90,8 @@ export async function claimLane(lane: Lane, limit: number, workerId = WORKER_ID,
     for (const id of take) {
       const token = randomUUID();
       await tx.$executeRaw`
-        UPDATE "Job" SET status = 'RUNNING', "lockedAt" = ${new Date()}, "startedAt" = ${new Date()}, attempts = attempts + 1,
-          "lockToken" = ${token}::uuid, "lockedBy" = ${workerId}, "leaseExpiresAt" = ${new Date(Date.now() + leaseMs)}, "waitReason" = NULL
+        UPDATE "Job" SET status = 'RUNNING', "lockedAt" = ${utc(new Date())}, "startedAt" = ${utc(new Date())}, attempts = attempts + 1,
+          "lockToken" = ${token}::uuid, "lockedBy" = ${workerId}, "leaseExpiresAt" = ${utc(new Date(Date.now() + leaseMs))}, "waitReason" = NULL
         WHERE id = ${id}::uuid`;
       claimed.push(await tx.job.findUniqueOrThrow({ where: { id } }));
     }

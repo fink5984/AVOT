@@ -173,7 +173,7 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     if (!value) return null;
     if (!containsPhrase(full, value)) return drop(field, value, "אינו מופיע בכותרת ובתיאור המאושרים");
     // the sentence it was read from changed and the headline does not state it: it may no longer be meant this way
-    if (!quoteOk(field) && !containsPhrase(headline, value)) return drop(field, value, "המשפט שעליו התבסס השתנה");
+    if (source.quotes[field] && !quoteOk(field) && !containsPhrase(headline, value)) return drop(field, value, "המשפט שעליו התבסס השתנה");
     copy.quotes[field] = source.quotes[field] ?? value;
     return value;
   };

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { AppError } from "../errors";
-import { JobDeferred } from "../jobs/queue";
+import { JobDeferred, utc } from "../jobs/queue";
 import type { PipelineSettings } from "./pipeline-settings";
 
 /*
@@ -78,7 +78,7 @@ async function tryAcquire(a: AcquireInput): Promise<Verdict> {
       if (inFlight >= maxConcurrent) return { waitMs: 3000, reason: "ממתין לפינוי בקשה מקבילה לספק" };
       const recent = await tx.$queryRaw<{ n: number; tokens: number; oldest: Date | null }[]>`
         SELECT count(*)::int AS n, COALESCE(sum(COALESCE("inputTokens" + "outputTokens", "estimatedTokens")), 0)::float8 AS tokens, min("startedAt") AS oldest
-        FROM "AiCall" WHERE "limitKey" = ${a.limitKey} AND "startedAt" > ${new Date(now - 60_000)}`;
+        FROM "AiCall" WHERE "limitKey" = ${a.limitKey} AND "startedAt" > ${utc(new Date(now - 60_000))}`;
       const r = recent[0]!;
       const untilWindow = r.oldest ? Math.max(1000, r.oldest.getTime() + 60_000 - now) : 5000;
       if (r.n >= maxRpm) return { waitMs: untilWindow, reason: "ממתין למכסת הבקשות לדקה של הספק" };
@@ -151,7 +151,7 @@ export async function releaseSlot(
 export async function coolDown(limitKey: string, ms: number, reason: string) {
   const until = new Date(Date.now() + Math.min(Math.max(ms, 1000), 6 * 3600_000));
   await db.$executeRaw`
-    INSERT INTO "AiCooldown" ("limitKey", "until", "reason", "updatedAt") VALUES (${limitKey}, ${until}, ${reason.slice(0, 300)}, ${new Date()})
+    INSERT INTO "AiCooldown" ("limitKey", "until", "reason", "updatedAt") VALUES (${limitKey}, ${utc(until)}, ${reason.slice(0, 300)}, ${utc(new Date())})
     ON CONFLICT ("limitKey") DO UPDATE SET "until" = GREATEST("AiCooldown"."until", EXCLUDED."until"), "reason" = EXCLUDED."reason", "updatedAt" = EXCLUDED."updatedAt"`;
 }
 

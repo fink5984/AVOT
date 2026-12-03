@@ -30,7 +30,7 @@ import { ANALYSIS_JSON_SCHEMA, analysisResultZ, englishExplanations, InvalidAnsw
 import { estimateTokens, loadStyleLibrary } from "../ai/style-examples";
 import { hashOf, RunContext, type ProgressInfo } from "../ai/run-context";
 import { budgetsFor, capabilitiesFor, imageTokens } from "../ai/capabilities";
-import { JobDeferred, kickQueue, LeaseLost } from "../jobs/queue";
+import { JobDeferred, kickQueue, LeaseLost, utc } from "../jobs/queue";
 import { PRIORITY } from "../jobs/lanes";
 import { composeStep } from "./ai-pipeline";
 import { applyOutputs, type PipelineOutputs } from "./ai-outputs";
@@ -1084,7 +1084,7 @@ export async function recoverOrphanRuns() {
   const lost = await db.$queryRaw<{ id: string }[]>`
     SELECT a.id FROM "InventoryAnalysis" a LEFT JOIN "Job" j ON j.id = a."jobId"
     WHERE a.kind IN (${AI_KIND}, ${REWRITE_KIND}) AND a.status IN ('QUEUED', 'RUNNING')
-      AND a."updatedAt" < ${new Date(Date.now() - RUN_STALE_MS)} AND (j.id IS NULL OR j.status NOT IN ('QUEUED', 'RUNNING'))
+      AND a."updatedAt" < ${utc(new Date(Date.now() - RUN_STALE_MS))} AND (j.id IS NULL OR j.status NOT IN ('QUEUED', 'RUNNING'))
     ORDER BY a."updatedAt" LIMIT 100`;
   const open = await db.inventoryAnalysis.findMany({ where: { id: { in: lost.map((l) => l.id) } } });
   for (const r of open) {
