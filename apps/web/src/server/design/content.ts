@@ -40,6 +40,13 @@ const STOP = new Set(["של", "עם", "על", "את", "מאת", "או", "גם", 
 const stem = (w: string) => (w.length > 3 ? w.replace(/(ות|ים|ה|ת)$/, "") : w);
 
 /** Words that only join facts in a sentence of prose; they claim nothing, so the catalog text need not contain them. */
+/** The quoted passage is in the text; a quote shortened with "..." has to be there piece by piece. */
+export function passageIn(text: string, quote: string): boolean {
+  const have = normalizeHebrew(text);
+  const pieces = quote.split(/\.{3,}|…/).map(normalizeHebrew).filter(Boolean);
+  return pieces.length > 0 && pieces.every((piece) => have.includes(piece));
+}
+
 export const PROSE_WORDS = ["כרך", "בכרך", "הכרך", "ובו", "בו", "שבו", "יחד", "כרוך", "כרוכים", "וכן", "וגם", "בנוסף", "בעותק", "העותק", "עותק", "כולל", "הכולל", "ספר", "הספר", "ספרים", "וספרים", "נוספים", "חיבור", "חיבורים", "החיבורים", "מופיעות", "מופיעה", "מופיעים", "זה", "זו"];
 
 /** words that only describe what a close-up visibly is; names and facts in a caption still need the description */
@@ -58,7 +65,8 @@ export function wordsSupported(text: string, value: string, free: readonly strin
   }
   const skip = new Set(free.map((w) => normalizeHebrew(w)));
   const want = normalizeHebrew(value).split(" ").filter((w) => w && !STOP.has(w) && !skip.has(w));
-  return want.length > 0 && want.every((w) => stems.has(stem(w)) || stems.has(stem(w.replace(/^[והבל]/, ""))));
+  // a value made only of free words claims nothing
+  return (want.length > 0 || free.length > 0) && want.every((w) => stems.has(stem(w)) || stems.has(stem(w.replace(/^[והבל]/, ""))));
 }
 
 /* ───────────── years ───────────── */
@@ -266,7 +274,7 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   }
   copy.points = [];
   for (const point of source.points) {
-    const passageThere = !point.quote || normalizeHebrew(full).includes(normalizeHebrew(point.quote));
+    const passageThere = !point.quote || passageIn(full, point.quote);
     if (passageThere && wordsSupported(full, point.he) && yearsStated(point.he, point.quote ?? full)) copy.points.push(point);
     else drop("points", point.he, "הפרט אינו נתמך בתיאור המאושר");
   }

@@ -8,7 +8,7 @@ import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, ye
 import { makePlan, planSchema, type PlanPicture } from "@/server/design/plan";
 import { buildHtml, type EmbeddedPicture } from "@/server/design/html";
 import { emptyCopy, type DesignCopy } from "@/server/design/types";
-import { keepItemOnly, trimToItem } from "@/server/design/mask";
+import { keepItemOnly, squareUp, straightenPage, trimToItem, validQuad } from "@/server/design/mask";
 import sharp from "sharp";
 import { resolvePipelineSettings } from "@/server/ai/pipeline-settings";
 import type { AnalysisResult } from "@/server/ai/schema";
@@ -348,5 +348,56 @@ describe("several works in one volume, and a person's glosses", () => {
   it("a printed commentary is not a handwritten gloss", () => {
     expect(badgeSupported("GLOSSES", "שולחן ערוך עם הגהות הגאון")).toBe(false);
     expect(badgeSupported("GLOSSES", "חותמת והגהות הגאון רבי ברוך")).toBe(true);
+  });
+});
+
+describe("shortened quotes and plain captions", () => {
+  const text = { headline: "אגרת מוסר", description: "ספר 'אגרת מוסר' מהרב שלמה לתלמידו. פיעטרקוב, תרע\"ב. הגהות בכתב היד." };
+
+  it("accepts a quote shortened with dots only when every piece is in the text", () => {
+    const v = verifyCopy({ ...emptyCopy("אגרת מוסר"), points: [{ he: "אגרת מוסר · פיעטרקוב תרע\"ב", quote: "'אגרת מוסר'... פיעטרקוב, תרע\"ב" }, { he: "אגרת מוסר · פיעטרקוב", quote: "'אגרת מוסר'... ווילנא" }] }, text);
+    expect(v.copy.points).toHaveLength(1);
+  });
+
+  it("keeps the plain name of what a close-up shows", () => {
+    const v = verifyCopy({ ...emptyCopy("אגרת מוסר"), captions: { x: { he: "הגהה בכתב יד", en: null, quote: null }, y: { he: "חותמת רבי פלוני", en: null, quote: null } } }, text);
+    expect(Object.keys(v.copy.captions)).toEqual(["x"]);
+  });
+});
+
+describe("a tilted title page", () => {
+  it("is laid straight: only the page remains", async () => {
+    // a red page turned by 8 degrees on a blue table
+    const page = await sharp({ create: { width: 300, height: 400, channels: 4, background: { r: 200, g: 30, b: 30, alpha: 1 } } }).png().toBuffer();
+    const turned = await sharp(page).rotate(8, { background: { r: 0, g: 0, b: 255, alpha: 1 } }).png().toBuffer();
+    const m = await sharp(turned).metadata();
+    const rad = (8 * Math.PI) / 180;
+    const corner = (x: number, y: number) => [(m.width! / 2 + x * Math.cos(rad) - y * Math.sin(rad)) / m.width!, (m.height! / 2 + x * Math.sin(rad) + y * Math.cos(rad)) / m.height!] as [number, number];
+    const quad = validQuad([corner(-148, -198), corner(148, -198), corner(148, 198), corner(-148, 198)])!;
+    const { data, info } = await sharp(await straightenPage(turned, quad, 0)).raw().toBuffer({ resolveWithObject: true });
+    expect([info.width, info.height]).toEqual([296, 396]);
+    let blue = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i + 2]! > 150) blue++;
+    expect(blue / (info.width * info.height)).toBeLessThan(0.01);
+  });
+
+  it("refuses corners that are crossed, outside the photo or tiny", () => {
+    expect(validQuad([[0.1, 0.1], [0.5, 0.5], [0.5, 0.1], [0.1, 0.5]])).toBeNull();
+    expect(validQuad([[0.1, 0.1], [1.4, 0.1], [0.9, 0.9], [0.1, 0.9]])).toBeNull();
+    expect(validQuad([[0.1, 0.1], [0.12, 0.1], [0.12, 0.12], [0.1, 0.12]])).toBeNull();
+  });
+});
+
+describe("corners that are not a page shape", () => {
+  it("keeps a rectangle as it is and holds every corner when one was put inside the page", () => {
+    const page: [number, number][] = [[10, 10], [110, 10], [110, 210], [10, 210]];
+    expect(squareUp(page)).toEqual(page);
+    const off: [number, number][] = [[40, 10], [110, 10], [110, 210], [10, 210]];
+    const held = squareUp(off);
+    for (const [x, y] of off) {
+      expect(x).toBeGreaterThanOrEqual(Math.min(...held.map((c) => c[0])) - 0.01);
+      expect(y).toBeLessThanOrEqual(Math.max(...held.map((c) => c[1])) + 0.01);
+    }
+    expect(Math.min(...held.map((c) => c[0]))).toBeLessThan(15);
   });
 });

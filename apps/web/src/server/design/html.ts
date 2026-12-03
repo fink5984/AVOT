@@ -260,7 +260,7 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
   const longTitle = copy.titleHe.length > 22;
   const titleClass = longTitle ? "he-title long" : "fit he-title";
   const titleSize = (size: number) => (longTitle ? Math.min(size, 42) : size);
-  const aboutHtml = (color: string) => (about ? `<div class="about" style="color:${color}">${esc(about)}</div>` : "");
+  const aboutHtml = (color: string) => (about ? `<div class="about" style="color:${color}">${about.split(/(?<=[.!?])\s+/).map((x) => `<p>${esc(x)}</p>`).join("")}</div>` : "");
   const pointsHtml = (color: string, mark: string) => (points.length ? `<ul class="points" style="color:${color}">${points.map((x) => `<li><i style="color:${mark}">◆</i> ${esc(x.he)}</li>`).join("")}</ul>` : "");
   const divider = (color: string) => (plan.emblemDivider && logo ? `<img class="emblem" src="${dark ? logo.gold : logo.dark}" alt="">` : `<div class="orn"><i style="background:${color}"></i><b style="border-color:${color}"></b><s style="background:${color}"></s><b style="border-color:${color}"></b><i style="background:${color}"></i></div>`);
 
@@ -271,16 +271,16 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const onDark = dark;
     const top = { ink: two ? p.ink : p.ink, accent: onDark ? p.gold! : (p.accent ?? p.ink), foil: onDark ? "foil-gold" : "foil-ink" };
     const low = two ? { ink: p.light!, accent: p.gold!, foil: "foil-gold" } : { ink: p.ink, accent: top.accent, foil: top.foil };
-    const long = copy.titleHe.length > 22;
+    const heading = (aboutOn && copy.volumeHe) || copy.titleHe;
+    const long = heading.length > 22;
     const lead = plan.hook !== "none" && copy.hookHe ? `<div class="lead" style="color:${top.accent}">${esc(copy.hookHe)}</div>` : "";
-    const title = `<div class="he-title long ${top.foil}" style="font-family:${he.fam};font-weight:${he.w};font-size:${long ? 44 : 62}px">${esc(copy.titleHe)}</div>`;
+    const title = `<div class="he-title long ${top.foil}" style="font-family:${he.fam};font-weight:${he.w};font-size:${long ? 44 : 62}px">${esc(heading)}</div>`;
     const sub = subtitle ? `<div class="subline" style="color:${top.ink}">${esc(subtitle)}</div>` : "";
     const year = heLine ? `<div class="subline" style="color:${top.ink}">${esc(heLine)}</div>` : "";
-    const volume = aboutOn && copy.volumeHe ? `<div class="volume" style="color:${low.accent};font-family:${HE.bonanova.fam}"><i style="background:${low.accent}"></i><span>${esc(copy.volumeHe)}</span><i style="background:${low.accent}"></i></div>` : "";
     const features = plan.badge.show && copy.badges.length ? `<div class="features" style="color:${low.accent};border-color:${low.accent}">${copy.badges.slice(0, 3).map((b) => `<span>${esc(BADGE_LABEL[b].he)}</span>`).join("<i>◆</i>")}</div>` : "";
     const upper = `${lead}${title}${sub}${year}`;
     // the longer paragraph only when the panel has no list of works to carry it
-    const lower = `${volume}${pointsHtml(low.ink, low.accent)}${features}${copy.points.length ? "" : aboutHtml(low.ink)}`;
+    const lower = `${pointsHtml(low.ink, low.accent)}${features}${copy.points.length ? "" : aboutHtml(low.ink)}`;
     panel = two
       ? `<div class="panel twotone rich" data-panel style="${panelStyle}">
 <div class="half upper" style="background:${p.top}">${upper}</div>
@@ -334,7 +334,7 @@ body{width:${W}px;height:${H}px;overflow:hidden;font-family:'Noto Serif Hebrew',
 .root{position:relative;width:${W}px;height:${H}px;overflow:hidden}
 .fill{position:absolute;left:0;top:0;right:0;bottom:0}
 .pic{position:absolute;display:block}
-.mag{position:absolute;border:7px solid;box-shadow:0 0 0 2px #6E5420, 0 18px 30px rgba(20,12,4,0.55);overflow:hidden;z-index:20;display:flex;align-items:center;justify-content:center;box-sizing:content-box}
+.mag{position:absolute;border:1.5px solid;padding:3px;box-shadow:0 0 0 1px rgba(110,84,32,0.45), 0 10px 22px rgba(20,12,4,0.35);overflow:hidden;z-index:20;display:flex;align-items:center;justify-content:center;box-sizing:content-box}
 .mag img{display:block}
 .strip{position:absolute;right:0;top:0;bottom:0;width:${STRIP}px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:18px 0;z-index:30;border-left:1px solid rgba(255,255,255,.14)}
 .strip .lotno{font-family:'Bellefair',serif;font-size:22px;line-height:1;min-height:22px}
@@ -357,6 +357,8 @@ body{width:${W}px;height:${H}px;overflow:hidden;font-family:'Noto Serif Hebrew',
 .points i{font-style:normal;font-size:9px;vertical-align:middle}
 .rich .points{font-size:19px;line-height:1.55}
 .rich .about{font-size:18px}
+.about p{margin-top:8px;text-wrap:balance}.about p:first-child{margin-top:0}
+.rich .points li{margin-top:5px}
 .panel.twotone.rich .half{height:auto;min-height:0;flex:1 1 auto;padding-top:14px;padding-bottom:14px}
 .panel.twotone.rich .half.upper{flex:0 0 auto;padding-top:30px;padding-bottom:22px}
 .lead{font-family:'Bona Nova SC','David Libre',serif;font-weight:700;font-size:29px;line-height:1.18;max-width:100%;text-wrap:balance;margin-bottom:10px;flex-shrink:0}

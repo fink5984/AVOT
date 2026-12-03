@@ -87,3 +87,158 @@ export async function trimToItem(input: Buffer): Promise<Buffer> {
   const top = Math.max(0, y0 - pad);
   return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).extract({ left, top, width: Math.min(info.width, x1 + pad) - left, height: Math.min(info.height, y1 + pad) - top }).png().toBuffer();
 }
+
+/** the cover embeds pictures at most this large; one page cut out of a two-page photo is then still sharp */
+const MAX_EDGE = 2600;
+/** how far a pixel may be from the flat backdrop colour (JPEG noise) and still be backdrop */
+const BACKDROP_TOLERANCE = 12;
+
+/**
+ * Clears a flat backdrop colour from the frame inwards (the same geometry, only transparency added). Only what is
+ * connected to the frame is cleared, so white inside the item stays. null when there was no such backdrop.
+ */
+export async function clearBackdrop(input: Buffer, colour: [number, number, number]): Promise<Buffer | null> {
+  const { data, info } = await sharp(input).rotate().resize({ width: MAX_EDGE, height: MAX_EDGE, fit: "inside", withoutEnlargement: true }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = info.height;
+  const near = (i: number) => Math.abs(data[i * 4]! - colour[0]) <= BACKDROP_TOLERANCE && Math.abs(data[i * 4 + 1]! - colour[1]) <= BACKDROP_TOLERANCE && Math.abs(data[i * 4 + 2]! - colour[2]) <= BACKDROP_TOLERANCE;
+  const cleared = new Uint8Array(w * h);
+  const stack = new Int32Array(w * h);
+  let top = 0;
+  const push = (i: number) => {
+    if (!cleared[i] && near(i)) {
+      cleared[i] = 1;
+      stack[top++] = i;
+    }
+  };
+  for (let x = 0; x < w; x++) {
+    push(x);
+    push((h - 1) * w + x);
+  }
+  for (let y = 0; y < h; y++) {
+    push(y * w);
+    push(y * w + w - 1);
+  }
+  let count = 0;
+  while (top) {
+    const p = stack[--top]!;
+    count++;
+    const x = p % w;
+    if (x > 0) push(p - 1);
+    if (x < w - 1) push(p + 1);
+    if (p >= w) push(p - w);
+    if (p < w * (h - 1)) push(p + w);
+  }
+  if (count < w * h * 0.03) return null;
+  // the one pixel beside the backdrop is half mixed with it: half transparent, so no light rim shows on a dark cover
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (cleared[i]) data[i * 4 + 3] = 0;
+      else if ((x > 0 && cleared[i - 1]) || (x < w - 1 && cleared[i + 1]) || (y > 0 && cleared[i - w]) || (y < h - 1 && cleared[i + w])) data[i * 4 + 3] = 110;
+    }
+  }
+  const png = await sharp(data, { raw: { width: w, height: h, channels: 4 } }).png({ compressionLevel: 1 }).toBuffer();
+  return sharp(await keepItemOnly(png)).webp({ quality: 92, alphaQuality: 100 }).toBuffer();
+}
+
+/** four corners of a page as fractions of the picture: top-left, top-right, bottom-right, bottom-left */
+export type Quad = [number, number][];
+
+/** A usable page shape: inside the picture, convex, in the expected order and of a real size. */
+export function validQuad(quad: Quad | null | undefined): Quad | null {
+  if (!quad || quad.length !== 4 || quad.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y) || x < -0.01 || x > 1.01 || y < -0.01 || y > 1.01)) return null;
+  const q = quad.map(([x, y]) => [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))] as [number, number]);
+  let area = 0;
+  for (let i = 0; i < 4; i++) {
+    const [ax, ay] = q[i]!;
+    const [bx, by] = q[(i + 1) % 4]!;
+    const [cx, cy] = q[(i + 2) % 4]!;
+    // clockwise on screen, turning the same way at every corner
+    if ((bx - ax) * (cy - by) - (by - ay) * (cx - bx) <= 0) return null;
+    area += ax * by - bx * ay;
+  }
+  return area / 2 >= 0.04 ? q : null;
+}
+
+/** Solves the 3x3 homography that maps (u, v) of the straight page to (x, y) of the photo. */
+function homography(from: [number, number][], to: [number, number][]): number[] {
+  const m: number[][] = [];
+  for (let i = 0; i < 4; i++) {
+    const [u, v] = from[i]!;
+    const [x, y] = to[i]!;
+    m.push([u, v, 1, 0, 0, 0, -u * x, -v * x, x]);
+    m.push([0, 0, 0, u, v, 1, -u * y, -v * y, y]);
+  }
+  for (let c = 0; c < 8; c++) {
+    let best = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[best]![c]!)) best = r;
+    [m[c], m[best]] = [m[best]!, m[c]!];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = m[r]![c]! / m[c]![c]!;
+      for (let k = c; k < 9; k++) m[r]![k] = m[r]![k]! - f * m[c]![k]!;
+    }
+  }
+  return m.map((row, i) => row[8]! / row[i]!);
+}
+
+/**
+ * Cuts a tilted page out of a photo and lays it straight: a perspective transform only (every output pixel is read from
+ * the photo, nothing is drawn). A small margin keeps the page's own edge.
+ */
+export async function straightenPage(input: Buffer, quad: Quad, margin = 0.008): Promise<Buffer> {
+  const { data, info } = await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const W = info.width;
+  const H = info.height;
+  const cx = quad.reduce((s, p) => s + p[0], 0) / 4;
+  const cy = quad.reduce((s, p) => s + p[1], 0) / 4;
+  const corners = squareUp(quad.map(([x, y]) => [(x + (x - cx) * margin * 2) * W, (y + (y - cy) * margin * 2) * H] as [number, number]));
+  const length = (a: number, b: number) => Math.hypot(corners[a]![0] - corners[b]![0], corners[a]![1] - corners[b]![1]);
+  const w = Math.max(1, Math.round((length(0, 1) + length(3, 2)) / 2));
+  const h = Math.max(1, Math.round((length(0, 3) + length(1, 2)) / 2));
+  const [a, b, c, d, e, f, g, k] = homography([[0, 0], [w, 0], [w, h], [0, h]], corners) as [number, number, number, number, number, number, number, number];
+  const result = Buffer.alloc(w * h * 4);
+  for (let v = 0; v < h; v++) {
+    for (let u = 0; u < w; u++) {
+      const z = g * (u + 0.5) + k * (v + 0.5) + 1;
+      const x = (a * (u + 0.5) + b * (v + 0.5) + c) / z - 0.5;
+      const y = (d * (u + 0.5) + e * (v + 0.5) + f) / z - 0.5;
+      if (x < -0.5 || y < -0.5 || x > W - 0.5 || y > H - 0.5) continue;
+      const x0 = Math.max(0, Math.min(W - 1, Math.floor(x)));
+      const y0 = Math.max(0, Math.min(H - 1, Math.floor(y)));
+      const x1 = Math.min(W - 1, x0 + 1);
+      const y1 = Math.min(H - 1, y0 + 1);
+      const fx = Math.min(1, Math.max(0, x - x0));
+      const fy = Math.min(1, Math.max(0, y - y0));
+      for (let ch = 0; ch < 4; ch++) {
+        const top = data[(y0 * W + x0) * 4 + ch]! * (1 - fx) + data[(y0 * W + x1) * 4 + ch]! * fx;
+        const bottom = data[(y1 * W + x0) * 4 + ch]! * (1 - fx) + data[(y1 * W + x1) * 4 + ch]! * fx;
+        result[(v * w + u) * 4 + ch] = Math.round(top * (1 - fy) + bottom * fy);
+      }
+    }
+  }
+  return sharp(result, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+}
+
+/**
+ * A page is (nearly) a rectangle. When the marked corners are not - one of them was put inside the page or beside it -
+ * the page is taken as the turned rectangle that holds all four, so no part of it is cut off. Corners in pixels.
+ */
+export function squareUp(corners: Quad, tolerance = 2.5): Quad {
+  const angle = (a: number, b: number) => (Math.atan2(corners[b]![1] - corners[a]![1], corners[b]![0] - corners[a]![0]) * 180) / Math.PI;
+  const top = angle(0, 1);
+  const bottom = angle(3, 2);
+  // the side edges, measured from the vertical so that all four angles say the same thing: how far the page is turned
+  const left = angle(0, 3) - 90;
+  const right = angle(1, 2) - 90;
+  if (Math.abs(top - bottom) <= tolerance && Math.abs(left - right) <= tolerance) return corners;
+  const turn = (((top + bottom + left + right) / 4) * Math.PI) / 180;
+  const cos = Math.cos(turn);
+  const sin = Math.sin(turn);
+  const flat = corners.map(([x, y]) => [x * cos + y * sin, -x * sin + y * cos] as const);
+  const xs = flat.map((p) => p[0]);
+  const ys = flat.map((p) => p[1]);
+  const back = (u: number, v: number): [number, number] => [u * cos - v * sin, u * sin + v * cos];
+  return [back(Math.min(...xs), Math.min(...ys)), back(Math.max(...xs), Math.min(...ys)), back(Math.max(...xs), Math.max(...ys)), back(Math.min(...xs), Math.max(...ys))];
+}

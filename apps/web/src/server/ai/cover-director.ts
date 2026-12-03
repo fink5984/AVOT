@@ -1,4 +1,5 @@
 import "server-only";
+import sharp from "sharp";
 import { z } from "zod";
 import type { Job } from "@prisma/client";
 import { prepareImages } from "./images";
@@ -6,6 +7,8 @@ import { focusedCall } from "./focused-call";
 import { iou, unzoom, validBox, type Box } from "./composition";
 import { CONFIDENCES, CROP_KINDS, type CropKind } from "./schema";
 import { redactPersonal } from "./prompt-builder";
+import { validQuad, type Quad } from "../design/mask";
+import { log } from "../log";
 import type { ResolvedAiSettings } from "./settings";
 
 /*
@@ -17,7 +20,11 @@ import type { ResolvedAiSettings } from "./settings";
 export const DIRECTOR_RULES = `אתה מכין תמונת שער לקטלוג בית מכירות. לפניך כל צילומי הספר והתוכן הקטלוגי המאושר.
 
 ## titlePages
-לכל דף שער מודפס שמופיע בצילומים (פעם אחת לכל חיבור, בצילום הטוב ביותר): התיבה של דף השער בלבד - העמוד המודפס עצמו מקצה לקצה, בלי העמוד שממול, בלי עמוד ריק, בלי הכריכה ובלי הרקע. work = שם החיבור.
+לכל דף שער מודפס שמופיע בצילומים (פעם אחת לכל חיבור, בצילום הטוב ביותר): ארבע הפינות של דף השער עצמו - הנייר שעליו מודפס השער, מקצה לקצה.
+- העמוד לרוב נטוי או מעוות מעט: סמן כל פינה היכן שהיא באמת, כך שהמרובע עוקב אחרי שולי הנייר ולא מלבן ישר.
+- tl = הפינה העליונה השמאלית של הנייר, tr = העליונה הימנית, br = התחתונה הימנית, bl = התחתונה השמאלית.
+- לא העמוד שממול, לא עמוד ריק, לא דפים שמציצים מתחתיו, לא הכריכה ולא הרקע. כל דף השער ורק הוא.
+work = שם החיבור.
 
 ## finds
 כל מה שנכתב או הוטבע ביד בעותק: הגהות בכתב יד בשוליים, הקדשות, חתימות, חותמות.
@@ -32,21 +39,24 @@ export const DIRECTOR_RULES = `אתה מכין תמונת שער לקטלוג ב
 const obj = (properties: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
 const ns = { type: ["string", "null"] };
 const box = { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } };
+const point = obj({ x: { type: "number" }, y: { type: "number" } });
 
 export const DIRECTOR_SCHEMA = obj({
-  titlePages: { type: "array", items: obj({ imageId: { type: "string" }, ...box, work: ns }) },
+  titlePages: { type: "array", items: obj({ imageId: { type: "string" }, tl: point, tr: point, br: point, bl: point, work: ns }) },
   finds: { type: "array", items: obj({ imageId: { type: "string" }, kind: { type: "string", enum: [...CROP_KINDS] }, ...box, captionHe: ns, quote: ns, importance: { type: "number" }, confidence: { type: "string", enum: [...CONFIDENCES] } }) },
 });
 
 const boxZ = { x: z.number(), y: z.number(), w: z.number(), h: z.number() };
+const pointZ = z.object({ x: z.number(), y: z.number() });
 export const directorZ = z.object({
-  titlePages: z.array(z.object({ imageId: z.string(), ...boxZ, work: z.string().nullable().default(null) })).default([]),
+  titlePages: z.array(z.object({ imageId: z.string(), tl: pointZ, tr: pointZ, br: pointZ, bl: pointZ, work: z.string().nullable().default(null) })).default([]),
   finds: z.array(z.object({ imageId: z.string(), kind: z.enum(CROP_KINDS), ...boxZ, captionHe: z.string().nullable().default(null), quote: z.string().nullable().default(null), importance: z.number().default(1), confidence: z.enum(CONFIDENCES).default("medium") })).default([]),
 });
 
 export interface DirectedPage {
   assetId: string;
-  box: Box;
+  /** the page's surrounding rectangle and, when valid, its four corners */
+  box: Box & { quad?: Quad | null };
   work: string | null;
 }
 export interface DirectedFind {
@@ -57,6 +67,95 @@ export interface DirectedFind {
   caption: string | null;
   importance: number;
   confidence: string;
+}
+
+/* ───────────── second look: each page alone, enlarged ───────────── */
+
+export const CORNER_RULES = `בכל תמונה יש דף שער מודפס אחד, עם מעט מסביבו (דפים שמתחתיו, העמוד שממול, שולי הכריכה, רקע).
+לכל תמונה החזר את ארבע הפינות של דף השער בלבד - הדף העליון שעליו הכותרת המודפסת:
+- עקוב אחרי שולי הנייר של אותו דף. דף שמציץ מתחתיו בצד או למטה אינו חלק ממנו, גם אם צבעו דומה.
+- הדף נטוי לעתים: כל פינה במקומה האמיתי (tl עליונה-שמאלית, tr עליונה-ימנית, br תחתונה-ימנית, bl תחתונה-שמאלית).
+- כל הכתוב המודפס של דף השער חייב להיות בתוך המרובע.
+קואורדינטות: שברים 0..1 של אותה תמונה. החזר JSON בלבד.`;
+
+export const CORNER_SCHEMA = obj({ pages: { type: "array", items: obj({ imageId: { type: "string" }, tl: point, tr: point, br: point, bl: point }) } });
+const cornersZ = z.object({ pages: z.array(z.object({ imageId: z.string(), tl: pointZ, tr: pointZ, br: pointZ, bl: pointZ })).default([]) });
+
+/** Marks the corners again on each page alone; a page keeps its first marking when the second one is not usable. */
+async function refinePages(organizationId: string, itemId: string, settings: ResolvedAiSettings, pages: (DirectedPage & { data: Buffer })[], opts: { category?: "interactive" | "backfill"; job?: Job | null }) {
+  const views = await Promise.all(
+    pages.map(async (p, n) => {
+      const meta = await sharp(p.data).metadata();
+      const around = { x: Math.max(0, p.box.x - p.box.w * 0.12), y: Math.max(0, p.box.y - p.box.h * 0.08), w: 0, h: 0 };
+      around.w = Math.min(1 - around.x, p.box.w * 1.24);
+      around.h = Math.min(1 - around.y, p.box.h * 1.16);
+      const region = { left: Math.floor(around.x * meta.width!), top: Math.floor(around.y * meta.height!), width: Math.floor(around.w * meta.width!), height: Math.floor(around.h * meta.height!) };
+      const { data, info } = await sharp(p.data).extract(region).resize({ width: 1600, height: 1600, fit: "inside" }).jpeg({ quality: 90 }).toBuffer({ resolveWithObject: true });
+      return { id: `page-${n + 1}`, around, image: { id: `page-${n + 1}`, label: `page-${n + 1}`, data, mime: "image/jpeg" as const, detail: "high" as const, width: info.width, height: info.height } };
+    }),
+  );
+  const r = await focusedCall({
+    organizationId,
+    itemId,
+    settings,
+    purpose: "cover-corners",
+    category: opts.category ?? "backfill",
+    job: opts.job ?? null,
+    validator: cornersZ,
+    request: { instructions: CORNER_RULES, userText: "# דפי השער", images: views.map((v) => v.image), schemaName: "cover_corners", schema: CORNER_SCHEMA as unknown as Record<string, unknown>, maxOutputTokens: 8000 },
+  });
+  const refined = pages.map((p, n) => {
+    const view = views[n]!;
+    const found = r.value.pages.find((x) => x.imageId === view.id);
+    const quad = found ? validQuad([found.tl, found.tr, found.br, found.bl].map((c) => [view.around.x + c.x * view.around.w, view.around.y + c.y * view.around.h] as [number, number])) : null;
+    if (!quad) return { assetId: p.assetId, box: p.box, work: p.work };
+    const xs = quad.map((c) => c[0]);
+    const ys = quad.map((c) => c[1]);
+    const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    // a second marking far smaller than the first one found something else
+    return box.w * box.h < p.box.w * p.box.h * 0.6 ? { assetId: p.assetId, box: p.box, work: p.work } : { assetId: p.assetId, box: { ...box, quad }, work: p.work };
+  });
+  return { pages: refined, costUsd: r.costUsd ?? 0 };
+}
+
+/* ───────────── does a close-up show what it will be captioned as ───────────── */
+
+export const CHECK_RULES = `כל תמונה היא קטע קטן שנחתך מצילום של ספר. לכל תמונה אמור מה רואים בה בפועל, בלי להסתמך על שום דבר אחר:
+- content = handwriting (כתב שנכתב ביד), stamp (חותמת שהוטבעה), printed_text (אותיות מודפסות של הספר בלבד), other (כל דבר אחר).
+- complete = true כשהכתב או החותמת נראים בשלמותם וניתנים לקריאה; false כשהם חתוכים, זעירים או דהויים מדי.
+אותיות מודפסות גדולות (כותרת של דף שער) הן printed_text, לא חותמת. החזר JSON בלבד.`;
+
+export const CHECK_SCHEMA = obj({ closeups: { type: "array", items: obj({ imageId: { type: "string" }, content: { type: "string", enum: ["handwriting", "stamp", "printed_text", "other"] }, complete: { type: "boolean" } }) } });
+const checkZ = z.object({ closeups: z.array(z.object({ imageId: z.string(), content: z.enum(["handwriting", "stamp", "printed_text", "other"]), complete: z.boolean() })).default([]) });
+
+/** what has to be visible for each kind of close-up */
+const NEEDS: Record<string, string> = { gloss: "handwriting", signature: "handwriting", dedication: "handwriting", stamp: "stamp" };
+
+/** The ids of the close-ups that visibly are what their kind says. A close-up nobody confirmed is not on the cover. */
+export async function confirmCloseups(organizationId: string, itemId: string, settings: ResolvedAiSettings, closeups: { id: string; kind: string; data: Buffer }[], opts: { category?: "interactive" | "backfill"; job?: Job | null } = {}) {
+  if (!closeups.length) return { ids: new Set<string>(), costUsd: 0 };
+  const images = await Promise.all(
+    closeups.map(async (c, n) => {
+      const { data, info } = await sharp(c.data).resize({ width: 1200, height: 1200, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer({ resolveWithObject: true });
+      return { id: `cut-${n + 1}`, label: `cut-${n + 1}`, data, mime: "image/jpeg" as const, detail: "high" as const, width: info.width, height: info.height };
+    }),
+  );
+  const r = await focusedCall({
+    organizationId,
+    itemId,
+    settings,
+    purpose: "cover-closeups",
+    category: opts.category ?? "backfill",
+    job: opts.job ?? null,
+    validator: checkZ,
+    request: { instructions: CHECK_RULES, userText: "# הקטעים", images, schemaName: "cover_closeups", schema: CHECK_SCHEMA as unknown as Record<string, unknown>, maxOutputTokens: 4000 },
+  });
+  const ids = new Set<string>();
+  closeups.forEach((c, n) => {
+    const seen = r.value.closeups.find((x) => x.imageId === `cut-${n + 1}`);
+    if (seen && seen.complete && seen.content === NEEDS[c.kind]) ids.add(c.id);
+  });
+  return { ids, costUsd: r.costUsd ?? 0 };
 }
 
 export async function directCover(organizationId: string, itemId: string, settings: ResolvedAiSettings, text: { headline: string; description: string }, opts: { category?: "interactive" | "backfill"; job?: Job | null } = {}) {
@@ -87,12 +186,22 @@ export async function directCover(organizationId: string, itemId: string, settin
     const inside = validBox(found);
     return img && inside ? { img, box: unzoom(inside, img.zoomBox) } : null;
   };
-  const pages: DirectedPage[] = [];
+  let pages: (DirectedPage & { data: Buffer })[] = [];
   for (const p of r.value.titlePages) {
-    const at = place(p);
-    // a box of nearly the whole photo says nothing about where the page is
-    if (!at || at.box.w * at.box.h > 0.8 || at.box.w < 0.12 || at.box.h < 0.2 || pages.some((x) => x.assetId === at.img.assetId)) continue;
-    pages.push({ assetId: at.img.assetId, box: at.box, work: p.work });
+    const img = byId.get(p.imageId);
+    if (!img) continue;
+    // corners read on an enlarged part are brought back to the whole photo
+    const z = img.zoomBox;
+    const quad = validQuad([p.tl, p.tr, p.br, p.bl].map((c) => (z ? [z.x + c.x * z.w, z.y + c.y * z.h] : [c.x, c.y]) as [number, number]));
+    if (!quad) continue;
+    const xs = quad.map((c) => c[0]);
+    const ys = quad.map((c) => c[1]);
+    const around = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    // a shape of nearly the whole photo says nothing about where the page is
+    if (around.w * around.h > 0.8 || around.w < 0.12 || around.h < 0.2 || pages.some((x) => x.assetId === img.assetId)) continue;
+    // the whole photo this marking belongs to (an enlarged part points back to it)
+    const whole = img.zoomOf ? (byId.get(img.zoomOf) ?? img) : img;
+    pages.push({ assetId: img.assetId, box: { ...around, quad }, work: p.work, data: whole.data });
   }
   const finds: DirectedFind[] = [];
   for (const f of [...r.value.finds].sort((a, b) => b.importance - a.importance)) {
@@ -101,5 +210,17 @@ export async function directCover(organizationId: string, itemId: string, settin
     if (finds.some((x) => x.assetId === at.img.assetId && iou(x.box, at.box) > 0.5)) continue;
     finds.push({ assetId: at.img.assetId, sourceKind: at.img.source, box: at.box, kind: f.kind, caption: f.captionHe?.slice(0, 120) ?? null, importance: f.importance, confidence: f.confidence });
   }
-  return { pages, finds, costUsd: r.costUsd ?? 0 };
+  // only the pages a cover can show
+  let costUsd = r.costUsd ?? 0;
+  let placed: DirectedPage[] = pages.slice(0, 3).map(({ data: _data, ...p }) => p);
+  if (pages.length) {
+    try {
+      const second = await refinePages(organizationId, itemId, settings, pages.slice(0, 3), opts);
+      placed = second.pages;
+      costUsd += second.costUsd;
+    } catch (err) {
+      log.warn("cover corner refinement failed, keeping the first marking", { itemId, err });
+    }
+  }
+  return { pages: placed, finds, costUsd };
 }

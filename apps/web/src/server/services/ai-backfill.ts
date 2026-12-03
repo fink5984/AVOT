@@ -6,7 +6,8 @@ import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { focusedCall } from "../ai/focused-call";
 import { prepareImages } from "../ai/images";
 import { enumName, guardCategories, unzoom, validBox, iou, visualFacts, type Box } from "../ai/composition";
-import { directCover, type DirectedFind } from "../ai/cover-director";
+import { confirmCloseups, directCover, type DirectedFind } from "../ai/cover-director";
+import { storage } from "../storage";
 import { CROP_KINDS, CONFIDENCES, type AnalysisResult } from "../ai/schema";
 import { runMarketResearch } from "../ai/market-research";
 import { comparablesBlock, guardEstimate } from "../ai/valuation";
@@ -376,19 +377,36 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   const found = await addFinds(organizationId, itemId, directed.finds);
   const pictures = await designPictures(organizationId, subject.itemIds);
   const known = new Set(pictures.map((p) => p.ref));
-  const boxes: Record<string, Box> = {};
+  const boxes: NonNullable<Parameters<typeof upsertDesign>[1]["brief"]>["boxes"] & object = {};
   const pages = directed.pages.map((p) => ({ ref: `a:${p.assetId}`, box: p.box })).filter((p) => known.has(p.ref)).slice(0, 3);
   for (const p of pages) boxes[p.ref] = p.box;
   // a title page says what the book is; a binding comes after it
   const main = pages.length ? pages.map((p) => p.ref) : ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 3).map((p) => p.ref);
   // close-ups: what the director marked as the copy's distinction first, then by kind and readability
-  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true } });
+  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true, storageKey: true } });
   const weight = new Map([...found].map(([f, id]) => [id, f.importance]));
   const ranked = crops
     .filter((c) => MAGNIFY_ORDER.includes(c.kind))
     .sort((a, b) => (weight.get(b.id) ?? 0) - (weight.get(a.id) ?? 0) || MAGNIFY_ORDER.indexOf(a.kind) - MAGNIFY_ORDER.indexOf(b.kind) || Number(a.lowResolution) - Number(b.lowResolution) || b.width * b.height - a.width * a.height);
-  const first = ranked[0];
-  const second = ranked.find((c) => first && c.kind !== first.kind && !c.lowResolution);
+  // each candidate is looked at on its own: a caption must never name what the cut does not show
+  let confirmed = new Set<string>();
+  const candidates = ranked.slice(0, 5);
+  if (candidates.length) {
+    assertRoom(meter, limits);
+    meter.calls++;
+    try {
+      const store = storage();
+      const check = await confirmCloseups(organizationId, itemId, settings, await Promise.all(candidates.map(async (c) => ({ id: c.id, kind: c.kind, data: await store.getBuffer(c.storageKey) }))), { category: "backfill" });
+      meter.costUsd += check.costUsd;
+      confirmed = check.ids;
+    } catch (err) {
+      log.warn("close-up check failed, the cover goes without close-ups", { itemId, err });
+    }
+  }
+  const sure = candidates.filter((c) => confirmed.has(c.id));
+  const first = sure[0];
+  // a wide gloss already spans the foot of the cover: beside several title pages a second close-up only crowds it
+  const second = first && first.width / first.height > 2.6 && main.length > 1 ? undefined : sure.find((c) => first && c.kind !== first.kind && !c.lowResolution);
   const chosen = [first, second].filter((c): c is NonNullable<typeof c> => !!c && known.has(`c:${c.id}`));
   const magnify = chosen.map((c) => ({ ref: `c:${c.id}`, shape: c.width / c.height > 2.2 ? ("rect" as const) : ("oval" as const) }));
   let copy = autoCopy(text, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
@@ -398,8 +416,16 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   try {
     const answer = await focusedCheck(organizationId, itemId, settings, null, { ...text, previous: copy, cropCaptions: crops.map((c) => ({ key: c.id, kind: c.kind })) }, "backfill");
     meter.costUsd += answer.costUsd ?? 0;
-    const written = copyFromAnswer(answer, crops.map((c) => c.id));
+    let written = copyFromAnswer(answer, crops.map((c) => c.id));
     copy = verifyCopy(written, { ...text, bookTitle: subject.bookTitle }).copy;
+    // a volume whose list misses a work of its own title: asked once more, naming the title
+    if (written.multiWork && copy.volumeHe?.startsWith("כמה") && subject.bookTitle && meter.calls < (limits.maxCalls ?? Infinity)) {
+      meter.calls++;
+      const again = await focusedCheck(organizationId, itemId, settings, null, { ...text, previous: written, cropCaptions: crops.map((c) => ({ key: c.id, kind: c.kind })), note: `הרשימה ב-points חסרה חיבור. שם הספר במערכת: "${subject.bookTitle}". כל חיבור שבשם חייב שורה משלו ב-points.` }, "backfill");
+      meter.costUsd += again.costUsd ?? 0;
+      written = copyFromAnswer(again, crops.map((c) => c.id));
+      copy = verifyCopy(written, { ...text, bookTitle: subject.bookTitle }).copy;
+    }
   } catch (err) {
     log.warn("backfill design text failed, using the catalog fields alone", { itemId, err });
   }

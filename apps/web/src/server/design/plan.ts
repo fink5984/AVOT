@@ -44,7 +44,8 @@ export const ARRANGEMENTS: Record<number, string[]> = {
 /** for title pages cut out of their photos (upright pages): as large as the space allows */
 export const PAGE_ARRANGEMENTS: Record<number, string> = { 1: "hero", 2: "pagesPair", 3: "pagesStack" };
 export const ALL_ARRANGEMENTS = [...new Set([...Object.values(ARRANGEMENTS).flat(), ...Object.values(PAGE_ARRANGEMENTS)])];
-const boxSchema = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().min(0.05).max(1), h: z.number().min(0.05).max(1) });
+/** quad: the page's four corners, when it lies tilted - it is then straightened */
+const boxSchema = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().min(0.05).max(1), h: z.number().min(0.05).max(1), quad: z.array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])).length(4).nullish() });
 export type PictureBox = z.infer<typeof boxSchema>;
 export const CORNERS = ["bottom-outer", "bottom-inner", "top-outer", "top-inner"] as const;
 export const PROFILES = ["bidspirit", "wide", "square"] as const;

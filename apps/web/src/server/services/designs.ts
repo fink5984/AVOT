@@ -18,7 +18,7 @@ import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings"
 import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } from "../design/content";
 import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
-import { trimToItem } from "../design/mask";
+import { straightenPage, trimToItem, validQuad } from "../design/mask";
 import { ALL_ARRANGEMENTS, ENGINE_VERSION, makePlan, PALETTES, planRefs, planSchema, PROFILES, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
 import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
@@ -164,7 +164,9 @@ export async function loadPictures(organizationId: string, itemIds: string[], pl
     const area = plan.images.find((i) => i.ref === `a:${a.id}`)?.box;
     if (area) {
       const meta = await sharp(buffer).metadata();
-      buffer = await sharp(buffer).extract(pixelBox(area, meta.width!, meta.height!, 0.012)).png().toBuffer();
+      // a tilted page is laid straight, so nothing of the pages around it comes along
+      const quad = validQuad(area.quad);
+      buffer = quad ? await straightenPage(buffer, quad) : await sharp(buffer).extract(pixelBox(area, meta.width!, meta.height!, 0.012)).png().toBuffer();
       trimmed.add(`a:${a.id}`);
     }
     if (cut) buffer = await trimToItem(buffer);
