@@ -4,7 +4,7 @@ import { effectivePriority, laneOf, PRIORITY, concurrencyFromEnv } from "@/serve
 import { budgetsFor, capabilitiesFor, imageTokens } from "@/server/ai/capabilities";
 import { guardCategories, guardGallery, iou, unzoom, validBox, visualFacts } from "@/server/ai/composition";
 import { guardEstimate, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "@/server/ai/valuation";
-import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, yearConflict, yearsIn } from "@/server/design/content";
+import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, yearConflict, withGlossBadge, yearsIn } from "@/server/design/content";
 import { ARRANGEMENTS, PAGE_ARRANGEMENTS, arrangementFits, makePlan, planSchema, variationBrief, type PlanPicture } from "@/server/design/plan";
 import { compositionsOf, guardDirected } from "@/server/ai/cover-director";
 import { buildHtml, type EmbeddedPicture } from "@/server/design/html";
@@ -351,6 +351,14 @@ describe("several works in one volume, and a person's glosses", () => {
   it("a printed commentary is not a handwritten gloss", () => {
     expect(badgeSupported("GLOSSES", "שולחן ערוך עם הגהות הגאון")).toBe(false);
     expect(badgeSupported("GLOSSES", "חותמת והגהות הגאון רבי ברוך")).toBe(true);
+    // handwriting said a few words away from the glosses, before or after them
+    expect(badgeSupported("GLOSSES", "עם למעלה מ-50 הגהות בעצם כתב יד הגה\"ק")).toBe(true);
+    expect(badgeSupported("GLOSSES", "עם עשרות הגהות בכתב ידו")).toBe(true);
+    expect(badgeSupported("GLOSSES", "ובו בכתב ידו שתי הגהות")).toBe(true);
+    expect(badgeSupported("GLOSSES", "אין בו הגהות בכתב יד")).toBe(false);
+    // the cover of such a copy always carries the badge; a printed commentary never gets one
+    expect(withGlossBadge(emptyCopy("מדרש רבה"), "עם עשרות הגהות בכתב ידו").badges).toEqual(["GLOSSES"]);
+    expect(withGlossBadge(emptyCopy("מדרש רבה"), "עם הגהות הגאון").badges).toEqual([]);
   });
 });
 
@@ -386,6 +394,11 @@ describe("a tilted title page", () => {
 
   it("refuses corners that are crossed, outside the photo or tiny", () => {
     expect(validQuad([[0.1, 0.1], [0.5, 0.5], [0.5, 0.1], [0.1, 0.5]])).toBeNull();
+    // seen on a real book: the top-right corner marked three quarters of the way down cut the title off diagonally
+    expect(validQuad([[0.034, 0.146], [0.486, 0.757], [0.482, 0.96], [0.034, 0.971]])).toBeNull();
+    // a page that merely lies tilted, or is wider at the near edge, stays
+    expect(validQuad([[0.14, 0.05], [0.52, 0.09], [0.47, 0.93], [0.09, 0.89]])).not.toBeNull();
+    expect(validQuad([[0.15, 0.1], [0.49, 0.1], [0.52, 0.92], [0.11, 0.92]])).not.toBeNull();
     expect(validQuad([[0.1, 0.1], [1.4, 0.1], [0.9, 0.9], [0.1, 0.9]])).toBeNull();
     expect(validQuad([[0.1, 0.1], [0.12, 0.1], [0.12, 0.12], [0.1, 0.12]])).toBeNull();
   });

@@ -113,7 +113,9 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await expect(image).toHaveJSProperty("complete", true);
   await shot(page, "06-design-studio", "[data-testid=book-media]");
   const before = await image.getAttribute("src");
-  await studio.getByRole("button", { name: "עריכת העיצוב" }).click();
+  // both ways of getting another design are on the toolbar, each said in words
+  await expect(studio.getByRole("button", { name: "עיצוב מחדש עם AI" })).toBeVisible();
+  await expect(studio.getByTestId("design-help")).toContainText("בלי עלות");
   await studio.getByRole("button", { name: "וריאציה חדשה" }).click();
   await expect(image).not.toHaveAttribute("src", before!, { timeout: 60_000 });
 

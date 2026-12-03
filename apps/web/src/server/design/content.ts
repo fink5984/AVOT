@@ -124,8 +124,8 @@ const BADGE_TRIGGERS: Record<BadgeCode, RegExp> = {
   FIRST_EDITION: /(מהדורה ראשונה|דפוס ראשון|מהדורת? בכורה|הדפסה ראשונה)/,
   SIGNATURE: /(?<![א-ת])[והבלמשכד]{0,3}(חתימת|חתימה|חתום|חתימות)(?![א-ת])/,
   DEDICATION: /(?<![א-ת])[והבלמשכד]{0,3}(הקדשה|הקדשת|הקדשות)(?![א-ת])/,
-  // "הגהות" alone may be a printed commentary: hand writing, or a person's stamp together with their glosses
-  GLOSSES: /(?<![א-ת])[והבלמשכד]{0,3}(הגהות|הגהה) (בכתב יד|בכתי"ק|בכתי|בכתב-יד|ממנו|בעפרון|בדיו)|חות(מת|מות)[^.\n]{0,24}[ ו]הגהות/,
+  // "הגהות" alone may be a printed commentary: hand writing (said close by), or a person's stamp together with their glosses
+  GLOSSES: /(?<![א-ת])[והבלמשכד]{0,3}(הגהות|הגהה)[^.\n,;]{0,30}?(בכתב יד|בכתב-יד|בכתי|כתב ידו|כתב ידם|כתב יד קודשו|בעצם כתב|בעצם כתי|ממנו|בעפרון|בדיו)|(בכתב ידו|בעצם כתב ידו)[^.\n,;]{0,20}?(הגהות|הגהה)|חות(מת|מות)[^.\n]{0,24}[ ו]הגהות/,
   STAMP: /(?<![א-ת])[והבלמשכד]{0,3}(חותמת|חותמות)(?![א-ת])/,
   MANUSCRIPT: /(?<![א-ת])[והבלמשכד]{0,3}(כתב יד|כתב-יד)(?![א-ת])/,
   RARE: /(?<![א-ת])[והבלמשכד]{0,3}(נדיר|נדירה|נדירים)(?![א-ת])/,
@@ -144,6 +144,12 @@ export function badgeSupported(badge: BadgeCode, text: string): boolean {
     if (!NEGATION.test(before)) return true;
   }
   return false;
+}
+
+/** Handwritten glosses the catalog text states are one of the copy's highlights: the cover always says so. */
+export function withGlossBadge(copy: DesignCopy, text: string): DesignCopy {
+  if (copy.badges.includes("GLOSSES") || !badgeSupported("GLOSSES", text)) return copy;
+  return { ...copy, badges: ["GLOSSES" as const, ...copy.badges].slice(0, 4) };
 }
 
 /* ───────────── verification ───────────── */

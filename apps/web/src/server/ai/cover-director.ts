@@ -35,6 +35,8 @@ facing = מה מצולם לצד דף השער באותו צילום: none (רק 
 - חפש במיוחד את מה שהתוכן המאושר מדגיש או מצטט. כשמצוטטת בו הגהה - היא כתובה בכתב יד (לעתים שורה אחת דקה בתחתית עמוד מודפס, בדיו או בעיפרון): עבור על כל העמודים, גם עמודי טקסט רגילים, ומצא אותה.
 - התיבה צמודה לכתב עצמו עם מעט שוליים, וכוללת את כל השורה מתחילתה ועד סופה.
 - כל ממצא פעם אחת (בצילום הברור ביותר). שרבוט חסר משמעות - importance = 1.
+- הגהה היא כתב יד על דפי הספר עצמו. פתק, דף או נייר נפרד שהונח בתוך הספר ומדבקות אינם ממצא ואינם הגהה, גם כשכתוב בהם ביד.
+- כשהתוכן מדגיש הגהות בכתב יד: החזר לפחות 3 הגהות שונות, מהגדולות והקריאות ביותר, importance = 3. בדוק שהתיבה יושבת על כתב היד עצמו ולא על האותיות המודפסות שלידו.
 - captionHe: עד 6 מילים לפי התוכן המאושר (למשל "הגהה בכתב ידו", "חותמת הבעלים"). quote: הקטע מהתוכן שעליו הוא נשען.
 - importance: 3 = הדבר שהתוכן מדגיש כייחוד העותק, 2 = משמעותי, 1 = שולי.
 
@@ -46,6 +48,7 @@ facing = מה מצולם לצד דף השער באותו צילום: none (רק 
 - כמה תמונות: לפי מה שיש בספר, לא לפי תבנית. כשיש כמה דברים מעניינים (כמה שערים, כריכה מיוחדת, איור, מפה, עמוד מעוטר, עמוד עם הגהות, חותמות או הקדשה) - 3 עד 5. כשאין משהו מיוחד - 2: דף השער ואיתו כריכה או עמוד פנימי יפה. תמונה אחת רק כשאין שום צילום נוסף שמוסיף.
 - התמונה הראשונה היא הראשית: הגדולה ביותר ומונחת מקדימה, לרוב דף השער.
 - כל צילום פעם אחת בכל עיצוב.
+- כשהתוכן מדגיש הגהות בכתב יד: בכל עיצוב לפחות תמונה אחת של עמוד שרואים בו את כתב היד בבירור.
 - חצי ריק אינו מוצג: דף שער שצולם פתוח ליד עמוד ריק - תמיד title_page, לעולם לא whole. כל צילום פתוח שצד אחד שלו ריק - רק detail של העמוד הכתוב.
 - ספר פתוח שלם (whole) רק כשרואים משהו בשני הצדדים - למשל פתיחה מאמצע הספר עם טקסט או איור בשני העמודים. כשצריך ספר פתוח, העדף צילום כזה.
 - show: whole = הספר או העמוד כפי שצולם (הרקע מוסר אוטומטית); title_page = רק דף השער עצמו (רק לצילום שסימנת ב-titlePages); detail = רק האזור x,y,w,h (איור, מפה, מסגרת מעוטרת, קטע מעניין בעמוד) - אזור גדול, לפחות רבע מרוחב הצילום. ב-whole וב-title_page: x,y,w,h = null.
@@ -248,8 +251,8 @@ const checkZ = z.object({ closeups: z.array(z.object({ imageId: z.string(), cont
 const NEEDS: Record<string, string> = { gloss: "handwriting", signature: "handwriting", dedication: "handwriting", stamp: "stamp" };
 
 /** The ids of the close-ups that visibly are what their kind says. A close-up nobody confirmed is not on the cover. */
-export async function confirmCloseups(organizationId: string, itemId: string, settings: ResolvedAiSettings, closeups: { id: string; kind: string; data: Buffer }[], opts: { category?: "interactive" | "backfill"; job?: Job | null } = {}) {
-  if (!closeups.length) return { ids: new Set<string>(), costUsd: 0 };
+export async function confirmCloseups(organizationId: string, itemId: string, settings: ResolvedAiSettings, closeups: { id: string; kind: string; data: Buffer }[], opts: { category?: CallCategory; job?: Job | null } = {}) {
+  if (!closeups.length) return { ids: new Set<string>(), shows: new Set<string>(), costUsd: 0 };
   const images = await Promise.all(
     closeups.map(async (c, n) => {
       const { data, info } = await sharp(c.data).resize({ width: 1200, height: 1200, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer({ resolveWithObject: true });
@@ -267,11 +270,15 @@ export async function confirmCloseups(organizationId: string, itemId: string, se
     request: { instructions: CHECK_RULES, userText: "# הקטעים", images, schemaName: "cover_closeups", schema: CHECK_SCHEMA as unknown as Record<string, unknown>, maxOutputTokens: 4000 },
   });
   const ids = new Set<string>();
+  const shows = new Set<string>();
   closeups.forEach((c, n) => {
     const seen = r.value.closeups.find((x) => x.imageId === `cut-${n + 1}`);
-    if (seen && seen.complete && seen.content === NEEDS[c.kind]) ids.add(c.id);
+    if (!seen || seen.content !== NEEDS[c.kind]) return;
+    shows.add(c.id);
+    if (seen.complete) ids.add(c.id);
   });
-  return { ids, costUsd: r.costUsd ?? 0 };
+  /** ids: seen whole; shows: the right thing is there, even when part of it runs past the cut */
+  return { ids, shows, costUsd: r.costUsd ?? 0 };
 }
 
 export async function directCover(
@@ -279,8 +286,8 @@ export async function directCover(
   itemId: string,
   settings: ResolvedAiSettings,
   text: { headline: string; description: string },
-  /** galleryOnly: the cover is not composed now, so the title pages are not marked a second time */
-  opts: { category?: CallCategory; job?: Job | null; findings?: { text: string; assetIds: string[] }[]; galleryOnly?: boolean } = {},
+  /** galleryOnly: the cover is not composed now, so the title pages are not marked a second time; current: the design a person asked to replace */
+  opts: { category?: CallCategory; job?: Job | null; findings?: { text: string; assetIds: string[] }[]; galleryOnly?: boolean; current?: { assetIds: string[]; arrangement: string } | null } = {},
 ): Promise<Direction> {
   const prepared = await prepareImages(organizationId, itemId, settings.cfg);
   const images = prepared.images;
@@ -289,6 +296,8 @@ export async function directCover(
     const on = images.filter((i) => !i.zoomOf && f.assetIds.includes(i.assetId)).map((i) => i.id);
     return `- ${redactPersonal(f.text.slice(0, 200)) ?? ""}${on.length ? ` (${on.join(", ")})` : ""}`;
   });
+  const now = opts.current ? images.filter((i) => !i.zoomOf && opts.current!.assetIds.includes(i.assetId)).map((i) => i.id) : [];
+  const again = opts.current ? ["", "# עיצוב מחדש", `העיצוב הנוכחי: התמונות ${now.join(", ") || "-"} בסידור ${opts.current.arrangement}. ביקשו עיצוב אחר: ההצעה הראשונה שונה ממנו בבירור (תמונות נוספות או אחרות, חיתוך אחר או סידור אחר), בלי לוותר על מה שחשוב בעותק.`] : [];
   const r = await focusedCall({
     organizationId,
     itemId,
@@ -299,7 +308,7 @@ export async function directCover(
     validator: directorZ,
     request: {
       instructions: DIRECTOR_RULES,
-      userText: ["# התוכן הקטלוגי", `כותרת: ${redactPersonal(text.headline) ?? ""}`, "תיאור:", redactPersonal(text.description) ?? "", ...(found.length ? ["", "# מה זוהה בניתוח", ...found] : [])].join("\n"),
+      userText: ["# התוכן הקטלוגי", `כותרת: ${redactPersonal(text.headline) ?? ""}`, "תיאור:", redactPersonal(text.description) ?? "", ...(found.length ? ["", "# מה זוהה בניתוח", ...found] : []), ...again].join("\n"),
       images: images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: i.detail, width: i.width, height: i.height })),
       schemaName: "cover_director",
       schema: DIRECTOR_SCHEMA as unknown as Record<string, unknown>,

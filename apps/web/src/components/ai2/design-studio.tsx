@@ -14,7 +14,7 @@ import type { DesignView } from "@/server/services/designs";
 /*
  * The focused design editor of one book / lot, on the same engine that renders the final image: family, layout,
  * colours, pictures and their order, placement and size, close-ups, texts (only what the catalog text supports),
- * branding. No AI call is made by anything here.
+ * branding. The one AI action is "עיצוב מחדש עם AI" (a paid call, in the background); everything else is free.
  */
 
 const PALETTE: Record<string, string> = { green: "ירוק", navy: "כחול", maroon: "בורדו", tobacco: "חום", charcoal: "פחם", petrol: "טורקיז כהה", plum: "חציל", olive: "זית", steel: "כחול אפור", brick: "טרקוטה" };
@@ -26,9 +26,9 @@ const CORNER: Record<string, string> = { "bottom-outer": "למטה בחוץ", "b
 const PROFILE: Record<string, string> = { bidspirit: "קטלוג 5:3 (3000×1800)", wide: "רחב 16:9", square: "ריבוע" };
 const STATUS: Record<string, { label: string; tone: Tone }> = {
   PREVIEW: { label: "תצוגה מקדימה", tone: "neutral" },
-  PENDING: { label: "ממתין לרינדור", tone: "info" },
+  PENDING: { label: "מכין את התמונה...", tone: "info" },
   READY: { label: "מוכן לפרסום", tone: "green" },
-  STALE: { label: "לא עדכני", tone: "warn" },
+  STALE: { label: "יש שינויים שעוד לא הופקו", tone: "warn" },
   BLOCKED: { label: "ממתין להתאמה", tone: "danger" },
   FAILED: { label: "הרינדור נכשל", tone: "danger" },
 };
@@ -124,27 +124,43 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={status.tone}>{status.label}</Badge>
-          <span className="text-[12px] text-muted">{d.planSource === "MANUAL" ? "עריכה ידנית" : d.planSource === "AI" ? "הצעת AI" : "אוטומטי"}</span>
-          {!view.approved && <span className="text-[12px] text-muted">תמונה סופית תיווצר לאחר אישור הפרטים.</span>}
+          <span className="text-[12px] text-muted">{d.planSource === "MANUAL" ? "שונה ידנית" : "הצעת AI"}</span>
         </div>
         <div className="flex flex-wrap gap-2">
-          {d.finalUrl && d.fresh && (
-            <ButtonLink href={`${d.finalUrl}&download=1`} size="sm" icon={<Download />}>
-              הורדה
-            </ButtonLink>
-          )}
-          {canEdit && (
-            <Button size="sm" aria-expanded={editing} onClick={() => setEditing((x) => !x)}>
-              {editing ? "סגירת העריכה" : "עריכת העיצוב"}
+          {canEdit && !view.isLot && (
+            <Button size="sm" variant="primary" icon={<Sparkles />} loading={busy === "direct"} disabled={pending} onClick={() => send("direct", { action: "direct" }, "העיצוב מחדש התחיל. התמונה תתעדכן כאן בעוד כדקה-שתיים")}>
+              עיצוב מחדש עם AI
             </Button>
           )}
-          {canEdit && view.approved && (
-            <Button size="sm" variant="primary" loading={busy === "render" || pending} onClick={() => send("render", { action: "render" }, "הרינדור הסופי נכנס לתור")}>
-              הפקת תמונה סופית
+          {canEdit && plan && (
+            <Button size="sm" icon={<RefreshCw />} loading={busy === "variation"} disabled={pending} onClick={() => send("variation", { action: "variation" })}>
+              וריאציה חדשה
+            </Button>
+          )}
+          {d.finalUrl && d.fresh ? (
+            <ButtonLink href={`${d.finalUrl}&download=1`} size="sm" icon={<Download />}>
+              הורדת התמונה
+            </ButtonLink>
+          ) : (
+            canEdit &&
+            !d.plainChosen && (
+              <Button size="sm" icon={<Download />} loading={busy === "render" || pending} onClick={() => send("render", { action: "render" }, "התמונה בהכנה, כפתור ההורדה יופיע כשתהיה מוכנה")}>
+                הפקת תמונה להורדה
+              </Button>
+            )
+          )}
+          {canEdit && (
+            <Button size="sm" variant="ghost" aria-expanded={editing} onClick={() => setEditing((x) => !x)}>
+              {editing ? "סגירת העריכה" : "עריכת העיצוב"}
             </Button>
           )}
         </div>
       </div>
+      {canEdit && (
+        <p className="text-[12px] text-muted" data-testid="design-help">
+          {view.isLot ? "עיצוב מחדש עם AI נעשה בדף הספר." : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות.
+        </p>
+      )}
 
       {image && !d.plainChosen ? (
         // eslint-disable-next-line @next/next/no-img-element
@@ -172,21 +188,13 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
       {canEdit && plan && editing && (
         <>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" icon={<RefreshCw />} loading={busy === "variation"} onClick={() => send("variation", { action: "variation" })}>
-              וריאציה חדשה
-            </Button>
-            {view.lotNumber === null && (
-              <Button size="sm" loading={busy === "direct" || pending} title="הבינה המלאכותית עוברת שוב על כל הצילומים ובוחרת תמונות, חיתוכים וסידור (בתשלום)" onClick={() => send("direct", { action: "direct" }, "בחירת התמונות מחדש נכנסה לתור")}>
-                בחירת תמונות מחדש
-              </Button>
-            )}
-            {d.hasAiPlan && (
-              <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === "reset"} onClick={() => send("reset", { action: "reset" }, "שוחזרה הצעת ה-AI")}>
-                איפוס להצעת ה-AI
+            {d.hasAiPlan && d.planSource === "MANUAL" && (
+              <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === "reset"} onClick={() => send("reset", { action: "reset" }, "העיצוב חזר להצעת ה-AI")}>
+                ביטול השינויים הידניים
               </Button>
             )}
             <Button size="sm" variant="ghost" icon={<ImageOff />} onClick={() => send("plain", { action: "plain", plain: !d.plainChosen })}>
-              {d.plainChosen ? "חזרה לעיצוב" : "תמונה רגילה בלי עיצוב"}
+              {d.plainChosen ? "חזרה לתמונה המעוצבת" : "לפרסם תמונה רגילה בלי עיצוב"}
             </Button>
           </div>
 

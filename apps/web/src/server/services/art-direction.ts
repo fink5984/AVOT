@@ -7,12 +7,13 @@ import { asJson } from "../json";
 import { getAiSettings } from "../ai/settings";
 import { compositionsOf, directCover, type Direction } from "../ai/cover-director";
 import type { AnalysisResult } from "../ai/schema";
-import { autoCopy } from "../design/content";
+import { autoCopy, badgeSupported, withGlossBadge } from "../design/content";
+import { chooseCloseups } from "./closeups";
 import { designCopySchema } from "../design/types";
-import { makePlan, planSchema } from "../design/plan";
+import { makePlan, planSchema, type DesignPlan } from "../design/plan";
 import { RendererUnavailable } from "../design/render";
 import { writeAiGallery, type AiGalleryItem, type EvidenceRef } from "./gallery";
-import { designPictures, designSubject, renderPreview, upsertDesign } from "./designs";
+import { designPictures, designSubject, renderFinal, renderPreview, upsertDesign } from "./designs";
 import { JobDeferred } from "../jobs/queue";
 import type { DesignCopy } from "../design/types";
 import type { PlanBrief } from "../design/plan";
@@ -79,18 +80,33 @@ export async function composeApprovedCover(organizationId: string, itemId: strin
   const proposed = (run?.outputs as unknown as PipelineOutputs | null)?.design ?? null;
   const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true, width: true, height: true, forDesign: true } });
   const captioned = crops.filter((c) => copy?.captions[c.id] && MAGNIFIED_KINDS.includes(c.kind));
-  const magnify = (captioned.length ? captioned : crops.filter((c) => c.forDesign && MAGNIFIED_KINDS.includes(c.kind)))
+  let magnify: PlanBrief["magnify"] = (captioned.length ? captioned : crops.filter((c) => c.forDesign && MAGNIFIED_KINDS.includes(c.kind)))
     .slice(0, 2)
     .map((c) => ({ ref: `c:${c.id}`, shape: c.width / c.height > 2.2 ? ("rect" as const) : ("oval" as const) }));
+  const said = `${subject.headline}\n${subject.description}`;
+  const glossy = badgeSupported("GLOSSES", said);
+  let written = copy ?? autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
+  let shown = pictures;
+  if (glossy) {
+    // a copy with handwritten glosses shows one of them, whatever else it has
+    const closeups = await chooseCloseups(organizationId, itemId, settings, { finds: direction?.finds ?? [], glossy, pictures: chosen?.main.length ?? 1, category: "interactive", job });
+    if (closeups.magnify.length) magnify = closeups.magnify;
+    shown = await designPictures(organizationId, subject.itemIds);
+    written = withGlossBadge(written, said);
+    const first = magnify[0]?.ref.slice(2);
+    if (first && shown.some((p) => p.ref === `c:${first}` && p.role === "gloss") && !written.captions[first]) written = { ...written, captions: { ...written.captions, [first]: { he: "הגהה בכתב יד", en: null, quote: null } } };
+  }
   // "no design needed" was said without seeing the photos: with several pictures worth showing there is one
-  const family = proposed?.needed === false ? ((chosen?.main.length ?? 0) > 1 ? null : ("plain" as const)) : ((proposed?.family as PlanBrief["family"]) ?? null);
-  const brief: PlanBrief | null = chosen ? { ...chosen, family, magnify, reason: chosen.why } : null;
-  return upsertDesign(subject, { brief, copy, source: "AI" }, settings.pipeline.design);
+  const family = proposed?.needed === false ? (glossy || (chosen?.main.length ?? 0) > 1 ? null : ("plain" as const)) : ((proposed?.family as PlanBrief["family"]) ?? null);
+  const brief: PlanBrief | null = chosen ? { ...chosen, family, magnify, reason: chosen.why } : glossy && magnify.length ? { main: shown.filter((p) => !p.isCrop && (p.role === "title_page" || p.role === "cover")).slice(0, 2).map((p) => p.ref), family: null, magnify } : null;
+  return upsertDesign(subject, { brief, copy: glossy ? written : copy, source: "AI" }, settings.pipeline.design);
 }
 
 /**
- * "בחירת תמונות מחדש": the director looks at all the photos again and the book's design gets its new compositions. The
- * texts, the close-ups and the look stay; a failure leaves the design as it was, with the reason on it.
+ * "עיצוב מחדש עם AI": the director looks at all the photos again, asked for something other than what is shown, and the
+ * close-ups are chosen again from everything the book has by now (what a person added comes first). The texts stay; the
+ * colours, faces and side change too. The final image is made at once. A failure leaves the design as it was, with the
+ * reason on it.
  */
 export async function runDirectionJob(job: Job) {
   const { designId } = job.payload as { designId: string };
@@ -101,26 +117,50 @@ export async function runDirectionJob(job: Job) {
   try {
     const subject = await designSubject(organizationId, itemId, null);
     const settings = await getAiSettings(organizationId);
-    const direction = await directCover(organizationId, itemId, settings, { headline: subject.headline, description: subject.description }, { category: "interactive", findings: await analysisFindings(itemId) });
-    const pictures = await designPictures(organizationId, subject.itemIds);
-    const chosen = compositionsOf(direction, new Set(pictures.map((p) => p.ref)));
-    if (!chosen) throw new AppError("CONFLICT", "לא התקבלה בחירת תמונות חדשה, העיצוב נשאר כפי שהיה");
     const current = planSchema.safeParse(design.plan);
-    const stored = designCopySchema.safeParse(design.copy);
-    const copy = stored.success ? stored.data : autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle });
     const was = current.success ? current.data : null;
-    const plan = makePlan(
-      pictures,
-      { ...chosen, family: was && was.family !== "plain" ? was.family : null, magnify: was?.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })) ?? [], reason: chosen.why },
-      copy,
-      { seedKey: itemId, shuffle: Math.floor(Date.now() / 1000) % 100_000, families: settings.pipeline.design.families, languages: was?.languages ?? settings.pipeline.design.languages, profile: was?.profile ?? settings.pipeline.design.profile, branding: was?.branding ?? { strip: true, logo: subject.isAvot } },
-    );
-    await db.itemDesign.update({ where: { id: designId }, data: { plan: asJson(plan), aiPlan: asJson(plan), planSource: "AI", plainChosen: false, updatedAt: new Date() } });
+    const shownRefs = was?.images.map((i) => i.ref) ?? [];
+    const said = `${subject.headline}\n${subject.description}`;
+    const direction = await directCover(organizationId, itemId, settings, { headline: subject.headline, description: subject.description }, { category: "interactive", findings: await analysisFindings(itemId), current: was ? { assetIds: shownRefs.filter((r) => r.startsWith("a:")).map((r) => r.slice(2)), arrangement: was.arrangement } : null });
+    const glossy = badgeSupported("GLOSSES", said);
+    const closeups = await chooseCloseups(organizationId, itemId, settings, { finds: direction.finds, glossy, pictures: direction.covers[0]?.pictures.length ?? 1, category: "interactive" });
+    const pictures = await designPictures(organizationId, subject.itemIds);
+    const composed = compositionsOf(direction, new Set(pictures.map((p) => p.ref)));
+    if (!composed) throw new AppError("CONFLICT", "לא התקבלה בחירת תמונות חדשה, העיצוב נשאר כפי שהיה");
+    // should the first proposal still be what is on the cover now, one of the others takes its place
+    const same = (c: { main: string[]; arrangement?: string | null }) => !!was && c.arrangement === was.arrangement && c.main.join() === shownRefs.join();
+    const other = same(composed) ? composed.alternatives.find((c) => !same(c)) : undefined;
+    const chosen = other ? { ...composed, ...other, alternatives: [composed, ...composed.alternatives.filter((c) => c !== other)] } : composed;
+    const magnify = closeups.magnify.length ? closeups.magnify : (was?.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })) ?? []);
+    const stored = designCopySchema.safeParse(design.copy);
+    const copy = withGlossBadge(stored.success ? stored.data : autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle }), said);
+    const plan = makePlan(pictures, { ...chosen, family: null, magnify, reason: composed.why }, copy, {
+      seedKey: itemId,
+      shuffle: Math.floor(Date.now() / 1000) % 100_000,
+      history: was ? [was] : [],
+      families: settings.pipeline.design.families,
+      languages: was?.languages ?? settings.pipeline.design.languages,
+      profile: was?.profile ?? settings.pipeline.design.profile,
+      branding: was?.branding ?? { strip: true, logo: subject.isAvot },
+    });
+    await db.itemDesign.update({ where: { id: designId }, data: { plan: asJson(plan), aiPlan: asJson(plan), planSource: "AI", copy: asJson(copy), plainChosen: false, updatedAt: new Date() } });
     await writeDirectedGallery(organizationId, itemId, direction.gallery).catch((err) => log.warn("directed gallery not saved", { itemId, err }));
     await settle(null);
     await renderPreview(designId);
+    await renderFinal(designId, job.createdById);
+    await followInSingleBookLots(organizationId, itemId, plan, copy, job.createdById).catch((err) => log.warn("lot cover not updated after the new design", { itemId, err }));
   } catch (err) {
     log.warn("cover direction failed", { designId, err });
     await settle(err instanceof AppError || err instanceof RendererUnavailable ? err.message : "בחירת התמונות מחדש נכשלה, העיצוב נשאר כפי שהיה");
+  }
+}
+
+/** The cover of a lot that holds this book alone is the book's cover with the lot's number: it follows, unless a person made it. */
+async function followInSingleBookLots(organizationId: string, itemId: string, plan: DesignPlan, copy: DesignCopy, userId: string | null) {
+  for (const lot of await db.itemDesign.findMany({ where: { inventoryItemId: itemId, lotId: { not: null } } })) {
+    if (lot.planSource === "MANUAL" || (await designSubject(organizationId, itemId, lot.lotId)).itemIds.length !== 1) continue;
+    const own = planSchema.safeParse(lot.plan);
+    await db.itemDesign.update({ where: { id: lot.id }, data: { plan: asJson({ ...plan, branding: own.success ? own.data.branding : plan.branding }), aiPlan: asJson(plan), planSource: "AI", copy: asJson(copy), plainChosen: false, error: null, updatedAt: new Date() } });
+    await renderFinal(lot.id, userId);
   }
 }

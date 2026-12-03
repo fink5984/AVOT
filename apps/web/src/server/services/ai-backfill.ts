@@ -6,9 +6,8 @@ import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { focusedCall } from "../ai/focused-call";
 import { prepareImages } from "../ai/images";
 import { enumName, guardCategories, unzoom, validBox, iou, visualFacts, type Box } from "../ai/composition";
-import { compositionsOf, confirmCloseups, directCover, emptyDirection, type DirectedFind } from "../ai/cover-director";
+import { compositionsOf, directCover, emptyDirection } from "../ai/cover-director";
 import { analysisFindings, writeDirectedGallery } from "./art-direction";
-import { storage } from "../storage";
 import { CROP_KINDS, CONFIDENCES, type AnalysisResult } from "../ai/schema";
 import { runMarketResearch } from "../ai/market-research";
 import { comparablesBlock, guardEstimate } from "../ai/valuation";
@@ -16,11 +15,12 @@ import { redactPersonal } from "../ai/prompt-builder";
 import { acquireSlot, limitKeyOf, releaseSlot } from "../ai/limiter";
 import { activeProvider } from "../ai/config";
 import { computeCost } from "../ai/pricing";
-import { autoCopy, contentHashOf, verifyCopy } from "../design/content";
+import { autoCopy, badgeSupported, contentHashOf, verifyCopy, withGlossBadge } from "../design/content";
 import { log } from "../log";
 import { copyFromAnswer, focusedCheck } from "./finalizer";
 import { categoryIdsByName, ensureCategories, writeItemCategories } from "./categories";
 import { tryMakeCrop, type SourceKind } from "./crops";
+import { chooseCloseups } from "./closeups";
 import { writeAiGallery, type AiGalleryItem } from "./gallery";
 import { saveValuation } from "./valuations";
 import { designSubject, designPictures, findDesign, freshFinal, renderFinal, renderPreview, upsertDesign } from "./designs";
@@ -72,6 +72,10 @@ async function basisOf(itemId: string): Promise<Basis> {
 }
 
 const FINDING_CROPS = ["signature", "dedication", "stamp", "handwritten_note", "ownership_mark", "bookplate"];
+
+/* a book with dozens of glosses would otherwise ask for more regions than one answer can hold (it was cut mid-way) */
+const MAX_REGIONS = 14;
+const LOCATE_OUTPUT_TOKENS = 16_000;
 
 export async function planItem(organizationId: string, itemId: string, wanted: Capability[] = [...CAPABILITIES]): Promise<ItemPlan> {
   const item = await db.inventoryItem.findFirstOrThrow({ where: { id: itemId, organizationId }, include: { aiState: true, categories: true, valuations: { orderBy: { createdAt: "desc" }, take: 1 }, crops: { where: { removedAt: null }, take: 1 }, galleryEntries: { take: 1 }, designs: { where: { lotId: null }, take: 1 } } });
@@ -321,17 +325,18 @@ async function fillCrops(organizationId: string, itemId: string, settings: Resol
     category: "backfill",
     validator: z.object({ regions: z.array(z.object({ imageId: z.string(), finding: z.string().nullable(), kind: z.enum(CROP_KINDS), x: z.number(), y: z.number(), w: z.number(), h: z.number(), caption: z.string().nullable(), confidence: z.enum(CONFIDENCES) })) }),
     request: {
-      instructions: "אתה מאתר בתמונות את האזורים של ממצאים שכבר זוהו. קואורדינטות יחסיות 0..1 של התמונה כפי שאתה רואה אותה (פינה שמאלית עליונה, רוחב וגובה). לעולם לא פיקסלים. אזור שלא נמצא - אל תחזיר אותו. החזר JSON בלבד.",
+      instructions: `אתה מאתר בתמונות את האזורים של ממצאים שכבר זוהו. קואורדינטות יחסיות 0..1 של התמונה כפי שאתה רואה אותה (פינה שמאלית עליונה, רוחב וגובה). לעולם לא פיקסלים. אזור שלא נמצא - אל תחזיר אותו. החזר לכל היותר ${MAX_REGIONS} אזורים, החשובים והברורים ביותר קודם; כשיש הרבה הגהות - רק הדוגמאות הטובות. הגהה היא כתב יד על דפי הספר עצמו: פתק או נייר נפרד שהונח בספר אינו הגהה. כיתוב קצר. החזר JSON בלבד.`,
       userText: ["# הממצאים", ...findings.map((x) => `${x.key}: ${x.f.kind} ${x.f.transcription ?? ""} ${x.f.attribution ?? ""}`)].join("\n"),
       images: images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: i.detail, width: i.width, height: i.height })),
       schemaName: "backfill_locate",
       schema: obj({ regions: { type: "array", items: obj({ imageId: { type: "string" }, finding: ns, kind: { type: "string", enum: [...CROP_KINDS] }, x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" }, caption: ns, confidence: { type: "string", enum: [...CONFIDENCES] } }) } }),
-      maxOutputTokens: 6000,
+      maxOutputTokens: LOCATE_OUTPUT_TOKENS,
     },
   });
   meter.costUsd += r.costUsd ?? 0;
-  const done: { assetId: string; box: { x: number; y: number; w: number; h: number } }[] = [];
-  for (const region of r.value.regions) {
+  // what the book already has is not cut a second time
+  const done: { assetId: string; box: Box }[] = (await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { sourceAssetId: true, box: true } })).map((c) => ({ assetId: c.sourceAssetId, box: c.box as unknown as Box }));
+  for (const region of r.value.regions.slice(0, MAX_REGIONS)) {
     const img = images.find((i) => i.id === region.imageId);
     const box = validBox(region);
     if (!img || !box) continue;
@@ -342,31 +347,7 @@ async function fillCrops(organizationId: string, itemId: string, settings: Resol
   }
 }
 
-/* what a close-up shows, most telling first */
-const MAGNIFY_ORDER = ["gloss", "dedication", "signature", "stamp"];
 const KIND_CAPTION: Record<string, string> = { gloss: "הגהה בכתב יד", dedication: "הקדשה", signature: "חתימה", stamp: "חותמת" };
-
-/** The close-ups the director found that the book does not have yet. */
-async function addFinds(organizationId: string, itemId: string, finds: DirectedFind[]) {
-  const ids = new Map<DirectedFind, string>();
-  const created = new Set<string>();
-  const existing = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true, sourceAssetId: true, box: true } });
-  for (const f of finds) {
-    if (!MAGNIFY_ORDER.includes(f.kind)) continue;
-    const same = existing.find((c) => c.sourceAssetId === f.assetId && iou(c.box as unknown as Box, f.box) > 0.4);
-    if (same) {
-      ids.set(f, same.id);
-      continue;
-    }
-    if (f.importance < 2) continue;
-    const made = await tryMakeCrop({ organizationId, itemId, assetId: f.assetId, sourceKind: f.sourceKind, box: f.box, kind: f.kind, findingKey: null, caption: f.caption, confidence: f.confidence, forGallery: true, forDesign: true, source: "AI" });
-    if (made) {
-      ids.set(f, made.id);
-      created.add(made.id);
-    }
-  }
-  return { ids, created };
-}
 
 async function fillDesign(organizationId: string, itemId: string, settings: ResolvedAiSettings, meter: Meter, limits: BackfillLimits) {
   const subject = await designSubject(organizationId, itemId, null);
@@ -383,7 +364,13 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   }
   // the catalog pictures it chose, from the photos themselves
   await writeDirectedGallery(organizationId, itemId, directed.gallery).catch((err) => log.warn("backfill directed gallery not saved", { itemId, err }));
-  const { ids: found, created } = await addFinds(organizationId, itemId, directed.finds);
+  // the director's finds become close-ups first, so the pictures below include them
+  const said = `${text.headline}\n${text.description}`;
+  const glossy = badgeSupported("GLOSSES", said);
+  assertRoom(meter, limits);
+  const closeups = await chooseCloseups(organizationId, itemId, settings, { finds: directed.finds, glossy, pictures: directed.covers[0]?.pictures.length ?? directed.pages.length, category: "backfill" });
+  meter.costUsd += closeups.costUsd;
+  meter.calls += closeups.calls;
   const pictures = await designPictures(organizationId, subject.itemIds);
   const known = new Set(pictures.map((p) => p.ref));
   const boxes: NonNullable<Parameters<typeof upsertDesign>[1]["brief"]>["boxes"] & object = {};
@@ -392,36 +379,8 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   // the director's choice; without one: the title pages, else the title-page photo and the binding
   const chosenCover = compositionsOf(directed, known);
   const main = chosenCover?.main ?? (pages.length ? pages.map((p) => p.ref) : ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 3).map((p) => p.ref));
-  // close-ups: what the director marked as the copy's distinction first, then by kind and readability
-  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true, storageKey: true } });
-  const weight = new Map([...found].map(([f, id]) => [id, f.importance]));
-  const ranked = crops
-    .filter((c) => MAGNIFY_ORDER.includes(c.kind))
-    .sort((a, b) => (weight.get(b.id) ?? 0) - (weight.get(a.id) ?? 0) || MAGNIFY_ORDER.indexOf(a.kind) - MAGNIFY_ORDER.indexOf(b.kind) || Number(a.lowResolution) - Number(b.lowResolution) || b.width * b.height - a.width * a.height);
-  // each candidate is looked at on its own: a caption must never name what the cut does not show
-  let confirmed = new Set<string>();
-  const candidates = ranked.slice(0, 5);
-  if (candidates.length) {
-    assertRoom(meter, limits);
-    meter.calls++;
-    try {
-      const store = storage();
-      const check = await confirmCloseups(organizationId, itemId, settings, await Promise.all(candidates.map(async (c) => ({ id: c.id, kind: c.kind, data: await store.getBuffer(c.storageKey) }))), { category: "backfill" });
-      meter.costUsd += check.costUsd;
-      confirmed = check.ids;
-      // a close-up made just now that does not show what it was made for is not kept as one of the book's close-ups
-      const wrong = candidates.filter((c) => created.has(c.id) && !confirmed.has(c.id)).map((c) => c.id);
-      if (wrong.length) await db.itemCrop.updateMany({ where: { id: { in: wrong } }, data: { removedAt: new Date() } });
-    } catch (err) {
-      log.warn("close-up check failed, the cover goes without close-ups", { itemId, err });
-    }
-  }
-  const sure = candidates.filter((c) => confirmed.has(c.id));
-  const first = sure[0];
-  // a wide gloss already spans the foot of the cover: beside several title pages a second close-up only crowds it
-  const second = first && first.width / first.height > 2.6 && main.length > 1 ? undefined : sure.find((c) => first && c.kind !== first.kind && !c.lowResolution);
-  const chosen = [first, second].filter((c): c is NonNullable<typeof c> => !!c && known.has(`c:${c.id}`));
-  const magnify = chosen.map((c) => ({ ref: `c:${c.id}`, shape: c.width / c.height > 2.2 ? ("rect" as const) : ("oval" as const) }));
+  const magnify = closeups.magnify.filter((m) => known.has(m.ref));
+  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true } });
   let copy = autoCopy(text, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
   // choosing what stands on a cover needs judgment: one short text-only call, verified by the same rules as always
   assertRoom(meter, limits);
@@ -443,7 +402,8 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
     log.warn("backfill design text failed, using the catalog fields alone", { itemId, err });
   }
   // every close-up on the cover says what it is; when the model's caption did not hold, the plain kind of thing it is
-  for (const c of chosen) if (!copy.captions[c.id] && KIND_CAPTION[c.kind]) copy.captions[c.id] = { he: KIND_CAPTION[c.kind]!, en: null, quote: null };
+  for (const c of crops.filter((x) => magnify.some((m) => m.ref === `c:${x.id}`))) if (!copy.captions[c.id] && KIND_CAPTION[c.kind]) copy.captions[c.id] = { he: KIND_CAPTION[c.kind]!, en: null, quote: null };
+  copy = withGlossBadge(copy, said);
   const brief = chosenCover ? { ...chosenCover, magnify, reason: chosenCover.why } : main.length ? { main, magnify, boxes } : null;
   const design = await upsertDesign(subject, { brief, copy, source: "AUTO" }, settings.pipeline.design);
   if (!design) return;

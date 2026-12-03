@@ -480,7 +480,7 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   const activeLot = lotId ? null : await activeLotOfItem(itemId);
   const options = { families: settings.families, allFamilies: DESIGN_FAMILIES, palettes: HOUSE_PALETTES, arrangements: ALL_ARRANGEMENTS, profiles: PROFILES, shapes: MAGNIFIER_SHAPES };
-  const base = { pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
+  const base = { isLot: !!lotId, pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
   if (!design) return { ...base, design: null };
   const plan = planSchema.safeParse(design.plan);
   const verified = verifyCopy(copyOf(design, subject), { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle });

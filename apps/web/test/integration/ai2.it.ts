@@ -456,8 +456,10 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     await runDirectionJob(job);
     expect(directorCalls()).toHaveLength(3);
     const again = (await findDesign(ctx.org.id, item.id, null))!;
-    expect(again.status).toBe("PREVIEW");
+    // the new design is final at once, and it is not simply what was shown before
+    expect(again.status).toBe("READY");
     expect(again.error).toBeNull();
     expect((again.plan as unknown as DesignPlan).images).toHaveLength(2);
+    expect((again.plan as unknown as DesignPlan).panelSide).not.toBe(next.design!.plan!.panelSide);
   }, 180_000);
 });

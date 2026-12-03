@@ -4,7 +4,8 @@
  * One style; books differ by colour, faces, the side of the panel, and what the pictures are and how they lie.
  *
  * What the panel says: a short line above, the title, one line under it; the same in English, the place and year in a
- * script face. One red seal at most (first edition, several works in a volume, Eretz Israel printing). Nothing else.
+ * script face. One red seal at most (handwritten glosses, first edition, several works in a volume, Eretz Israel
+ * printing). Nothing else.
  *
  * Safety: every text is escaped; every colour, font and layout comes from the lists below; every asset is embedded as
  * a data: URI; the page carries a Content-Security-Policy that allows nothing else. No script in the page.
@@ -171,6 +172,8 @@ export function titleLines(title: string): string[] {
 
 /** the one thing worth a red seal, or none */
 function sealOf(copy: DesignCopy): { he: string[]; en: string | null } | null {
+  // what a person wrote in this very copy comes before anything the edition says
+  if (copy.badges.includes("GLOSSES")) return { he: titleLines(BADGE_LABEL.GLOSSES.he), en: BADGE_LABEL.GLOSSES.en };
   if (copy.badges.includes("FIRST_EDITION")) return { he: titleLines(BADGE_LABEL.FIRST_EDITION.he), en: BADGE_LABEL.FIRST_EDITION.en };
   if (copy.multiWork && copy.volumeHe) return { he: titleLines(copy.volumeHe.replace(/ בכרך אחד$/, "")).concat("בכרך אחד"), en: null };
   if (copy.badges.includes("ERETZ_ISRAEL")) return { he: titleLines(BADGE_LABEL.ERETZ_ISRAEL.he), en: BADGE_LABEL.ERETZ_ISRAEL.en };
@@ -240,7 +243,10 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const aspect = pic.width / pic.height;
     const round = m.shape !== "rect" && aspect < 1.8 && aspect > 0.55;
     const size = clamp(m.size * Z.h, 140, 210);
-    const box = round ? { w: size, h: size } : { w: Math.min(size * Math.max(aspect, 1), Z.w * 0.6), h: Math.min(size * Math.max(aspect, 1), Z.w * 0.6) / aspect };
+    const long = Math.min(size * Math.max(aspect, 1), Z.w * 0.6);
+    // a narrow upright detail (a gloss down a margin) keeps its shape without growing taller than the cover
+    const tall = Math.min(long / aspect, size * 1.6);
+    const box = round ? { w: size, h: size } : { w: tall * aspect, h: tall };
     // on the side of the picture zone away from the text, at the foot unless a person moved it
     const outer = mirrored || square ? zone.x + zone.w - box.w - 22 : zone.x + 18;
     const x = m.x !== null ? clamp(Z.x + m.x * Z.w - box.w / 2, zone.x + 10, zone.x + zone.w - box.w - 16) : outer;
@@ -376,6 +382,10 @@ export const FIT_SCRIPT = `(async () => {
   const mags = [...document.querySelectorAll('[data-mag]')];
   for (const m of mags) { if (panel && hit(rect(m), rect(panel))) warnings.push('התקריב מכסה חלק מלוח הטקסט'); if (strip && hit(rect(m), rect(strip))) warnings.push('התקריב מכסה את פס המיתוג'); }
   const seal = document.querySelector('[data-badge]');
-  if (seal && mags.some(m => hit(rect(seal), rect(m)))) { seal.remove(); warnings.push('העיגול האדום הוסר כדי לא לכסות את התקריב'); }
+  if (seal && mags.some(m => hit(rect(seal), rect(m)))) {
+    // up to the head of the picture side first; only when there is no room there either is it left out
+    seal.style.top = '18px';
+    if (mags.some(m => hit(rect(seal), rect(m)))) { seal.remove(); warnings.push('העיגול האדום הוסר כדי לא לכסות את התקריב'); }
+  }
   return [...new Set(warnings)];
 })()`;

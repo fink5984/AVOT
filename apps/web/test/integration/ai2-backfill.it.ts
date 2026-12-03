@@ -11,7 +11,9 @@ import { runCompletionJob } from "@/server/services/approval-completion";
 import { requestFinalize } from "@/server/services/finalize-request";
 import { effectiveLotGallery, getItemGallery } from "@/server/services/gallery";
 import { itemCategories } from "@/server/services/categories";
-import { itemCrops } from "@/server/services/crops";
+import { itemCrops, makeCrop } from "@/server/services/crops";
+import { chooseCloseups } from "@/server/services/closeups";
+import { getAiSettings } from "@/server/ai/settings";
 import { findDesign } from "@/server/services/designs";
 import { createCatalog } from "@/server/services/catalogs";
 import { assignToCatalog } from "@/server/services/assignments";
@@ -42,6 +44,8 @@ class Fake implements AiProvider {
       };
     else if (req.schemaName === "backfill_categories") body = { primary: "קבלה", secondary: [], attributes: ["חותמת בעלות"], confidence: "high" };
     else if (req.schemaName === "backfill_locate") body = { regions: [{ imageId: "img-02", finding: "f1", kind: "stamp", x: 0.2, y: 0.6, w: 0.4, h: 0.2, caption: "חותמת", confidence: "high" }] };
+    // the bigger cut is a slip someone left in the book, the other one is written on the leaf itself
+    else if (req.schemaName === "cover_gloss_judge") body = { candidates: [{ id: "g1", what: "loose_note", legible: 9 }, { id: "g2", what: "gloss", legible: 6 }], best: ["g1", "g2"] };
     else throw new ProviderError("bad_request", `unexpected ${req.schemaName}`);
     return { text: JSON.stringify(body), usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 50, reasoningTokens: 0, extraReasoningTokens: 0 }, model: this.model, requestId: null, finish: "completed" };
   }
@@ -171,4 +175,20 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     const again = await planItem(ctx.org.id, itemId, ["categories", "gallery", "crops", "design", "valuation"]);
     expect(again.capabilities.every((c) => c.method === "none")).toBe(true);
   }, 120_000);
+
+  it("a gloss is judged with its page: a slip left in the book is not kept and never goes on the cover", async () => {
+    const photo = await db.photoAsset.findFirstOrThrow({ where: { inventoryItemId: itemId, category: "INTERIOR", deletedAt: null } });
+    const cut = (box: { x: number; y: number; w: number; h: number }) => makeCrop({ organizationId: ctx.org.id, itemId, assetId: photo.id, sourceKind: "original", box, kind: "gloss", forGallery: true, forDesign: true, source: "AI" });
+    const slip = await cut({ x: 0.05, y: 0.05, w: 0.8, h: 0.4 });
+    const real = await cut({ x: 0.1, y: 0.7, w: 0.5, h: 0.15 });
+    fake.requests = [];
+    const out = await chooseCloseups(ctx.org.id, itemId, await getAiSettings(ctx.org.id), { finds: [], glossy: true, pictures: 1, category: "backfill" });
+    expect(out.magnify[0]?.ref).toBe(`c:${real.id}`);
+    expect((await db.itemCrop.findUniqueOrThrow({ where: { id: slip.id } })).removedAt).not.toBeNull();
+    const judged = fake.requests.find((r) => r.schemaName === "cover_gloss_judge")!;
+    // each candidate is sent twice: the cut, and the whole photo with the cut marked on it
+    expect(judged.images.map((i) => i.id)).toEqual(["g1", "g1-page", "g2", "g2-page"]);
+    // a real level gloss was there: nothing more is searched for
+    expect(fake.requests.map((r) => r.schemaName)).not.toContain("cover_glosses");
+  }, 60_000);
 });

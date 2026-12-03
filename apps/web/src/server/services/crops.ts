@@ -88,6 +88,19 @@ export async function cutCrop(buffer: Buffer, rotation: number, box: Box) {
   return { data: cut.data, thumb, width: cut.info.width, height: cut.info.height, pixels: px, lowResolution: Math.max(px.width, px.height) < MIN_CROP_EDGE };
 }
 
+/** The whole photo a close-up was cut from, with the cut marked on it: what tells a margin note from a slip laid on the page. */
+export async function cropContext(organizationId: string, itemId: string, crop: { sourceAssetId: string; sourceKind: string; box: unknown }): Promise<{ data: Buffer; width: number; height: number }> {
+  const asset = await loadAsset(organizationId, itemId, crop.sourceAssetId);
+  const file = sourceFileOf(asset, crop.sourceKind as SourceKind) ?? sourceFileOf(asset, defaultSourceKind(asset));
+  if (!file) throw new AppError("CONFLICT", "אין קובץ מקור זמין לתמונה");
+  const img = await oriented(await storage().getBuffer(file.key), asset.rotation);
+  const page = await sharp(img.data).flatten({ background: "#ffffff" }).resize({ width: 1200, height: 1200, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer({ resolveWithObject: true });
+  const px = pixelBox(crop.box as Box, page.info.width, page.info.height);
+  const mark = `<svg xmlns="http://www.w3.org/2000/svg" width="${page.info.width}" height="${page.info.height}"><rect x="${px.left}" y="${px.top}" width="${px.width}" height="${px.height}" fill="none" stroke="#ff1010" stroke-width="4"/></svg>`;
+  const data = await sharp(page.data).composite([{ input: Buffer.from(mark), left: 0, top: 0 }]).jpeg({ quality: 88 }).toBuffer();
+  return { data, width: page.info.width, height: page.info.height };
+}
+
 export interface CropSpec {
   organizationId: string;
   itemId: string;

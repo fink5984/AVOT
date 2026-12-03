@@ -145,7 +145,13 @@ export async function clearBackdrop(input: Buffer, colour: [number, number, numb
 /** four corners of a page as fractions of the picture: top-left, top-right, bottom-right, bottom-left */
 export type Quad = [number, number][];
 
-/** A usable page shape: inside the picture, convex, in the expected order and of a real size. */
+/** how much shorter one side of a photographed page may be than the side facing it */
+const OPPOSITE_SIDES = 0.75;
+
+/**
+ * A usable page shape: inside the picture, convex, in the expected order, of a real size, and still a page - a corner
+ * marked in the middle of the paper leaves a convex shape that would cut half the title away.
+ */
 export function validQuad(quad: Quad | null | undefined): Quad | null {
   if (!quad || quad.length !== 4 || quad.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y) || x < -0.01 || x > 1.01 || y < -0.01 || y > 1.01)) return null;
   const q = quad.map(([x, y]) => [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))] as [number, number]);
@@ -158,6 +164,9 @@ export function validQuad(quad: Quad | null | undefined): Quad | null {
     if ((bx - ax) * (cy - by) - (by - ay) * (cx - bx) <= 0) return null;
     area += ax * by - bx * ay;
   }
+  const side = (i: number) => Math.hypot(q[(i + 1) % 4]![0] - q[i]![0], q[(i + 1) % 4]![1] - q[i]![1]);
+  const alike = (a: number, b: number) => Math.min(a, b) >= Math.max(a, b) * OPPOSITE_SIDES;
+  if (!alike(side(0), side(2)) || !alike(side(1), side(3))) return null;
   return area / 2 >= 0.04 ? q : null;
 }
 
