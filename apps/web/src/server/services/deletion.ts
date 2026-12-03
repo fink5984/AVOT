@@ -5,7 +5,7 @@ import { db } from "../db";
 import { AppError, notFound } from "../errors";
 import { audit } from "../audit";
 import { log } from "../log";
-import { storage } from "../storage";
+import { keys as storageKeys, storage } from "../storage";
 import type { UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
 import { syncItemCommercial } from "./assignments";
@@ -97,7 +97,7 @@ export async function requestDeleteItems(user: UserPrincipal, ids: string[]) {
 async function storageKeysOf(itemId: string) {
   const assets = await db.photoAsset.findMany({
     where: { inventoryItemId: itemId },
-    select: { id: true, captureId: true, thumbKey: true, previewKey: true, processedKey: true, files: { select: { storageKey: true } } },
+    select: { id: true, organizationId: true, captureId: true, thumbKey: true, previewKey: true, processedKey: true, files: { select: { storageKey: true } } },
   });
   // server-made close-ups and designed covers are copies of the photos too
   const [crops, designs] = await Promise.all([
@@ -111,17 +111,19 @@ async function storageKeysOf(itemId: string) {
   }
   for (const c of crops) for (const k of [c.storageKey, c.thumbKey]) keys.add(k);
   for (const d of designs) for (const k of [d.previewKey, d.finalKey, ...d.renders.map((r) => r.storageKey)]) if (k) keys.add(k);
-  return { keys: [...keys], captureIds: assets.map((a) => a.captureId) };
+  // caches that may or may not exist: deleted with the book, not counted as its files
+  const caches = assets.flatMap((a) => [storageKeys.cutout(a.organizationId, a.id), storageKeys.cutoutStamp(a.organizationId, a.id)]);
+  return { keys: [...keys], caches, captureIds: assets.map((a) => a.captureId) };
 }
 
 async function deleteOneItem(job: Job, itemId: string) {
   const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId: job.organizationId } });
   if (!item) return { files: 0, done: true }; // already gone — a retry after the rows were removed
   if (!item.deletionRequestedAt) throw new AppError("CONFLICT", `הספר ${item.inventoryNumber} אינו מסומן למחיקה`);
-  const { keys, captureIds } = await storageKeysOf(itemId);
+  const { keys, caches, captureIds } = await storageKeysOf(itemId);
   const store = storage();
   const failures: string[] = [];
-  for (const key of keys) {
+  for (const key of [...keys, ...caches]) {
     try {
       await store.delete(key);
     } catch (err) {

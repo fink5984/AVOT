@@ -39,15 +39,25 @@ export function containsPhrase(text: string, value: string): boolean {
 const STOP = new Set(["של", "עם", "על", "את", "מאת", "או", "גם", "כל", "זה", "the", "of", "and", "with"]);
 const stem = (w: string) => (w.length > 3 ? w.replace(/(ות|ים|ה|ת)$/, "") : w);
 
+/** Words that only join facts in a sentence of prose; they claim nothing, so the catalog text need not contain them. */
+export const PROSE_WORDS = ["כרך", "בכרך", "הכרך", "ובו", "בו", "שבו", "יחד", "כרוך", "כרוכים", "וכן", "וגם", "בנוסף", "בעותק", "העותק", "עותק", "כולל", "הכולל", "ספר", "הספר", "ספרים", "וספרים", "נוספים", "חיבור", "חיבורים", "החיבורים", "מופיעות", "מופיעה", "מופיעים", "זה", "זו"];
+
+/** words that only describe what a close-up visibly is; names and facts in a caption still need the description */
+const CAPTION_WORDS = ["בכתב", "בעלים", "יד", "ידו", "כתב", "הגהה", "הגהות", "חותמת", "חותמות", "חתימה", "הקדשה", "הבעלים", "בעלות", "בעל", "בעותק"];
+/** what is told first on a cover */
+const BADGE_PRIORITY: BadgeCode[] = ["GLOSSES", "DEDICATION", "SIGNATURE", "MANUSCRIPT", "STAMP", "FIRST_EDITION", "ERETZ_ISRAEL", "RARE", "TWO_WORKS", "SET"];
+const COUNT_HE = ["", "", "שני", "שלושה", "ארבעה", "חמישה"];
+
 /** Every content word of the value appears somewhere in the text (prefixes and simple endings ignored). */
-export function wordsSupported(text: string, value: string): boolean {
+export function wordsSupported(text: string, value: string, free: readonly string[] = []): boolean {
   const have = normalizeHebrew(text).split(" ");
   const stems = new Set<string>();
   for (const w of have) {
     stems.add(stem(w));
     for (let i = 1; i <= 3 && i < w.length - 1; i++) if (new RegExp(`^${PREFIX}$`).test(w.slice(0, i))) stems.add(stem(w.slice(i)));
   }
-  const want = normalizeHebrew(value).split(" ").filter((w) => w && !STOP.has(w));
+  const skip = new Set(free.map((w) => normalizeHebrew(w)));
+  const want = normalizeHebrew(value).split(" ").filter((w) => w && !STOP.has(w) && !skip.has(w));
   return want.length > 0 && want.every((w) => stems.has(stem(w)) || stems.has(stem(w.replace(/^[והבל]/, ""))));
 }
 
@@ -104,7 +114,8 @@ const BADGE_TRIGGERS: Record<BadgeCode, RegExp> = {
   FIRST_EDITION: /(מהדורה ראשונה|דפוס ראשון|מהדורת? בכורה|הדפסה ראשונה)/,
   SIGNATURE: /(?<![א-ת])[והבלמשכד]{0,3}(חתימת|חתימה|חתום|חתימות)(?![א-ת])/,
   DEDICATION: /(?<![א-ת])[והבלמשכד]{0,3}(הקדשה|הקדשת|הקדשות)(?![א-ת])/,
-  GLOSSES: /(?<![א-ת])[והבלמשכד]{0,3}(הגהות|הגהה) (בכתב יד|בכתי"ק|בכתי|בכתב-יד)/,
+  // "הגהות" alone may be a printed commentary: hand writing, or a person's stamp together with their glosses
+  GLOSSES: /(?<![א-ת])[והבלמשכד]{0,3}(הגהות|הגהה) (בכתב יד|בכתי"ק|בכתי|בכתב-יד|ממנו|בעפרון|בדיו)|חות(מת|מות)[^.\n]{0,24}[ ו]הגהות/,
   STAMP: /(?<![א-ת])[והבלמשכד]{0,3}(חותמת|חותמות)(?![א-ת])/,
   MANUSCRIPT: /(?<![א-ת])[והבלמשכד]{0,3}(כתב יד|כתב-יד)(?![א-ת])/,
   RARE: /(?<![א-ת])[והבלמשכד]{0,3}(נדיר|נדירה|נדירים)(?![א-ת])/,
@@ -237,14 +248,47 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   copy.hookEn = copy.hookHe && copy.hookHe === source.hookHe ? source.hookEn : null;
   if (copy.titleHe === source.titleHe && source.quotes.titleHe) copy.quotes.titleHe = source.quotes.titleHe;
 
+  // background text and facts: every word in the catalog text, every year stated (in the passage it came from, so a
+  // year of one work of a volume is never written beside another)
+  const yearsStated = (value: string, within: string) => {
+    const there = yearsIn(within);
+    return yearsIn(value).every((y) => there.some((s) => sameYear(s, y)));
+  };
+  copy.aboutHe = null;
+  if (source.aboutHe) {
+    // sentence by sentence: one sentence that says more than the description does not take the rest with it
+    const kept = source.aboutHe.split(/(?<=[.!?])\s+/).filter((sentence) => {
+      const fine = wordsSupported(full, sentence, PROSE_WORDS) && yearsStated(sentence, full);
+      if (!fine) drop("aboutHe", sentence, "משפט בטקסט הרקע אינו נתמך בתיאור המאושר");
+      return fine;
+    });
+    copy.aboutHe = kept.join(" ") || null;
+  }
+  copy.points = [];
+  for (const point of source.points) {
+    const passageThere = !point.quote || normalizeHebrew(full).includes(normalizeHebrew(point.quote));
+    if (passageThere && wordsSupported(full, point.he) && yearsStated(point.he, point.quote ?? full)) copy.points.push(point);
+    else drop("points", point.he, "הפרט אינו נתמך בתיאור המאושר");
+  }
+
   for (const b of source.badges) {
     if (badgeSupported(b, full)) copy.badges.push(b);
     else drop("badge", b, "התיאור המאושר אינו קובע זאת");
   }
+  // several works in one volume: said only when the text says they are bound together, and counted from the list
+  copy.multiWork = source.multiWork && copy.points.length >= 2 && /כרוכ|כרוך|בכרך|קובץ|מצורפ/.test(full);
+  // a number only when the list visibly names every work of the book's own title: a work the model left out would make it false
+  const listed = copy.points.map((p) => p.he).join(" ");
+  const complete = !!text.bookTitle && wordsSupported(listed, text.bookTitle, PROSE_WORDS);
+  copy.volumeHe = copy.multiWork ? `${complete ? (COUNT_HE[copy.points.length] ?? copy.points.length) : "כמה"} ספרים בכרך אחד` : null;
+  // a first edition of one of the works is not a first edition of the volume
+  if (copy.multiWork) copy.badges = copy.badges.filter((b) => b !== "FIRST_EDITION" && b !== "TWO_WORKS" && b !== "SET");
+  copy.badges.sort((a, b) => BADGE_PRIORITY.indexOf(a) - BADGE_PRIORITY.indexOf(b));
+
   for (const [key, c] of Object.entries(source.captions)) {
     const quoteStill = !c.quote || normalizeHebrew(full).includes(normalizeHebrew(c.quote));
-    if (wordsSupported(full, c.he) && quoteStill) copy.captions[key] = c;
-    else if (wordsSupported(headline, c.he)) copy.captions[key] = { ...c, quote: null };
+    if (wordsSupported(full, c.he, CAPTION_WORDS) && quoteStill) copy.captions[key] = c;
+    else if (wordsSupported(headline, c.he, CAPTION_WORDS)) copy.captions[key] = { ...c, quote: null };
     else drop(`caption:${key}`, c.he, "הכיתוב אינו נתמך בתיאור המאושר");
   }
   return { copy, issues, needsRefresh };

@@ -157,7 +157,11 @@ export async function applyOutputs(a: {
     }
     const quotes = Object.fromEntries(Object.entries(o.design.copy.quotes).filter((e): e is [string, string] => !!e[1]).map(([k, v]) => [k, v.slice(0, 400)]));
     copy = { ...o.design.copy, quotes, captions };
+    // a title page is shown without the page facing it, when the analysis marked where it is
+    const boxes: NonNullable<PlanBrief["boxes"]> = {};
+    for (const c of o.crops) if (c.kind === "title_page" && c.box.w * c.box.h < 0.75) boxes[`a:${c.assetId}`] ??= c.box;
     brief = {
+      boxes,
       family: o.design.needed ? (o.design.family as PlanBrief["family"]) : "plain",
       main: o.design.mainImages.map(refString).filter((x): x is string => !!x),
       magnify: o.design.magnify.map((m) => ({ ref: refString(m.key) ?? "", shape: m.shape })).filter((m) => m.ref.startsWith("c:")),

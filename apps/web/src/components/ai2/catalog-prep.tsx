@@ -81,7 +81,11 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
               {data.valuation.low}-{data.valuation.high} {data.valuation.currency}
             </span>
           )}
-          <span className="num">{data.gallery.pictures.filter((p) => p.selected).length} תמונות לקטלוג</span>
+          <span className="num">
+            {data.gallery.pictures.some((p) => p.selected) || !data.gallery.hasRecommendation
+              ? `${data.gallery.pictures.filter((p) => p.selected).length} תמונות לקטלוג`
+              : `${data.gallery.pictures.filter((p) => p.aiSelected).length} תמונות מומלצות, ממתינות לאישור`}
+          </span>
           <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} aria-hidden />
         </span>
       </button>

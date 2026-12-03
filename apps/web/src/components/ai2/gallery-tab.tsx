@@ -121,8 +121,19 @@ export function GalleryTab({ itemId, gallery, canEdit, onSaved }: { itemId: stri
           </div>
         )}
       </div>
+      {/* a recommendation nobody took yet: say so plainly instead of an empty "for the catalog" */}
+      {canEdit && gallery.hasRecommendation && !initial.length && !dirty && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-info-soft px-3 py-2 text-[12.5px]" data-testid="gallery-recommendation">
+          <span>
+            ה-AI ממליץ על {gallery.pictures.filter((p) => p.aiSelected).length} תמונות. הן עדיין לא נבחרו: בספר שכבר אושר שום דבר לא משתנה בקטלוג בלי אישור, ובינתיים מוצגות בו כל התמונות.
+          </span>
+          <Button size="sm" variant="primary" onClick={reset} disabled={saving}>
+            אימוץ ההמלצה
+          </Button>
+        </div>
+      )}
       <p className="text-[12px] text-muted">
-        {gallery.inForce ? "הגלריה הזו תשמש בקטלוג (לוט עם בחירות משלו שומר עליהן)." : "המלצה בלבד: כל עוד לא נשמרה כאן או שהספר לא אושר, הקטלוג מציג את כל התמונות."} הסרה מהגלריה אינה מוחקת תמונה.
+        {gallery.inForce && initial.length ?"הגלריה הזו תשמש בקטלוג (לוט עם בחירות משלו שומר עליהן)." : "המלצה בלבד: כל עוד לא נשמרה כאן או שהספר לא אושר, הקטלוג מציג את כל התמונות."} הסרה מהגלריה אינה מוחקת תמונה.
       </p>
       {gallery.stale && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">{gallery.stale}</p>}
       {unproven.length > 0 && (

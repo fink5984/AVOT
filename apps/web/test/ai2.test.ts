@@ -8,6 +8,8 @@ import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, ye
 import { makePlan, planSchema, type PlanPicture } from "@/server/design/plan";
 import { buildHtml, type EmbeddedPicture } from "@/server/design/html";
 import { emptyCopy, type DesignCopy } from "@/server/design/types";
+import { keepItemOnly, trimToItem } from "@/server/design/mask";
+import sharp from "sharp";
 import { resolvePipelineSettings } from "@/server/ai/pipeline-settings";
 import type { AnalysisResult } from "@/server/ai/schema";
 
@@ -282,5 +284,69 @@ describe("found by the live check", () => {
     const long = { ...emptyCopy("x"), hookHe: "שני חיבורים רבניים חשובים במהדורת זולקווא נאה", badges: ["TWO_WORKS" as const] };
     const pics: PlanPicture[] = [{ ref: `a:${id(1)}`, role: "title_page", isCrop: false }];
     for (let i = 0; i < 20; i++) expect(makePlan(pics, null, long, { seedKey: `k${i}` }).hook).not.toBe("ribbon");
+  });
+});
+
+describe("a richer cover: background text, facts and a clean cut-out", () => {
+  const text = { headline: "אגרת מוסר - פיעטרקוב תרע\"ב", description: "ספר אגרת מוסר. פיעטרקוב תרע\"ב. חותמת והגהות הרב ברוך רובין. מצורף ספר נחלי דבש, לעמברג תרפ\"ט." };
+
+  it("keeps the sentences the description supports and drops the others, old values included", () => {
+    const v = verifyCopy({ ...emptyCopy("אגרת מוסר"), aboutHe: "כרך ובו אגרת מוסר. חתימת רבי משה סופר. בעותק חותמת והגהות הרב ברוך רובין." }, text);
+    expect(v.copy.aboutHe).toBe("כרך ובו אגרת מוסר. בעותק חותמת והגהות הרב ברוך רובין.");
+    expect(v.needsRefresh).toBe(true);
+  });
+
+  it("a year of one work is never written beside another", () => {
+    const v = verifyCopy(
+      {
+        ...emptyCopy("אגרת מוסר"),
+        points: [
+          { he: "נחלי דבש · לעמברג תרפ\"ט", quote: "מצורף ספר נחלי דבש, לעמברג תרפ\"ט." },
+          { he: "נחלי דבש · תרע\"ב", quote: "מצורף ספר נחלי דבש, לעמברג תרפ\"ט." },
+        ],
+      },
+      text,
+    );
+    expect(v.copy.points.map((p) => p.he)).toEqual(["נחלי דבש · לעמברג תרפ\"ט"]);
+  });
+
+  it("removes a strip of studio wall and a crumb from a cut-out, and trims to the book", async () => {
+    const block = (w: number, h: number) => ({ create: { width: w, height: h, channels: 4 as const, background: { r: 120, g: 90, b: 60, alpha: 1 } } });
+    const png = await sharp({ create: { width: 800, height: 600, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([
+        { input: await sharp(block(300, 360)).png().toBuffer(), left: 120, top: 100 },
+        { input: await sharp(block(30, 500)).png().toBuffer(), left: 770, top: 100 },
+        { input: await sharp(block(10, 10)).png().toBuffer(), left: 600, top: 560 },
+      ])
+      .png()
+      .toBuffer();
+    const cleaned = await keepItemOnly(png);
+    expect((await sharp(cleaned).metadata()).width).toBe(800); // the geometry stays, areas marked on the photo still fit
+    const m = await sharp(await trimToItem(cleaned)).metadata();
+    expect(m.width!).toBeGreaterThanOrEqual(300);
+    expect(m.width!).toBeLessThan(330);
+    expect(m.height!).toBeLessThan(390);
+  });
+});
+
+describe("several works in one volume, and a person's glosses", () => {
+  const text = { headline: "חותמת והגהות הרב ברוך רובין", description: "לוט ספרים כרוכים ביחד. ספר נחלי דבש מהדורה ראשונה. חיבור אור חדש." };
+  const base = { ...emptyCopy("נחלי דבש"), multiWork: true, points: [{ he: "נחלי דבש", quote: null }, { he: "אור חדש", quote: null }], badges: ["FIRST_EDITION" as const, "STAMP" as const, "GLOSSES" as const] };
+
+  it("counts the works itself, tells the glosses first and does not give one work's first edition to the volume", () => {
+    const v = verifyCopy(base, { ...text, bookTitle: "נחלי דבש ואור חדש" });
+    expect(v.copy.volumeHe).toBe("שני ספרים בכרך אחד");
+    // a work of the title is not in the list: no number that could be wrong
+    expect(verifyCopy(base, { ...text, bookTitle: "נחלי דבש אור חדש וקול שמחה" }).copy.volumeHe).toBe("כמה ספרים בכרך אחד");
+    expect(v.copy.badges).toEqual(["GLOSSES", "STAMP"]);
+  });
+
+  it("says nothing about a shared binding the description does not state", () => {
+    expect(verifyCopy(base, { headline: text.headline, description: "ספר נחלי דבש. חיבור אור חדש." }).copy.volumeHe).toBeNull();
+  });
+
+  it("a printed commentary is not a handwritten gloss", () => {
+    expect(badgeSupported("GLOSSES", "שולחן ערוך עם הגהות הגאון")).toBe(false);
+    expect(badgeSupported("GLOSSES", "חותמת והגהות הגאון רבי ברוך")).toBe(true);
   });
 });

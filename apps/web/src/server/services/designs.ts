@@ -17,6 +17,8 @@ import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
 import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } from "../design/content";
 import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
+import { cutoutOf } from "../design/cutout";
+import { trimToItem } from "../design/mask";
 import { ALL_ARRANGEMENTS, ENGINE_VERSION, makePlan, PALETTES, planRefs, planSchema, PROFILES, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
 import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
@@ -110,11 +112,11 @@ async function embed(buffer: Buffer, isCrop: boolean): Promise<EmbeddedPicture> 
   const meta = await sharp(buffer).metadata();
   const base = sharp(buffer).resize({ width: MAX_EMBED, height: MAX_EMBED, fit: "inside", withoutEnlargement: true });
   const alpha = !!meta.hasAlpha;
-  const { data, info } = await (alpha ? base.png() : base.jpeg({ quality: 90 })).toBuffer({ resolveWithObject: true });
+  const { data, info } = await (alpha ? base.webp({ quality: 92, alphaQuality: 100 }) : base.jpeg({ quality: 90 })).toBuffer({ resolveWithObject: true });
   const stats = await sharp(data).flatten({ background: "#d9ccb0" }).resize(32, 32, { fit: "fill" }).stats();
   const hex = (n: number) => Math.round(Math.min(255, n * 1.04)).toString(16).padStart(2, "0");
   const paper = `#${stats.channels.slice(0, 3).map((c) => hex(c.mean)).join("")}`;
-  return { uri: `data:image/${alpha ? "png" : "jpeg"};base64,${data.toString("base64")}`, width: info.width, height: info.height, paper, isCrop };
+  return { uri: `data:image/${alpha ? "webp" : "jpeg"};base64,${data.toString("base64")}`, width: info.width, height: info.height, paper, isCrop };
 }
 
 /** A box grown so that the original area sits inside the inscribed ellipse; null when it would leave the image. */
@@ -146,13 +148,26 @@ export async function loadPictures(organizationId: string, itemIds: string[], pl
   const store = storage();
   const pictures = new Map<string, EmbeddedPicture>();
   const versions: Record<string, string> = {};
+  const trimmed = new Set<string>();
+  // the pictures laid on the cover stand without any background; the faded page behind them stays a photo
+  const onCover = new Set(plan.family === "plain" ? [] : plan.images.map((i) => i.ref));
   for (const a of assets) {
     const kind = defaultSourceKind(a);
     const file = sourceFileOf(a, kind);
     if (!file) throw new AppError("CONFLICT", "אחת מתמונות העיצוב אינה זמינה");
-    let buffer = await store.getBuffer(file.key);
+    const cut = onCover.has(`a:${a.id}`) && a.id !== plan.bgPageRef?.slice(2) ? await cutoutOf(a) : null;
+    if (cut) trimmed.add(`a:${a.id}`);
+    let buffer = cut ?? (await store.getBuffer(file.key));
     buffer = await sharp(buffer).rotate().toBuffer();
     if (a.rotation) buffer = await sharp(buffer).rotate(a.rotation).toBuffer();
+    // only the marked area (the title page without the page facing it)
+    const area = plan.images.find((i) => i.ref === `a:${a.id}`)?.box;
+    if (area) {
+      const meta = await sharp(buffer).metadata();
+      buffer = await sharp(buffer).extract(pixelBox(area, meta.width!, meta.height!, 0.012)).png().toBuffer();
+      trimmed.add(`a:${a.id}`);
+    }
+    if (cut) buffer = await trimToItem(buffer);
     pictures.set(`a:${a.id}`, await embed(buffer, false));
     versions[`a:${a.id}`] = sourceFingerprint(a, file.kind);
   }
@@ -172,7 +187,19 @@ export async function loadPictures(organizationId: string, itemIds: string[], pl
       }
     }
     picture ??= await embed(await store.getBuffer(c.storageKey), true);
-    picture.sourceRef = `a:${c.sourceAssetId}`;
+    // a close-up that reaches past the page would show the photo's white backdrop: paint it in the paper's colour
+    if (magnified.has(ref) && c.sourceKind === "processed" && !c.sourceAsset.deletedAt) {
+      const cut = await cutoutOf(c.sourceAsset);
+      if (cut) {
+        const upright = await sharp(cut).rotate(c.sourceAsset.rotation).png().toBuffer();
+        const meta = await sharp(upright).metadata();
+        const area = magnified.get(ref) === "rect" ? roomyBox(box) : (ellipsePad(box) ?? roomyBox(box));
+        const region = await sharp(upright).extract(pixelBox(area, meta.width!, meta.height!)).flatten({ background: picture.paper }).jpeg({ quality: 92 }).toBuffer();
+        picture = { ...(await embed(region, true)), padded: picture.padded };
+      }
+    }
+    // a cut-out is trimmed to the item, so the close-up's place in the photo no longer maps onto it: no connector line
+    picture.sourceRef = trimmed.has(`a:${c.sourceAssetId}`) ? null : `a:${c.sourceAssetId}`;
     picture.box = box;
     pictures.set(ref, picture);
     versions[ref] = `${c.updatedAt.getTime()}`;

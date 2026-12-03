@@ -5,7 +5,8 @@ import { asJson } from "../json";
 import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { focusedCall } from "../ai/focused-call";
 import { prepareImages } from "../ai/images";
-import { enumName, guardCategories, unzoom, validBox, iou, visualFacts } from "../ai/composition";
+import { enumName, guardCategories, unzoom, validBox, iou, visualFacts, type Box } from "../ai/composition";
+import { directCover, type DirectedFind } from "../ai/cover-director";
 import { CROP_KINDS, CONFIDENCES, type AnalysisResult } from "../ai/schema";
 import { runMarketResearch } from "../ai/market-research";
 import { comparablesBlock, guardEstimate } from "../ai/valuation";
@@ -338,19 +339,58 @@ async function fillCrops(organizationId: string, itemId: string, settings: Resol
 }
 
 /* what a close-up shows, most telling first */
-const MAGNIFY_ORDER = ["dedication", "signature", "stamp", "gloss"];
+const MAGNIFY_ORDER = ["gloss", "dedication", "signature", "stamp"];
+const KIND_CAPTION: Record<string, string> = { gloss: "הגהה בכתב יד", dedication: "הקדשה", signature: "חתימה", stamp: "חותמת" };
+
+/** The close-ups the director found that the book does not have yet. */
+async function addFinds(organizationId: string, itemId: string, finds: DirectedFind[]) {
+  const ids = new Map<DirectedFind, string>();
+  const existing = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true, sourceAssetId: true, box: true } });
+  for (const f of finds) {
+    if (!MAGNIFY_ORDER.includes(f.kind)) continue;
+    const same = existing.find((c) => c.sourceAssetId === f.assetId && iou(c.box as unknown as Box, f.box) > 0.4);
+    if (same) {
+      ids.set(f, same.id);
+      continue;
+    }
+    if (f.importance < 2) continue;
+    const made = await tryMakeCrop({ organizationId, itemId, assetId: f.assetId, sourceKind: f.sourceKind, box: f.box, kind: f.kind, findingKey: null, caption: f.caption, confidence: f.confidence, forGallery: true, forDesign: true, source: "AI" });
+    if (made) ids.set(f, made.id);
+  }
+  return ids;
+}
 
 async function fillDesign(organizationId: string, itemId: string, settings: ResolvedAiSettings, meter: Meter, limits: BackfillLimits) {
   const subject = await designSubject(organizationId, itemId, null);
-  const pictures = await designPictures(organizationId, subject.itemIds);
-  // a title page says what the book is; a binding comes after it
-  const main = ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 2).map((p) => p.ref);
-  // the close-up: one a person can actually read (not low resolution), the most telling kind first
-  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true } });
-  const rank = (c: (typeof crops)[number]) => [c.lowResolution ? 1 : 0, MAGNIFY_ORDER.indexOf(c.kind), -c.width * c.height] as const;
-  const best = [...crops].filter((c) => MAGNIFY_ORDER.includes(c.kind)).sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1] || rank(a)[2] - rank(b)[2])[0];
-  const magnify = best && pictures.some((p) => p.ref === `c:${best.id}`) ? [{ ref: `c:${best.id}`, shape: "oval" as const }] : [];
   const text = { headline: subject.headline, description: subject.description };
+  // where the title pages are, and everything written by hand that the description may point at
+  assertRoom(meter, limits);
+  meter.calls++;
+  let directed: Awaited<ReturnType<typeof directCover>> = { pages: [], finds: [], costUsd: 0 };
+  try {
+    directed = await directCover(organizationId, itemId, settings, text, { category: "backfill" });
+    meter.costUsd += directed.costUsd;
+  } catch (err) {
+    log.warn("backfill cover director failed, using the stored close-ups", { itemId, err });
+  }
+  const found = await addFinds(organizationId, itemId, directed.finds);
+  const pictures = await designPictures(organizationId, subject.itemIds);
+  const known = new Set(pictures.map((p) => p.ref));
+  const boxes: Record<string, Box> = {};
+  const pages = directed.pages.map((p) => ({ ref: `a:${p.assetId}`, box: p.box })).filter((p) => known.has(p.ref)).slice(0, 3);
+  for (const p of pages) boxes[p.ref] = p.box;
+  // a title page says what the book is; a binding comes after it
+  const main = pages.length ? pages.map((p) => p.ref) : ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 3).map((p) => p.ref);
+  // close-ups: what the director marked as the copy's distinction first, then by kind and readability
+  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true } });
+  const weight = new Map([...found].map(([f, id]) => [id, f.importance]));
+  const ranked = crops
+    .filter((c) => MAGNIFY_ORDER.includes(c.kind))
+    .sort((a, b) => (weight.get(b.id) ?? 0) - (weight.get(a.id) ?? 0) || MAGNIFY_ORDER.indexOf(a.kind) - MAGNIFY_ORDER.indexOf(b.kind) || Number(a.lowResolution) - Number(b.lowResolution) || b.width * b.height - a.width * a.height);
+  const first = ranked[0];
+  const second = ranked.find((c) => first && c.kind !== first.kind && !c.lowResolution);
+  const chosen = [first, second].filter((c): c is NonNullable<typeof c> => !!c && known.has(`c:${c.id}`));
+  const magnify = chosen.map((c) => ({ ref: `c:${c.id}`, shape: c.width / c.height > 2.2 ? ("rect" as const) : ("oval" as const) }));
   let copy = autoCopy(text, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
   // choosing what stands on a cover needs judgment: one short text-only call, verified by the same rules as always
   assertRoom(meter, limits);
@@ -358,11 +398,14 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   try {
     const answer = await focusedCheck(organizationId, itemId, settings, null, { ...text, previous: copy, cropCaptions: crops.map((c) => ({ key: c.id, kind: c.kind })) }, "backfill");
     meter.costUsd += answer.costUsd ?? 0;
-    copy = verifyCopy(copyFromAnswer(answer, crops.map((c) => c.id)), { ...text, bookTitle: subject.bookTitle }).copy;
+    const written = copyFromAnswer(answer, crops.map((c) => c.id));
+    copy = verifyCopy(written, { ...text, bookTitle: subject.bookTitle }).copy;
   } catch (err) {
     log.warn("backfill design text failed, using the catalog fields alone", { itemId, err });
   }
-  const design = await upsertDesign(subject, { brief: main.length ? { main, magnify } : null, copy, source: "AUTO" }, settings.pipeline.design);
+  // every close-up on the cover says what it is; when the model's caption did not hold, the plain kind of thing it is
+  for (const c of chosen) if (!copy.captions[c.id] && KIND_CAPTION[c.kind]) copy.captions[c.id] = { he: KIND_CAPTION[c.kind]!, en: null, quote: null };
+  const design = await upsertDesign(subject, { brief: main.length ? { main, magnify, boxes } : null, copy, source: "AUTO" }, settings.pipeline.design);
   if (!design) return;
   await db.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId, designCopy: asJson(copy) }, update: {} });
   await renderPreview(design.id);

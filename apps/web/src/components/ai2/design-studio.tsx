@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Download, ImageOff, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
-import { Checkbox, Input, Select } from "@/components/ui/field";
+import { Checkbox, Input, Select, Textarea } from "@/components/ui/field";
 import { useToast } from "@/components/ui/toast";
 import { api, errorMessage } from "@/lib/api";
 import { BADGE_CODES, BADGE_LABEL, type DesignCopy } from "@/server/design/types";
@@ -225,6 +225,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
                 <Checkbox label="כותרת משנה" checked={plan.show.subtitle} onChange={(e) => patch({ show: { ...plan.show, subtitle: e.target.checked } })} />
                 <Checkbox label="מחבר" checked={plan.show.author} onChange={(e) => patch({ show: { ...plan.show, author: e.target.checked } })} />
                 <Checkbox label="מקום ושנה" checked={plan.show.placeYear} onChange={(e) => patch({ show: { ...plan.show, placeYear: e.target.checked } })} />
+                <Checkbox label="רקע ופרטים על הפריט" checked={plan.show.about !== false} onChange={(e) => patch({ show: { ...plan.show, about: e.target.checked } })} />
               </div>
             </div>
           </details>
@@ -237,6 +238,11 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={thumb(img.ref)} alt="" className="size-12 rounded border border-rule object-contain" />
                   <span className="w-16 font-medium">{name(img.ref)}</span>
+                  {img.box && (
+                    <Button size="sm" variant="ghost" onClick={() => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, box: null } : x)) })}>
+                      הצגת הצילום המלא
+                    </Button>
+                  )}
                   <Slider label="גודל" min={0.5} max={1.4} step={0.02} value={img.scale} onChange={(scale) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, scale } : x)) })} />
                   <Slider label="סיבוב" min={-12} max={12} step={0.5} value={img.rot} onChange={(rot) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, rot } : x)) })} />
                   <Slider label="אופקי" min={-0.25} max={0.25} step={0.01} value={img.jx} onChange={(jx) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, jx } : x)) })} />
@@ -255,7 +261,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
                   value=""
                   aria-label="הוספת תמונה לעיצוב"
                   className="w-auto"
-                  onChange={(e) => e.target.value && patch({ images: [...plan.images, { ref: e.target.value, rot: 0, scale: 1, jx: 0, jy: 0, hidden: false }] })}
+                  onChange={(e) => e.target.value && patch({ images: [...plan.images, { ref: e.target.value, rot: 0, scale: 1, jx: 0, jy: 0, hidden: false, box: null }] })}
                 >
                   <option value="">הוספת תמונה...</option>
                   {view.pictures.filter((p) => !plan.images.some((x) => x.ref === p.ref)).map((p) => (
@@ -336,6 +342,18 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url:
                     </Labeled>
                   ))}
                 </div>
+                <Labeled label="רקע על הפריט">
+                  <Textarea rows={3} maxLength={340} value={copy.aboutHe ?? ""} onChange={(e) => setCopy({ ...copy, aboutHe: e.target.value || null })} />
+                </Labeled>
+                <Checkbox label="הפרטים הם רשימת החיבורים שבכרך" checked={copy.multiWork} onChange={(e) => setCopy({ ...copy, multiWork: e.target.checked })} />
+                <Labeled label="פרטים (שורה לכל פרט, עד 5)">
+                  <Textarea
+                    rows={5}
+                    value={copy.points.map((x) => x.he).join("\n")}
+                    // a line a person rewrote no longer rests on the passage the old one was taken from
+                    onChange={(e) => setCopy({ ...copy, points: e.target.value.split("\n").slice(0, 5).map((he) => ({ he: he.slice(0, 90), quote: copy.points.find((x) => x.he === he)?.quote ?? null })) })}
+                  />
+                </Labeled>
                 <div className="flex flex-wrap gap-3">
                   {BADGE_CODES.map((b) => (
                     <Checkbox key={b} label={BADGE_LABEL[b].he} checked={copy.badges.includes(b)} onChange={(e) => setCopy({ ...copy, badges: e.target.checked ? [...copy.badges, b].slice(0, 4) : copy.badges.filter((x) => x !== b) })} />

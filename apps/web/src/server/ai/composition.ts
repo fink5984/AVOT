@@ -193,6 +193,9 @@ export function compositionSchema(c: CompositionContext) {
     yearEn: nstr("the civil year"),
     hookHe: nstr("one very short selling line, only about an established fact written in the description"),
     hookEn: nstr(),
+    aboutHe: nstr("2-3 sentences of background about the item, in words taken from the description"),
+    multiWork: { type: "boolean", description: "several works are bound in this volume; points then lists them all" },
+    points: { type: "array", items: obj({ he: { type: "string" }, quote: nstr("the exact passage of the description the fact was taken from") }), description: "up to 4 short facts; for a volume of several works one line per work: name · place and year" },
     badges: { type: "array", items: enumOf(BADGE_CODES), description: "only badges the description states as facts" },
     quotes: obj({ titleHe: nstr(), authorHe: nstr(), placeHe: nstr(), yearHe: nstr(), subtitleHe: nstr(), hookHe: nstr() }, "for each value: the exact passage of the final headline/description it was taken from (copied verbatim)"),
   });
@@ -249,7 +252,14 @@ export const COMPOSITION_RULES = `# שלב ההרכבה (אחרי הבנת הפ�
 
 ## עיצוב
 - copy: רק טקסטים שמופיעים בכותרת או בתיאור שכתבת עכשיו, ולכל ערך quotes עם הציטוט המדויק. אין badge בלי שהתיאור קובע זאת כעובדה.
-- yearHe = השנה העברית בלבד (בלי השנה הלועזית בסוגריים, היא ב-yearEn). hookHe קצר מאוד: עד 5 מילים.
+- aboutHe: אל תוסיף מספרים או ספירה ("ארבעה ספרים") שאינם כתובים בתיאור.
+- aboutHe: רקע קצר על הפריט, 2-3 משפטים (עד 300 תווים): מה הספר, מי כתב ומה מייחד את העותק. העתק מילים ומשפטים מהתיאור; בלי מידע שאינו כתוב בו.
+- points: עד 4 פרטים קצרים (עד 70 תווים). בכרך של כמה חיבורים - שורה לכל חיבור: "שם · מקום ושנה", ולכל אחת quote: הקטע המדויק מהתיאור שבו מופיעים השם והשנה של אותו חיבור.
+- yearHe = השנה העברית בלבד (בלי השנה הלועזית בסוגריים, היא ב-yearEn).
+- hookHe היא הכותרת העליונה הגדולה של השער: ייחוד העותק בקצרה, עד 7 מילים (למשל הגהות, הקדשה, ייחוס).
+- multiWork = true כשבכרך כמה חיבורים כרוכים יחד, ואז points הוא רשימת כל החיבורים, אחד בכל שורה, בלי להשמיט אף אחד.
+- בכרך כזה גם החיבור הראשי שהתיאור פותח בו (לפני "מצורפים" / "כרוך עמו") הוא אחד החיבורים ומקבל שורה.
+- badges: כל מה שהתיאור קובע (עד 4), ובראשם הגהות, הקדשה, חתימה, חותמת.
 - magnify = תקריב של פרט בלבד (חתימה, חותמת, הקדשה, הגהה, פרט בכריכה, פגם). לעולם לא דף שער שלם: דף שער הוא תמונה ראשית (mainImages).
 - magnify: כשהממצא המרכזי הוא חתימה / חותמת / הקדשה / הגהה ויש לו תקריב טוב - הגדל אותו תמיד. חתימה ארוכה: shape = rect או oval, לא circle.
 - needed = false כשאין מה להבליט והתמונה הרגילה עדיפה.`;

@@ -25,7 +25,7 @@ import { redactPersonal } from "../ai/prompt-builder";
  *  4. A change that affects the estimate marks it out of date (a person decides); a price is never changed.
  */
 
-export const FINALIZE_VERSION = "avot-finalize-2026-12-03.1";
+export const FINALIZE_VERSION = "avot-finalize-2026-12-03.3";
 
 export async function runFinalizeJob(job: Job) {
   const { itemId } = job.payload as { itemId: string };
@@ -75,7 +75,7 @@ const ns = { type: ["string", "null"] };
 const obj = (properties: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
 
 export const FINALIZE_SCHEMA = obj({
-  copy: obj({ titleHe: { type: "string" }, subtitleHe: ns, titleEn: ns, subtitleEn: ns, authorHe: ns, placeHe: ns, placeEn: ns, yearHe: ns, yearEn: ns, hookHe: ns, hookEn: ns, badges: { type: "array", items: { type: "string", enum: [...BADGE_CODES] } }, quotes: obj({ titleHe: ns, authorHe: ns, placeHe: ns, yearHe: ns, subtitleHe: ns, hookHe: ns }) }),
+  copy: obj({ titleHe: { type: "string" }, subtitleHe: ns, titleEn: ns, subtitleEn: ns, authorHe: ns, placeHe: ns, placeEn: ns, yearHe: ns, yearEn: ns, hookHe: ns, hookEn: ns, aboutHe: ns, multiWork: { type: "boolean" }, points: { type: "array", items: obj({ he: { type: "string" }, quote: ns }) }, badges: { type: "array", items: { type: "string", enum: [...BADGE_CODES] } }, quotes: obj({ titleHe: ns, authorHe: ns, placeHe: ns, yearHe: ns, subtitleHe: ns, hookHe: ns }) }),
   captions: { type: "array", items: obj({ key: { type: "string" }, he: ns, en: ns, quote: ns }) },
   valuationAffected: { type: "boolean" },
   notes: { type: "array", items: { type: "string" } },
@@ -91,9 +91,17 @@ export const finalizeAnswerZ = z.object({
 export const FINALIZE_RULES = `אתה בודק התאמה בין תוכן קטלוגי מאושר לבין הטקסטים של תמונת השער.
 התוכן המאושר (כותרת ותיאור) הוא מקור האמת היחיד: אם הוא שונה ממה שזוהה קודם - הקודם שגוי.
 החזר טקסטים מעודכנים לעיצוב:
+- hookHe היא הכותרת העליונה הגדולה של השער: ייחוד העותק בקצרה, עד 7 מילים (למשל הגהות, הקדשה, ייחוס).
+- multiWork = true כשבכרך כמה חיבורים כרוכים יחד, ואז points הוא רשימת כל החיבורים, אחד בכל שורה, בלי להשמיט אף אחד (בדוק מול שם הספר).
+- בכרך כזה גם החיבור הראשי שהתיאור פותח בו (לפני "מצורפים" / "כרוך עמו") הוא אחד החיבורים ומקבל שורה.
+- badges: כל מה שהתיאור קובע (עד 4), ובראשם הגהות, הקדשה, חתימה, חותמת.
 - כל ערך חייב להופיע בתוכן המאושר; ב-quotes ציטוט מדויק מהתוכן המאושר שממנו נלקח. מה שלא כתוב - null.
 - badges רק כשהתוכן המאושר קובע זאת כעובדה.
+- titleHe הוא תמיד שם של ספר, לעולם לא תיאור או משפט. כשהשם בטקסטים הקודמים מונה את כל חיבורי הכרך - שמור עליו.
 - בכרך שיש בו כמה חיבורים: שנה, מקום, מחבר או "דפוס ראשון" של חיבור אחד אינם של הכרך כולו - החזר null / אל תוסיף תג.
+- aboutHe: אל תוסיף מספרים או ספירה ("ארבעה ספרים") שאינם כתובים בתיאור.
+- aboutHe: רקע קצר על הפריט, 2-3 משפטים (עד 300 תווים): מה הספר, מי כתב ומה מייחד את העותק. העתק מילים ומשפטים מהתיאור; בלי מידע שאינו כתוב בו.
+- points: עד 4 פרטים קצרים (עד 70 תווים). בכרך של כמה חיבורים - שורה לכל חיבור: "שם · מקום ושנה", ולכל אחת quote: הקטע המדויק מהתיאור שבו מופיעים השם והשנה של אותו חיבור.
 - captions: כיתוב קצר לכל תקריב ברשימה, או he=null אם התוכן המאושר אינו תומך בכיתוב (אל תנחש שם).
 - valuationAffected=true כשהשינוי משנה עובדה שמשפיעה על השווי (שנה, מהדורה, חתימה, הקדשה, ייחוס, בעלות, מצב).
 - notes: עד שלוש הערות קצרות בעברית על מה שהשתנה.
@@ -127,7 +135,8 @@ export async function focusedCheck(organizationId: string, itemId: string, setti
       images: [],
       schemaName: "catalog_finalize",
       schema: FINALIZE_SCHEMA as unknown as Record<string, unknown>,
-      maxOutputTokens: 6000,
+      // thinking tokens count too: 6000 was cut off on a volume of four works
+      maxOutputTokens: 16000,
     },
   });
   return { ...r.value, costUsd: r.costUsd };

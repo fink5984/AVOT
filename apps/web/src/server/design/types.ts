@@ -38,6 +38,14 @@ export const designCopySchema = z.object({
   yearEn: t(40),
   hookHe: t(120),
   hookEn: t(120),
+  /** a short background paragraph about the item */
+  aboutHe: t(340),
+  /** the points list the works bound together in one volume */
+  multiWork: z.boolean().default(false),
+  /** "four books in one volume": written by the verification from the verified list, never by a model */
+  volumeHe: t(60),
+  /** short facts, e.g. one line per work of a volume; each with the passage it was taken from */
+  points: z.array(z.object({ he: z.string().max(90), quote: z.string().max(400).nullable().default(null) })).max(5).default([]),
   badges: z.array(z.enum(BADGE_CODES)).max(4).default([]),
   /** verbatim passages of the catalog text each value was taken from */
   quotes: z.record(z.string(), z.string().max(400)).default({}),
@@ -46,4 +54,4 @@ export const designCopySchema = z.object({
 });
 export type DesignCopy = z.infer<typeof designCopySchema>;
 
-export const emptyCopy = (titleHe: string): DesignCopy => ({ titleHe, subtitleHe: null, titleEn: null, subtitleEn: null, authorHe: null, placeHe: null, placeEn: null, yearHe: null, yearEn: null, hookHe: null, hookEn: null, badges: [], quotes: {}, captions: {} });
+export const emptyCopy = (titleHe: string): DesignCopy => ({ titleHe, subtitleHe: null, titleEn: null, subtitleEn: null, authorHe: null, placeHe: null, placeEn: null, yearHe: null, yearEn: null, hookHe: null, hookEn: null, aboutHe: null, multiWork: false, volumeHe: null, points: [], badges: [], quotes: {}, captions: {} });

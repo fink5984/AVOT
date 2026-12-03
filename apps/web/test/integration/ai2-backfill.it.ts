@@ -107,9 +107,9 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     const results = await backfillItem(ctx.org.id, await planItem(ctx.org.id, itemId), meter, { maxCalls: 20, maxCostUsd: 5 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     // no whole-book analysis: only focused calls, and images only for the finding's photo
-    expect(fake.requests.map((r) => r.schemaName)).toEqual(["backfill_categories", "backfill_locate", "catalog_finalize"]);
+    expect(fake.requests.map((r) => r.schemaName)).toEqual(["backfill_categories", "backfill_locate", "cover_director", "catalog_finalize"]);
     // the cover texts are written from the catalog text alone: no photo is sent for them
-    expect(fake.requests[2]!.images).toEqual([]);
+    expect(fake.requests[3]!.images).toEqual([]);
     expect(new Set(fake.requests[1]!.images.map((i) => i.id.replace(/-(top|bottom)$/, "")))).toEqual(new Set(["img-02"]));
 
     expect((await itemCategories(itemId)).primary?.name).toBe("קבלה");

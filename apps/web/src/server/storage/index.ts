@@ -33,6 +33,9 @@ export const keys = {
   preview: (orgId: string, assetId: string) => `orgs/${orgId}/derived/${assetId}/preview.jpg`,
   /** full-resolution processed image (rotated / background removed / cropped); never overwrites the original */
   processed: (orgId: string, assetId: string, ext: string) => `orgs/${orgId}/processed/${assetId}/book.${ext}`,
+  /** the item with a transparent background, for the designed cover; the stamp says what it was made from */
+  cutout: (orgId: string, assetId: string) => `orgs/${orgId}/processed/${assetId}/cutout.webp`,
+  cutoutStamp: (orgId: string, assetId: string) => `orgs/${orgId}/processed/${assetId}/cutout.txt`,
   export: (orgId: string, jobId: string) => `orgs/${orgId}/exports/${jobId}.zip`,
   /** a server-made close-up of a photo (the source is never modified) */
   crop: (orgId: string, cropId: string, version: number) => `orgs/${orgId}/crops/${cropId}/crop-${version}.jpg`,

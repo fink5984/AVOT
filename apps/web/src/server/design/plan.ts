@@ -12,11 +12,11 @@ import { z } from "zod";
 import { MAGNIFIER_SHAPES, type DesignCopy } from "./types";
 import { DESIGN_FAMILIES, type DesignFamily } from "../ai/pipeline-settings";
 
-export const ENGINE_VERSION = "avot-covers-2.0";
+export const ENGINE_VERSION = "avot-covers-2.2";
 
 export const PALETTES = ["maroon", "navy", "bronze", "forest", "indigo", "burgundy", "espresso", "midnight", "ink", "ivory", "slate"] as const;
 export type Palette = (typeof PALETTES)[number];
-export const HE_FONTS = ["suez", "frank900", "frank400", "david700", "bellefair"] as const;
+export const HE_FONTS = ["suez", "frank900", "frank400", "david700", "bellefair", "bonanova", "rashi"] as const;
 export const EN_FONTS = ["playfair", "cormorant"] as const;
 
 export const FAMILY_PALETTES: Record<DesignFamily, Palette[]> = {
@@ -41,7 +41,11 @@ export const ARRANGEMENTS: Record<number, string[]> = {
   4: ["grid"],
   5: ["collage"],
 };
-export const ALL_ARRANGEMENTS = [...new Set(Object.values(ARRANGEMENTS).flat())];
+/** for title pages cut out of their photos (upright pages): as large as the space allows */
+export const PAGE_ARRANGEMENTS: Record<number, string> = { 1: "hero", 2: "pagesPair", 3: "pagesStack" };
+export const ALL_ARRANGEMENTS = [...new Set([...Object.values(ARRANGEMENTS).flat(), ...Object.values(PAGE_ARRANGEMENTS)])];
+const boxSchema = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().min(0.05).max(1), h: z.number().min(0.05).max(1) });
+export type PictureBox = z.infer<typeof boxSchema>;
 export const CORNERS = ["bottom-outer", "bottom-inner", "top-outer", "top-inner"] as const;
 export const PROFILES = ["bidspirit", "wide", "square"] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -53,7 +57,7 @@ export const pictureRef = z.string().regex(/^[ac]:[0-9a-f-]{36}$/i);
 
 const num = (min: number, max: number) => z.number().finite().min(min).max(max);
 
-export const planImageSchema = z.object({ ref: pictureRef, rot: num(-20, 20), scale: num(0.4, 1.6), jx: num(-0.5, 0.5), jy: num(-0.5, 0.5), hidden: z.boolean().default(false) });
+export const planImageSchema = z.object({ ref: pictureRef, rot: num(-20, 20), scale: num(0.4, 1.6), jx: num(-0.5, 0.5), jy: num(-0.5, 0.5), hidden: z.boolean().default(false), /** show only this area of the photo (a title page without the page facing it) */ box: boxSchema.nullable().default(null) });
 export const magnifierSchema = z.object({
   ref: pictureRef,
   shape: z.enum(MAGNIFIER_SHAPES),
@@ -85,7 +89,7 @@ export const planSchema = z.object({
   bgPageRef: pictureRef.nullable().default(null),
   languages: z.enum(["he", "he_en"]),
   branding: z.object({ strip: z.boolean(), logo: z.boolean() }),
-  show: z.object({ subtitle: z.boolean(), author: z.boolean(), placeYear: z.boolean() }).default({ subtitle: true, author: true, placeYear: true }),
+  show: z.object({ subtitle: z.boolean(), author: z.boolean(), placeYear: z.boolean(), about: z.boolean().default(true) }).default({ subtitle: true, author: true, placeYear: true, about: true }),
   profile: z.enum(PROFILES),
   seed: z.number().int(),
   reason: z.string().max(600).nullable().default(null),
@@ -135,6 +139,8 @@ export interface PlanBrief {
   main: string[];
   magnify: { ref: string; shape: (typeof MAGNIFIER_SHAPES)[number] }[];
   reason?: string | null;
+  /** by picture ref: the area of the photo to show */
+  boxes?: Record<string, PictureBox>;
 }
 
 export interface PlanOptions {
@@ -171,6 +177,8 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const families = (opts.families?.length ? opts.families : [...DESIGN_FAMILIES]) as DesignFamily[];
   const history = opts.history ?? [];
   const last = history[history.length - 1];
+  // a cover that has a lot to say says it large in the text panel, with no ribbon, strip or seal
+  const rich = !!copy.aboutHe || copy.points.length > 0 || copy.badges.length >= 2;
   // a page for the faded background: never one that carries a finding shown on the cover
   const featured = new Set([...(brief?.main ?? []), ...pictures.filter((p) => p.isCrop && p.sourceRef).map((p) => p.sourceRef!)]);
   const textPage = pictures.find((p) => p.role === "inner_page" && !p.isCrop && !featured.has(p.ref)) ?? null;
@@ -198,11 +206,14 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const withoutDuplicates = chosen.filter((r) => !magnified.has(r));
   if (withoutDuplicates.length) chosen = withoutDuplicates;
   if (family === "plain") chosen = chosen.slice(0, 1);
+  const boxes = family === "plain" ? {} : (b.boxes ?? {});
+  const pages = chosen.some((r) => boxes[r]);
+  if (pages) chosen = chosen.slice(0, 3);
 
   const options = ARRANGEMENTS[chosen.length]!.filter((a) => a !== last?.arrangement);
-  const arrangement = opts.force?.arrangement ?? R.pick(options.length ? options : ARRANGEMENTS[chosen.length]!);
+  const arrangement = opts.force?.arrangement ?? (pages ? PAGE_ARRANGEMENTS[chosen.length]! : R.pick(options.length ? options : ARRANGEMENTS[chosen.length]!));
   const panelSide: "start" | "end" = R.chance(0.72) ? "start" : "end";
-  const images = chosen.map((ref) => ({ ref, rot: Number(R.range(-5, 5).toFixed(1)), scale: Number(R.range(0.93, 1.05).toFixed(3)), jx: Number(R.range(-0.025, 0.025).toFixed(3)), jy: Number(R.range(-0.025, 0.025).toFixed(3)), hidden: false }));
+  const images = chosen.map((ref) => ({ ref, rot: Number(R.range(-5, 5).toFixed(1)), scale: Number(R.range(0.93, 1.05).toFixed(3)), jx: Number(R.range(-0.025, 0.025).toFixed(3)), jy: Number(R.range(-0.025, 0.025).toFixed(3)), hidden: false, box: boxes[ref] ?? null }));
   // corners that do not collide with each other or with a ribbon (top outer corner)
   const hasHook = !!copy.hookHe && family !== "plain";
   // a ribbon holds a few words only
@@ -214,27 +225,29 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
     const long = m.shape === "rect";
     return { ref: m.ref, shape: m.shape, corner: corners[i % corners.length]!, size: Number((long ? R.range(0.3, 0.36) : R.range(0.27, 0.34)).toFixed(3)), caption: !!copy.captions[m.ref.slice(2)], connector: magnifiers.length === 1 && R.chance(0.35), x: null, y: null };
   });
-  const hook: DesignPlan["hook"] = !hasHook ? "none" : ribbonWanted ? "ribbon" : mags.some((m) => m.caption) ? "kicker" : R.chance(0.5) ? "strip" : "kicker";
+  const hook: DesignPlan["hook"] = !hasHook ? "none" : rich ? "kicker" : ribbonWanted ? "ribbon" : mags.some((m) => m.caption) ? "kicker" : R.chance(0.5) ? "strip" : "kicker";
   return planSchema.parse({
     version: 2,
     engine: ENGINE_VERSION,
     family,
     palette,
-    heFont: R.pick(FAMILY_HE_FONTS[layoutFamily]),
+    heFont: rich ? R.pick(["bonanova", "bonanova", "frank900"] as const) : R.pick(FAMILY_HE_FONTS[layoutFamily]),
     enFont: layoutFamily === "twotone" ? "cormorant" : R.pick(EN_FONTS),
     yearScript: layoutFamily === "twotone" ? R.chance(0.6) : layoutFamily === "minimal" ? false : R.chance(0.2),
     panelSide,
-    panelWidth: Math.round(R.range(360, 420)),
+    // a background paragraph and facts need a wider text panel
+    panelWidth: Math.round(rich ? R.range(420, 440) : R.range(360, 420)),
     arrangement,
     images,
     magnifiers: mags,
-    badge: { show: copy.badges.length > 0 && hook !== "ribbon" && family !== "plain", where: mags.length ? "panel" : R.pick(["image", "panel"] as const) },
+    badge: { show: copy.badges.length > 0 && hook !== "ribbon" && family !== "plain", where: rich || mags.length ? "panel" : R.pick(["image", "panel"] as const) },
     hook,
     emblemDivider: R.chance(0.35),
-    bgPageRef: textPage && (family === "parchment" || (family === "split" && R.chance(0.5))) ? textPage.ref : null,
+    // an empty backdrop looks bare: a faded page of the book lies behind the pictures
+    bgPageRef: textPage && family !== "plain" ? textPage.ref : null,
     languages: opts.languages ?? "he_en",
     branding: opts.branding ?? { strip: true, logo: true },
-    show: { subtitle: true, author: true, placeYear: true },
+    show: { subtitle: true, author: true, placeYear: true, about: true },
     profile: opts.profile ?? "bidspirit",
     seed,
     reason: b.reason?.slice(0, 600) ?? null,

@@ -197,7 +197,7 @@ export const ANALYSIS_JSON_SCHEMA = {
     cropCandidates: {
       type: "array",
       items: cropCandidateSchema,
-      description: `areas worth a close-up for the catalog (title page cut out of a two-page spread, signature, stamp, dedication, handwritten glosses, binding detail, defect). ${BOX_RULE}`,
+      description: `areas worth a close-up for the catalog. title_page = the printed title page ONLY, tight to its edges, never the facing page, a blank page or the binding (one per work). Also every signature, stamp, dedication and handwritten note or gloss - even a single faint line at the foot of a printed page - and binding details and defects. ${BOX_RULE}`,
     },
     requiresReview: {
       type: "array",

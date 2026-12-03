@@ -6,7 +6,7 @@ import { db } from "../db";
 import { AppError, notFound } from "../errors";
 import { audit } from "../audit";
 import type { UserPrincipal } from "../auth/principal";
-import { storage } from "../storage";
+import { keys, storage } from "../storage";
 import { lockItem, recountItem } from "./lot-counters";
 import { resolveItemTarget } from "./inventory";
 import { log } from "../log";
@@ -374,6 +374,7 @@ export async function purgeExpiredTrash(orgId: string, retentionDays: number) {
       if (a.thumbKey) await store.delete(a.thumbKey);
       if (a.previewKey) await store.delete(a.previewKey);
       if (a.processedKey) await store.delete(a.processedKey);
+      for (const k of [keys.cutout(a.organizationId, a.id), keys.cutoutStamp(a.organizationId, a.id)]) await store.delete(k).catch(() => undefined);
       // close-ups cut from this photo go with it (their rows cascade)
       for (const c of await db.itemCrop.findMany({ where: { sourceAssetId: a.id }, select: { storageKey: true, thumbKey: true } })) {
         await store.delete(c.storageKey);
