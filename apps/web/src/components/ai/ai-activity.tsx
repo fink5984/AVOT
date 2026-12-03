@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
+import { stageText, type StageProgress } from "@/lib/ai-stages";
 
 /*
  * The same AI state for everybody who has the book open. The server decides (item.aiStatus + the active run); this
@@ -26,7 +27,7 @@ export interface AiActivityState {
   photoStatus?: string;
   /** stamp of the book's "הערות לבדיקה" (open count, total, newest change): a change by somebody else refreshes the page */
   notes?: { open: number; total: number; rev: number };
-  activity: { runId: string; kind: Kind; status: "QUEUED" | "RUNNING" | string; requestedBy: string | null; requestedById: string | null; since: string; instruction?: string | null } | null;
+  activity: { runId: string; kind: Kind; status: "QUEUED" | "RUNNING" | string; requestedBy: string | null; requestedById: string | null; since: string; instruction?: string | null; progress?: StageProgress | null } | null;
 }
 
 const KIND_TEXT: Record<Kind, string> = {
@@ -120,7 +121,7 @@ export function AiActivity({ itemId, initial, currentUserId, bookLabel }: { item
       <div className="min-w-0">
         <div className="font-medium text-ink">
           AI בעיבוד{bookLabel ? ` (${bookLabel})` : ""} - {KIND_TEXT[a.kind]}
-          <span className="ms-2 text-[12px] font-normal text-ink-2">{a.status === "QUEUED" ? "ממתין בתור" : "בעיבוד"}</span>
+          <span className="ms-2 text-[12px] font-normal text-ink-2" data-testid="ai-stage">{stageText(a.status, a.progress) || "בעיבוד"}</span>
         </div>
         <div className="text-[12.5px] text-ink-2">
           {mine ? "הפעלת את העיבוד." : a.requestedBy ? `העיבוד הופעל על ידי ${a.requestedBy}.` : null} אפשר לצפות בתמונות ובפרטים הקיימים. התוצאה תישמר בשרת גם אם תצאו מהדף, ותופיע כאן בסיום. אישור סופי ופעולות AI נוספות חסומים עד הסיום.

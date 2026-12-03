@@ -1,0 +1,404 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, Download, ImageOff, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
+import { Badge, type Tone } from "@/components/ui/badge";
+import { Button, ButtonLink } from "@/components/ui/button";
+import { Checkbox, Input, Select } from "@/components/ui/field";
+import { useToast } from "@/components/ui/toast";
+import { api, errorMessage } from "@/lib/api";
+import { BADGE_CODES, BADGE_LABEL, type DesignCopy } from "@/server/design/types";
+import type { DesignPlan } from "@/server/design/plan";
+import type { DesignView } from "@/server/services/designs";
+
+/*
+ * The focused design editor of one book / lot, on the same engine that renders the final image: family, layout,
+ * colours, pictures and their order, placement and size, close-ups, texts (only what the catalog text supports),
+ * branding. No AI call is made by anything here.
+ */
+
+const FAMILY: Record<string, string> = { split: "חצוי", twotone: "דו-גוני", dark: "כהה", parchment: "קלף", minimal: "מינימליסטי", plain: "תמונה רגילה ללא עיצוב" };
+const PALETTE: Record<string, string> = { maroon: "בורדו", navy: "כחול", bronze: "ברונזה", forest: "ירוק", indigo: "אינדיגו", burgundy: "יין", espresso: "חום כהה", midnight: "כחול לילה", ink: "שחור", ivory: "שנהב", slate: "אפור" };
+const ARRANGEMENT: Record<string, string> = { hero: "תמונה מרכזית", bleed: "תמונה גדולה", elegant: "מרווחת", overlap: "חופפות", side: "זו לצד זו", bigsmall: "גדולה וקטנה", fan: "מניפה", cascade: "מדורגות", heroPair: "ראשית ושתיים", grid: "רשת", collage: "קולאז׳" };
+const SHAPE: Record<string, string> = { circle: "עגול", oval: "אובלי", rect: "מלבני" };
+const CORNER: Record<string, string> = { "bottom-outer": "למטה בחוץ", "bottom-inner": "למטה בפנים", "top-outer": "למעלה בחוץ", "top-inner": "למעלה בפנים" };
+const PROFILE: Record<string, string> = { bidspirit: "קטלוג 5:3 (2000×1200)", wide: "רחב 16:9", square: "ריבוע" };
+const STATUS: Record<string, { label: string; tone: Tone }> = {
+  PREVIEW: { label: "תצוגה מקדימה", tone: "neutral" },
+  PENDING: { label: "ממתין לרינדור", tone: "info" },
+  READY: { label: "מוכן לפרסום", tone: "green" },
+  STALE: { label: "לא עדכני", tone: "warn" },
+  BLOCKED: { label: "ממתין להתאמה", tone: "danger" },
+  FAILED: { label: "הרינדור נכשל", tone: "danger" },
+};
+const TEXT_FIELDS: [keyof DesignCopy, string][] = [["titleHe", "שם"], ["subtitleHe", "כותרת משנה"], ["authorHe", "מחבר"], ["placeHe", "מקום"], ["yearHe", "שנה עברית"], ["titleEn", "שם באנגלית"], ["placeEn", "מקום באנגלית"], ["yearEn", "שנה לועזית"], ["hookHe", "שורת הדגשה"], ["hookEn", "שורת הדגשה באנגלית"]];
+
+export function DesignStudio({ url, initial, canEdit, onChanged, label }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string }) {
+  const toast = useToast();
+  const [view, setView] = useState(initial);
+  const [plan, setPlan] = useState<DesignPlan | null>(initial.design?.plan ?? null);
+  const [copy, setCopy] = useState<DesignCopy | null>(initial.design?.copy ?? null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = (v: DesignView) => {
+    setView(v);
+    setPlan(v.design?.plan ?? null);
+    setCopy(v.design?.copy ?? null);
+  };
+  useEffect(() => load(initial), [initial]);
+
+  // a queued render finishes by itself: look again until it does
+  const pending = view.design?.status === "PENDING";
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => void api<DesignView>(url).then(load).catch(() => undefined), 3000);
+    return () => clearInterval(timer);
+  }, [pending, url]);
+
+  const send = async (name: string, body: unknown, done?: string) => {
+    setBusy(name);
+    try {
+      load(await api<DesignView>(url, { method: "POST", json: body }));
+      if (done) toast.success(done);
+      onChanged?.();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const d = view.design;
+  if (!view.enabled && !d) return <p className="py-4 text-[13px] text-muted">יצירת עיצובים כבויה בהגדרות AI.</p>;
+  if (!d) {
+    return (
+      <div className="space-y-2 py-4 text-center" data-testid="design-studio">
+        <p className="text-[13px] text-muted">עדיין אין עיצוב{label ? ` ל${label}` : ""}.</p>
+        {canEdit && (
+          <Button size="sm" variant="primary" icon={<Sparkles />} loading={busy === "create"} onClick={() => send("create", { action: "create" })}>
+            יצירת עיצוב
+          </Button>
+        )}
+      </div>
+    );
+  }
+  const status = d.plainChosen || d.plan?.family === "plain" ? { label: "תמונה רגילה", tone: "neutral" as Tone } : (STATUS[d.status] ?? STATUS.PREVIEW!);
+  const image = d.fresh && d.finalUrl ? d.finalUrl : d.previewUrl;
+  const planDirty = JSON.stringify(plan) !== JSON.stringify(d.plan);
+  const copyDirty = JSON.stringify(copy) !== JSON.stringify(d.copy);
+  const patch = (p: Partial<DesignPlan>) => setPlan((x) => (x ? { ...x, ...p } : x));
+  const photos = view.pictures.filter((p) => !p.isCrop);
+  const crops = view.pictures.filter((p) => p.isCrop);
+  const name = (ref: string) => {
+    const list = ref.startsWith("c:") ? crops : photos;
+    const i = list.findIndex((p) => p.ref === ref);
+    return `${ref.startsWith("c:") ? "תקריב" : "תמונה"} ${i + 1}`;
+  };
+  const thumb = (ref: string) => (ref.startsWith("c:") ? `/api/crops/${ref.slice(2)}/image?size=thumb` : `/api/assets/${ref.slice(2)}/thumb`);
+
+  return (
+    <div className="space-y-4" data-testid="design-studio" data-status={d.status}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={status.tone}>{status.label}</Badge>
+          <span className="text-[12px] text-muted">{d.planSource === "MANUAL" ? "עריכה ידנית" : d.planSource === "AI" ? "הצעת AI" : "אוטומטי"}</span>
+          {!view.approved && <span className="text-[12px] text-muted">תמונה סופית תיווצר לאחר אישור הפרטים.</span>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {d.finalUrl && d.fresh && (
+            <ButtonLink href={`${d.finalUrl}&download=1`} size="sm" icon={<Download />}>
+              הורדה
+            </ButtonLink>
+          )}
+          {canEdit && view.approved && (
+            <Button size="sm" variant="primary" loading={busy === "render" || pending} onClick={() => send("render", { action: "render" }, "הרינדור הסופי נכנס לתור")}>
+              הפקת תמונה סופית
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {image && !d.plainChosen ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={image} alt="תצוגה מקדימה של תמונת השער" className="w-full rounded-md border border-rule" data-testid="design-image" />
+      ) : (
+        <div className="flex aspect-[5/3] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
+          <ImageOff className="me-2 size-4" aria-hidden />
+          {d.plainChosen ? "תפורסם התמונה הראשית הרגילה" : "אין עדיין תצוגה מקדימה"}
+        </div>
+      )}
+      {d.error && <p className="rounded-md bg-danger-soft px-3 py-2 text-[12.5px] text-danger">{d.error}</p>}
+      {(d.issues.length > 0 || d.warnings.length > 0) && (
+        <ul className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" data-testid="design-issues">
+          {d.issues.map((i, n) => (
+            <li key={`i${n}`}>
+              {i.action === "removed" ? "הושמט" : "הוחלף"}: &quot;{i.value}&quot; - {i.reason}
+            </li>
+          ))}
+          {d.warnings.filter((w) => !d.issues.some((i) => w.includes(i.value))).map((w, n) => (
+            <li key={`w${n}`}>{w}</li>
+          ))}
+        </ul>
+      )}
+
+      {canEdit && plan && (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" icon={<RefreshCw />} loading={busy === "variation"} onClick={() => send("variation", { action: "variation" })}>
+              וריאציה חדשה
+            </Button>
+            {d.hasAiPlan && (
+              <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={busy === "reset"} onClick={() => send("reset", { action: "reset" }, "שוחזרה הצעת ה-AI")}>
+                איפוס להצעת ה-AI
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" icon={<ImageOff />} onClick={() => send("plain", { action: "plain", plain: !d.plainChosen })}>
+              {d.plainChosen ? "חזרה לעיצוב" : "תמונה רגילה בלי עיצוב"}
+            </Button>
+          </div>
+
+          <details className="rounded-md border border-rule" open>
+            <summary className="cursor-pointer px-3 py-2 text-[13px] font-medium">עיצוב ופריסה</summary>
+            <div className="grid gap-3 border-t border-rule p-3 sm:grid-cols-2 lg:grid-cols-3">
+              <Labeled label="משפחה">
+                <Select value={plan.family} onChange={(e) => send("variation", { action: "variation", family: e.target.value })}>
+                  {[...view.options.families, "plain"].map((f) => (
+                    <option key={f} value={f}>
+                      {FAMILY[f] ?? f}
+                    </option>
+                  ))}
+                </Select>
+              </Labeled>
+              <Labeled label="צבעים">
+                <Select value={plan.palette} onChange={(e) => patch({ palette: e.target.value as DesignPlan["palette"] })}>
+                  {view.options.palettes.map((p) => (
+                    <option key={p} value={p}>
+                      {PALETTE[p] ?? p}
+                    </option>
+                  ))}
+                </Select>
+              </Labeled>
+              <Labeled label="פריסה">
+                <Select value={plan.arrangement} onChange={(e) => patch({ arrangement: e.target.value })}>
+                  {view.options.arrangements.map((a) => (
+                    <option key={a} value={a}>
+                      {ARRANGEMENT[a] ?? a}
+                    </option>
+                  ))}
+                </Select>
+              </Labeled>
+              <Labeled label="צד הטקסט">
+                <Select value={plan.panelSide} onChange={(e) => patch({ panelSide: e.target.value as "start" | "end" })}>
+                  <option value="start">ימין</option>
+                  <option value="end">שמאל</option>
+                </Select>
+              </Labeled>
+              <Labeled label="שפה">
+                <Select value={plan.languages} onChange={(e) => patch({ languages: e.target.value as "he" | "he_en" })}>
+                  <option value="he_en">עברית ואנגלית</option>
+                  <option value="he">עברית בלבד</option>
+                </Select>
+              </Labeled>
+              <Labeled label="יחס התמונה">
+                <Select value={plan.profile} onChange={(e) => patch({ profile: e.target.value as DesignPlan["profile"] })}>
+                  {view.options.profiles.map((p) => (
+                    <option key={p} value={p}>
+                      {PROFILE[p] ?? p}
+                    </option>
+                  ))}
+                </Select>
+              </Labeled>
+              <Labeled label="שורת הדגשה">
+                <Select value={plan.hook} onChange={(e) => patch({ hook: e.target.value as DesignPlan["hook"] })}>
+                  <option value="none">ללא</option>
+                  <option value="ribbon">סרט</option>
+                  <option value="strip">פס תחתון</option>
+                  <option value="kicker">מעל השם</option>
+                </Select>
+              </Labeled>
+              <div className="flex flex-col gap-1.5 text-[13px]">
+                <Checkbox label="פס מיתוג" checked={plan.branding.strip} onChange={(e) => patch({ branding: { ...plan.branding, strip: e.target.checked } })} />
+                <Checkbox label="לוגו" checked={plan.branding.logo} onChange={(e) => patch({ branding: { ...plan.branding, logo: e.target.checked } })} />
+                <Checkbox label="תגית" checked={plan.badge.show} onChange={(e) => patch({ badge: { ...plan.badge, show: e.target.checked } })} />
+              </div>
+              <div className="flex flex-col gap-1.5 text-[13px]">
+                <Checkbox label="כותרת משנה" checked={plan.show.subtitle} onChange={(e) => patch({ show: { ...plan.show, subtitle: e.target.checked } })} />
+                <Checkbox label="מחבר" checked={plan.show.author} onChange={(e) => patch({ show: { ...plan.show, author: e.target.checked } })} />
+                <Checkbox label="מקום ושנה" checked={plan.show.placeYear} onChange={(e) => patch({ show: { ...plan.show, placeYear: e.target.checked } })} />
+              </div>
+            </div>
+          </details>
+
+          <details className="rounded-md border border-rule">
+            <summary className="cursor-pointer px-3 py-2 text-[13px] font-medium">תמונות, מיקום וגודל</summary>
+            <div className="space-y-3 border-t border-rule p-3">
+              {plan.images.map((img, i) => (
+                <div key={img.ref} className="flex flex-wrap items-center gap-3 text-[12px]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={thumb(img.ref)} alt="" className="size-12 rounded border border-rule object-contain" />
+                  <span className="w-16 font-medium">{name(img.ref)}</span>
+                  <Slider label="גודל" min={0.5} max={1.4} step={0.02} value={img.scale} onChange={(scale) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, scale } : x)) })} />
+                  <Slider label="סיבוב" min={-12} max={12} step={0.5} value={img.rot} onChange={(rot) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, rot } : x)) })} />
+                  <Slider label="אופקי" min={-0.25} max={0.25} step={0.01} value={img.jx} onChange={(jx) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, jx } : x)) })} />
+                  <Slider label="אנכי" min={-0.25} max={0.25} step={0.01} value={img.jy} onChange={(jy) => patch({ images: plan.images.map((x, n) => (n === i ? { ...x, jy } : x)) })} />
+                  <span className="flex gap-0.5">
+                    <IconAct label="הקדמה" disabled={i === 0} onClick={() => patch({ images: swap(plan.images, i, i - 1) })} icon={<ArrowUp className="size-3.5" />} />
+                    <IconAct label="אחורה" disabled={i === plan.images.length - 1} onClick={() => patch({ images: swap(plan.images, i, i + 1) })} icon={<ArrowDown className="size-3.5" />} />
+                    <Button size="sm" variant="ghost" disabled={plan.images.length === 1} onClick={() => patch({ images: plan.images.filter((_, n) => n !== i) })}>
+                      הסרה
+                    </Button>
+                  </span>
+                </div>
+              ))}
+              {plan.images.length < 5 && (
+                <Select
+                  value=""
+                  aria-label="הוספת תמונה לעיצוב"
+                  className="w-auto"
+                  onChange={(e) => e.target.value && patch({ images: [...plan.images, { ref: e.target.value, rot: 0, scale: 1, jx: 0, jy: 0, hidden: false }] })}
+                >
+                  <option value="">הוספת תמונה...</option>
+                  {view.pictures.filter((p) => !plan.images.some((x) => x.ref === p.ref)).map((p) => (
+                    <option key={p.ref} value={p.ref}>
+                      {name(p.ref)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+          </details>
+
+          <details className="rounded-md border border-rule">
+            <summary className="cursor-pointer px-3 py-2 text-[13px] font-medium">
+              הגדלות (<span className="num">{plan.magnifiers.length}</span>)
+            </summary>
+            <div className="space-y-3 border-t border-rule p-3">
+              {plan.magnifiers.map((m, i) => (
+                <div key={m.ref} className="flex flex-wrap items-center gap-2 text-[12px]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={thumb(m.ref)} alt="" className="size-12 rounded border border-rule object-contain" />
+                  <Select value={m.shape} className="w-auto" aria-label="צורה" onChange={(e) => patch({ magnifiers: plan.magnifiers.map((x, n) => (n === i ? { ...x, shape: e.target.value as typeof m.shape } : x)) })}>
+                    {view.options.shapes.map((s) => (
+                      <option key={s} value={s}>
+                        {SHAPE[s]}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select value={m.corner} className="w-auto" aria-label="מיקום" onChange={(e) => patch({ magnifiers: plan.magnifiers.map((x, n) => (n === i ? { ...x, corner: e.target.value as typeof m.corner, x: null, y: null } : x)) })}>
+                    {Object.entries(CORNER).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </Select>
+                  <Slider label="גודל" min={0.2} max={0.55} step={0.01} value={m.size} onChange={(size) => patch({ magnifiers: plan.magnifiers.map((x, n) => (n === i ? { ...x, size } : x)) })} />
+                  <Checkbox label="כיתוב" checked={m.caption} onChange={(e) => patch({ magnifiers: plan.magnifiers.map((x, n) => (n === i ? { ...x, caption: e.target.checked } : x)) })} />
+                  <Checkbox label="קו למקור" checked={m.connector} onChange={(e) => patch({ magnifiers: plan.magnifiers.map((x, n) => (n === i ? { ...x, connector: e.target.checked } : x)) })} />
+                  <Button size="sm" variant="ghost" onClick={() => patch({ magnifiers: plan.magnifiers.filter((_, n) => n !== i) })}>
+                    הסרה
+                  </Button>
+                </div>
+              ))}
+              {plan.magnifiers.length < 3 && crops.length > 0 && (
+                <Select value="" className="w-auto" aria-label="הוספת הגדלה" onChange={(e) => e.target.value && patch({ magnifiers: [...plan.magnifiers, { ref: e.target.value, shape: "oval", corner: plan.magnifiers.length ? "top-inner" : "bottom-outer", size: 0.3, caption: true, connector: false, x: null, y: null }] })}>
+                  <option value="">הוספת הגדלה מתקריב...</option>
+                  {crops.filter((c) => !plan.magnifiers.some((m) => m.ref === c.ref)).map((c) => (
+                    <option key={c.ref} value={c.ref}>
+                      {name(c.ref)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              {crops.length === 0 && <p className="text-[12px] text-muted">אין תקריבים: צרו תקריב בלשונית התקריבים.</p>}
+            </div>
+          </details>
+
+          {planDirty && (
+            <div className="flex gap-2">
+              <Button size="sm" variant="primary" loading={busy === "plan"} onClick={() => send("plan", { action: "plan", plan }, "העיצוב עודכן")}>
+                החלת השינויים
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setPlan(d.plan)}>
+                ביטול
+              </Button>
+            </div>
+          )}
+
+          {copy && (
+            <details className="rounded-md border border-rule">
+              <summary className="cursor-pointer px-3 py-2 text-[13px] font-medium">טקסטים</summary>
+              <div className="space-y-3 border-t border-rule p-3">
+                <p className="text-[12px] text-muted">מוצג רק מה שמופיע בכותרת ובתיאור הקטלוגי. טקסט שאינו נתמך בתוכן יושמט מהתמונה.</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {TEXT_FIELDS.map(([k, v]) => (
+                    <Labeled key={k} label={v}>
+                      <Input value={(copy[k] as string | null) ?? ""} dir={String(k).endsWith("En") ? "ltr" : "rtl"} onChange={(e) => setCopy({ ...copy, [k]: e.target.value || (k === "titleHe" ? "" : null) })} />
+                    </Labeled>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  {BADGE_CODES.map((b) => (
+                    <Checkbox key={b} label={BADGE_LABEL[b].he} checked={copy.badges.includes(b)} onChange={(e) => setCopy({ ...copy, badges: e.target.checked ? [...copy.badges, b].slice(0, 4) : copy.badges.filter((x) => x !== b) })} />
+                  ))}
+                </div>
+                {plan.magnifiers.map((m) => {
+                  const key = m.ref.slice(2);
+                  return (
+                    <Labeled key={key} label={`כיתוב להגדלה - ${name(m.ref)}`}>
+                      <Input
+                        value={copy.captions[key]?.he ?? ""}
+                        onChange={(e) => {
+                          const captions = { ...copy.captions };
+                          if (e.target.value) captions[key] = { he: e.target.value, en: captions[key]?.en ?? null, quote: null };
+                          else delete captions[key];
+                          setCopy({ ...copy, captions });
+                        }}
+                      />
+                    </Labeled>
+                  );
+                })}
+                {copyDirty && (
+                  <Button size="sm" variant="primary" loading={busy === "copy"} onClick={() => send("copy", { action: "copy", copy }, "הטקסטים עודכנו")}>
+                    שמירת הטקסטים
+                  </Button>
+                )}
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const swap = <T,>(list: T[], a: number, b: number) => {
+  const out = [...list];
+  [out[a], out[b]] = [out[b]!, out[a]!];
+  return out;
+};
+
+function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="flex flex-col gap-1 text-[12px] font-medium text-ink-2">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+function Slider({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
+  return (
+    <label className="flex items-center gap-1 text-muted">
+      {label}
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-24" dir="ltr" />
+    </label>
+  );
+}
+
+function IconAct({ label, icon, onClick, disabled }: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className="rounded p-1 text-muted hover:bg-stone disabled:opacity-30">
+      {icon}
+    </button>
+  );
+}

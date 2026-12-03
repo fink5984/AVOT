@@ -71,3 +71,18 @@ export async function serveAsset(
   if (filename) headers["content-disposition"] = contentDisposition(filename, !opts.download);
   return new Response(Readable.toWeb(stream as Readable) as ReadableStream, { headers });
 }
+
+/** Streams (or redirects to) a derived file the caller was already authorized for. Keys never leave the server as links. */
+export async function serveKey(key: string, contentType: string, filename?: string): Promise<Response> {
+  const store = storage();
+  if (store.driver === "s3") {
+    const url = await store.readUrl(key, { contentType, filename, inline: !filename, expiresInSeconds: 300 });
+    return new Response(null, { status: 302, headers: { location: url, "cache-control": "private, max-age=240" } });
+  }
+  const stream = await store.getStream(key).catch((err: NodeJS.ErrnoException) => {
+    throw err.code === "ENOENT" ? notFound("הקובץ") : err;
+  });
+  const headers: Record<string, string> = { "content-type": contentType, "cache-control": "private, max-age=3600" };
+  if (filename) headers["content-disposition"] = contentDisposition(filename, false);
+  return new Response(Readable.toWeb(stream as Readable) as ReadableStream, { headers });
+}

@@ -33,6 +33,7 @@ import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { BookHistory } from "@/components/inventory/book-history";
 import { CatalogDraftBanner } from "./catalog-draft-banner";
 import { AiAnalyzeButton } from "@/components/ai/ai-button";
+import { LotDesignPanel, LotGalleryPanel, LotValuationPanel } from "@/components/ai2/lot-catalog-panels";
 
 export async function generateMetadata({ params }: { params: Promise<{ lotId: string }> }) {
   const { lotId } = await params;
@@ -211,10 +212,12 @@ export default async function LotPage({ params, searchParams }: { params: Promis
               />
             }
           />
+          <LotDesignPanel lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} />
         </div>
 
         <div className="space-y-4">
           <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
+          {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
           <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
           <LotDetails lot={formValue} catalogId={lot.catalogId} canEdit={canEdit} hideCatalogText />
           <LotNotes lotId={lot.id} initial={lot.internalNotes ?? ""} canEdit={canEdit} />
@@ -241,6 +244,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
               <span className="text-warn">ללא מפקיד (ספר ישן) — ניתן להשלים במסך המלאי</span>
             )}
           </p>
+          {lot.photoCount > 0 && <LotGalleryPanel lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit") && lot.assignmentStatus === "ACTIVE"} />}
           {lot.photoCount > 0 && <LotDisplayPanel lotId={lot.id} canEdit={canEdit} />}
           <BookHistory detail={detail} />
           <p className="px-1 text-[12px] leading-relaxed text-faint">

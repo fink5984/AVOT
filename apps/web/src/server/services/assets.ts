@@ -218,7 +218,7 @@ export async function reorderAssets(user: UserPrincipal, input: z.infer<typeof r
 export async function resetLotDisplay(user: UserPrincipal, lotId: string) {
   const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId } });
   if (!lot) throw notFound("הפריט");
-  await db.$transaction([db.lotDisplayAsset.deleteMany({ where: { lotId } }), db.lot.update({ where: { id: lotId }, data: { primaryAssetId: null } })]);
+  await db.$transaction([db.lotDisplayAsset.deleteMany({ where: { lotId } }), db.lotDisplayCrop.deleteMany({ where: { lotId } }), db.lot.update({ where: { id: lotId }, data: { primaryAssetId: null } })]);
   await audit(user, { action: "photo.lot_display_reset", entityType: "lot", entityId: lotId, lotId, inventoryItemId: lot.inventoryItemId });
 }
 
