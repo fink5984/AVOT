@@ -125,6 +125,8 @@ export interface PlanPicture {
   /** cover | title_page | spread | inner_page | other ... */
   role: string | null;
   isCrop: boolean;
+  /** a close-up: the photo it was cut from */
+  sourceRef?: string;
 }
 
 export interface PlanBrief {
@@ -169,7 +171,9 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const families = (opts.families?.length ? opts.families : [...DESIGN_FAMILIES]) as DesignFamily[];
   const history = opts.history ?? [];
   const last = history[history.length - 1];
-  const textPage = pictures.find((p) => p.role === "inner_page" && !p.isCrop) ?? null;
+  // a page for the faded background: never one that carries a finding shown on the cover
+  const featured = new Set([...(brief?.main ?? []), ...pictures.filter((p) => p.isCrop && p.sourceRef).map((p) => p.sourceRef!)]);
+  const textPage = pictures.find((p) => p.role === "inner_page" && !p.isCrop && !featured.has(p.ref)) ?? null;
 
   let family: DesignFamily | "plain" = opts.force?.family ?? b.family ?? "split";
   if (!opts.force?.family) {
@@ -201,7 +205,8 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const images = chosen.map((ref) => ({ ref, rot: Number(R.range(-5, 5).toFixed(1)), scale: Number(R.range(0.93, 1.05).toFixed(3)), jx: Number(R.range(-0.025, 0.025).toFixed(3)), jy: Number(R.range(-0.025, 0.025).toFixed(3)), hidden: false }));
   // corners that do not collide with each other or with a ribbon (top outer corner)
   const hasHook = !!copy.hookHe && family !== "plain";
-  const ribbonWanted = hasHook && panelSide === "start" && (copy.badges.includes("TWO_WORKS") || copy.badges.includes("SET") || R.chance(0.35));
+  // a ribbon holds a few words only
+  const ribbonWanted = hasHook && copy.hookHe!.length <= 28 && panelSide === "start" && (copy.badges.includes("TWO_WORKS") || copy.badges.includes("SET") || R.chance(0.35));
   const corners = (ribbonWanted ? ["bottom-outer", "bottom-inner", "top-inner"] : ["bottom-outer", "bottom-inner", "top-outer"]) as (typeof CORNERS)[number][];
   const start = Math.floor(R.next() * corners.length);
   const mags = family === "plain" ? [] : magnifiers.map((m, i) => {

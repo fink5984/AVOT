@@ -207,7 +207,8 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     bg += `<div class="fill" style="background-image:url('${textPage.uri}');background-size:cover;background-position:center;opacity:.95"></div><div class="fill" style="background:#F6F0E4;opacity:.18"></div><div class="fill" style="background:radial-gradient(ellipse at 45% 50%, rgba(255,252,245,0) 55%, rgba(120,90,50,0.20) 100%)"></div><div style="position:absolute;left:14px;top:14px;right:${stripW + 14}px;bottom:14px;border:1px solid ${p.accent};opacity:.55"></div>`;
   } else if (plan.family === "split" && textPage && !square) {
     const dir = plan.panelSide === "start" ? "to left" : "to right";
-    bg += `<div style="position:absolute;top:0;bottom:0;left:${zone.x}px;width:${zone.w + 90}px;background-image:url('${textPage.uri}');background-size:cover;opacity:.85;-webkit-mask-image:linear-gradient(${dir}, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 30%)"></div>`;
+    // a real photo of a page is busier than a clean scan: it stays in the background
+    bg += `<div style="position:absolute;top:0;bottom:0;left:${zone.x}px;width:${zone.w + 90}px;background-image:url('${textPage.uri}');background-size:cover;opacity:.38;-webkit-mask-image:linear-gradient(${dir}, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 30%)"></div>`;
   } else if (plan.family !== "minimal" && !plain) {
     bg += `<div class="fill" style="background:radial-gradient(ellipse 380px 320px at ${cx}px ${cy}px, rgba(255,253,248,0.9) 0%, rgba(255,253,248,0) 100%)"></div>`;
   }

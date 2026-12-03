@@ -65,6 +65,15 @@ export interface SentImage {
   zoomBox: Box | null;
 }
 
+/** the same area: a large overlap, or one almost entirely inside the other */
+export function sameArea(a: Box, b: Box): boolean {
+  if (iou(a, b) > 0.6) return true;
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const small = Math.min(a.w * a.h, b.w * b.h);
+  return small > 0 && (ix * iy) / small > 0.85 && Math.max(a.w * a.h, b.w * b.h) < small * 3;
+}
+
 /** x/y/w/h as fractions of the image: anything else (pixels, 0..1000, off the image) is rejected, never guessed. */
 export function validBox(b: { x: number; y: number; w: number; h: number } | null | undefined): Box | null {
   if (!b) return null;
@@ -131,7 +140,7 @@ export function visualFacts(result: AnalysisResult, sent: SentImage[]) {
     }
     const imageId = s.zoomOf ?? s.id;
     const mapped = unzoom(box, s.zoomOf ? s.zoomBox : null);
-    const same = crops.find((x) => x.imageId === imageId && iou(x.box, mapped) > 0.6);
+    const same = crops.find((x) => x.imageId === imageId && sameArea(x.box, mapped));
     if (same) {
       same.findingKey ??= c.findingKey;
       return;
@@ -163,7 +172,15 @@ const obj = (properties: Record<string, unknown>, description?: string) => ({ ty
 const enumOf = (values: readonly string[]) => ({ type: "string", enum: [...values] });
 const nullableEnumOf = (values: readonly string[]) => ({ type: ["string", "null"], enum: [...values, null] });
 
+/**
+ * A category name as an enum value of the answer schema. OpenAI strict structured output refuses a double quote or a
+ * backslash in a string literal (שו"ת, תנ"ך), so the Hebrew gershayim stands for it; guardCategories maps it back.
+ */
+export const enumName = (name: string) => name.replace(/"/g, "״").replace(/\\/g, "/").replace(/[\r\n]+/g, " ");
+
 export function compositionSchema(c: CompositionContext) {
+  const categories = c.categories.map(enumName);
+  const attributes = c.attributes.map(enumName);
   const copy = obj({
     titleHe: { type: "string", description: "the work's name as it appears in the headline or description" },
     subtitleHe: nstr(),
@@ -188,7 +205,7 @@ export function compositionSchema(c: CompositionContext) {
     claims: { type: "array", items: obj({ claim: { type: "string" }, sourceIds: strArr(), scope: enumOf(["work", "edition", "copy"]) }) },
     contradictions: strArr(),
     requiresReview: { type: "array", items: obj({ field: { type: "string" }, reason: { type: "string" } }) },
-    categories: obj({ primary: nullableEnumOf(c.categories), secondary: { type: "array", items: enumOf(c.categories.length ? c.categories : ["-"]) }, attributes: { type: "array", items: enumOf(c.attributes.length ? c.attributes : ["-"]) }, confidence: enumOf(CONFIDENCES) }),
+    categories: obj({ primary: nullableEnumOf(categories), secondary: { type: "array", items: enumOf(categories.length ? categories : ["-"]) }, attributes: { type: "array", items: enumOf(attributes.length ? attributes : ["-"]) }, confidence: enumOf(CONFIDENCES) }),
     valuation: obj({ low: nnum, high: nnum, mid: nnum, opening: nnum, confidence: nullableEnumOf(CONFIDENCES), rationale: nstr(), warning: nstr(), factorsUp: strArr(), factorsDown: strArr() }),
     gallery: obj({ images: { type: "array", items: obj({ id: { type: "string", description: "image id (img-..) or close-up key (c..)" }, reason: { type: "string" }, evidenceFor: strArr("finding keys (f..) or short claims it proves") }) }, main: nstr("the best first picture (an image id)"), missingEvidence: strArr("claims in the description with no picture that proves them") }),
     crops: { type: "array", items: obj({ key: { type: "string" }, forGallery: { type: "boolean" }, forDesign: { type: "boolean" }, caption: nstr("short Hebrew caption") }) },
@@ -210,6 +227,8 @@ export const COMPOSITION_RULES = `# שלב ההרכבה (אחרי הבנת הפ�
 סדר העבודה: היילייט מרכזי ומשניים -> כותרת ותיאור -> קטגוריות -> הערכת שווי -> גלריה -> תקריבים -> עיצוב.
 
 ## תוכן
+- טקסט רגיל בלבד: אסור Markdown (בלי כוכביות, סולמיות או קישורים). הדגשות רק דרך boldPhrases.
+- עובדה שאינה מופיעה בתמונות, בנתונים או במקורות המחקר (למשל תולדות המחבר מידע כללי) - רשום אותה גם ב-requiresReview לאימות.
 - כל כללי הכתיבה שלעיל תקפים. הכותרת מתחילה במאפיין החשוב והייחודי כשקיים כזה, ולא בהכרח בשם הספר.
 - אל תמציא ואל תהפוך השערה לעובדה. מידע על עותק אחר אינו על העותק שלנו. טענה שנשענת על מקור חיצוני - רשום ב-claims עם מזהי המקורות.
 
@@ -230,6 +249,8 @@ export const COMPOSITION_RULES = `# שלב ההרכבה (אחרי הבנת הפ�
 
 ## עיצוב
 - copy: רק טקסטים שמופיעים בכותרת או בתיאור שכתבת עכשיו, ולכל ערך quotes עם הציטוט המדויק. אין badge בלי שהתיאור קובע זאת כעובדה.
+- yearHe = השנה העברית בלבד (בלי השנה הלועזית בסוגריים, היא ב-yearEn). hookHe קצר מאוד: עד 5 מילים.
+- magnify = תקריב של פרט בלבד (חתימה, חותמת, הקדשה, הגהה, פרט בכריכה, פגם). לעולם לא דף שער שלם: דף שער הוא תמונה ראשית (mainImages).
 - magnify: כשהממצא המרכזי הוא חתימה / חותמת / הקדשה / הגהה ויש לו תקריב טוב - הגדל אותו תמיד. חתימה ארוכה: shape = rect או oval, לא circle.
 - needed = false כשאין מה להבליט והתמונה הרגילה עדיפה.`;
 
@@ -275,8 +296,8 @@ export function compositionUserText(i: CompositionInput): string {
     i.comparablesBlock,
     "",
     "# רשימות ומדיניות",
-    `קטגוריות: ${i.c.categories.join(" | ")}`,
-    `מאפיינים: ${i.c.attributes.join(" | ")}`,
+    `קטגוריות: ${i.c.categories.map(enumName).join(" | ")}`,
+    `מאפיינים: ${i.c.attributes.map(enumName).join(" | ")}`,
     i.categoryHint ? `רמז לקטגוריה: ${i.categoryHint}` : "",
     `מטבע ההערכה: ${i.c.currency}`,
     `TARGET הגלריה: ${i.c.gallery.targetMin}-${i.c.gallery.targetMax} תמונות.`,
@@ -382,10 +403,52 @@ const rank = (q: ImageFact["quality"]) => (q === "good" ? 0 : q === "acceptable"
 
 /** Only category names of the organization's lists; the primary is never also a secondary. */
 export function guardCategories(a: Composition["categories"], c: Pick<CompositionContext, "categories" | "attributes">) {
-  const primary = a.primary && c.categories.includes(a.primary) ? a.primary : null;
-  const secondary = [...new Set(a.secondary.filter((x) => c.categories.includes(x) && x !== primary))].slice(0, 4);
-  const attributes = [...new Set(a.attributes.filter((x) => c.attributes.includes(x)))].slice(0, 8);
+  // back to the stored name, whichever quote mark the answer used
+  const known = (list: string[], x: string | null) => (x === null ? null : (list.find((n) => n === x || enumName(n) === enumName(x)) ?? null));
+  const each = (list: string[], xs: string[]) => xs.map((x) => known(list, x)).filter((x): x is string => !!x);
+  const primary = known(c.categories, a.primary);
+  const secondary = [...new Set(each(c.categories, a.secondary).filter((x) => x !== primary))].slice(0, 4);
+  const attributes = [...new Set(each(c.attributes, a.attributes))].slice(0, 8);
   return { primary: primary ?? secondary.shift() ?? null, secondary, attributes, confidence: a.confidence ?? "low" };
+}
+
+const plain = (s: string | null) => (s === null ? null : s.replace(/\*\*|__/g, "").replace(/^\s{0,3}#{1,6}\s+/gm, "").trim() || null);
+
+/**
+ * Markup a model slipped into the text is never published: it is removed from every field, and what was marked with
+ * **...** in the description becomes an ordinary bold phrase.
+ */
+export function cleanComposition(c: Composition): Composition {
+  const marked = [...(c.description ?? "").matchAll(/\*\*([^*\n]{2,80})\*\*/g)].map((m) => m[1]!.trim());
+  return {
+    ...c,
+    headline: plain(c.headline),
+    description: plain(c.description),
+    conditionNotes: plain(c.conditionNotes),
+    boldPhrases: [...new Set([...c.boldPhrases.map((p) => plain(p) ?? ""), ...marked])].filter(Boolean).slice(0, 6),
+    highlight: { ...c.highlight, main: plain(c.highlight.main) },
+  };
+}
+
+/** a close-up of a whole title page repeats the picture itself: magnifiers show details only */
+const DETAIL_KINDS = new Set<CropKind>(["signature", "stamp", "dedication", "gloss", "binding", "damage", "illustration", "other"]);
+
+/**
+ * The magnifiers of the cover: only detail close-ups. When the brief has none but a main finding has one (a signature,
+ * a stamp, an inscription), that one is shown - a material finding is never left to chance.
+ */
+export function designMagnifiers(wanted: Composition["design"]["magnify"], facts: ReturnType<typeof visualFacts>): Composition["design"]["magnify"] {
+  const byKey = new Map(facts.crops.map((c) => [c.key, c]));
+  const out = wanted.filter((m) => {
+    const c = byKey.get(m.key);
+    return !!c && DETAIL_KINDS.has(c.kind);
+  });
+  if (!out.length) {
+    const main = facts.findings.filter((f) => f.importance === "main").map((f) => f.key);
+    const crop = facts.crops.find((c) => DETAIL_KINDS.has(c.kind) && c.findingKey !== null && main.includes(c.findingKey));
+    if (crop) out.push({ key: crop.key, shape: crop.box.w / crop.box.h > 2.4 ? "rect" : "oval", captionHe: null, captionEn: null, quote: null });
+  }
+  return out.slice(0, 2);
 }
 
 export const cropKindLabel: Record<CropKind, string> = { title_page: "דף שער", signature: "חתימה", stamp: "חותמת", dedication: "הקדשה", gloss: "הגהה בכתב יד", binding: "כריכה", damage: "פגם", illustration: "איור", other: "פרט" };

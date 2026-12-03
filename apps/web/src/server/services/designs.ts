@@ -93,14 +93,14 @@ const ROLE_OF_CATEGORY: Record<string, string> = { COVER: "cover", TITLE_PAGE: "
 export async function designPictures(organizationId: string, itemIds: string[]): Promise<PlanPicture[]> {
   const [assets, crops, runs] = await Promise.all([
     db.photoAsset.findMany({ where: { organizationId, inventoryItemId: { in: itemIds }, deletedAt: null, files: { some: { role: "PRIMARY", uploadStatus: "VERIFIED" } } }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true, category: true } }),
-    db.itemCrop.findMany({ where: { organizationId, inventoryItemId: { in: itemIds }, removedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true } }),
+    db.itemCrop.findMany({ where: { organizationId, inventoryItemId: { in: itemIds }, removedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true, sourceAssetId: true } }),
     db.inventoryAnalysis.findMany({ where: { inventoryItemId: { in: itemIds }, kind: "catalog_ai", status: "COMPLETED", pipelineVersion: 2 }, orderBy: { finishedAt: "desc" }, take: itemIds.length * 2, select: { outputs: true } }),
   ]);
   const roles = new Map<string, string>();
   for (const r of runs) for (const i of ((r.outputs as { images?: { assetId: string; role: string | null }[] } | null)?.images ?? [])) if (i.role && !roles.has(i.assetId)) roles.set(i.assetId, i.role);
   return [
     ...assets.map((a) => ({ ref: `a:${a.id}`, role: roles.get(a.id) ?? ROLE_OF_CATEGORY[a.category] ?? null, isCrop: false })),
-    ...crops.map((c) => ({ ref: `c:${c.id}`, role: c.kind, isCrop: true })),
+    ...crops.map((c) => ({ ref: `c:${c.id}`, role: c.kind, isCrop: true, sourceRef: `a:${c.sourceAssetId}` })),
   ];
 }
 

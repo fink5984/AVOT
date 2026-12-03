@@ -155,6 +155,24 @@ export async function probePage(url: string): Promise<LinkProbe | null> {
 }
 
 /**
+ * A search that reports only redirect addresses (Gemini grounding): each is followed once, safely, to the page it
+ * stands for, so a link the model wrote can be compared with a real result. The originals are kept as well.
+ */
+export async function resolveCitations(citations: Citation[], max = 20): Promise<Citation[]> {
+  const out = [...citations];
+  for (let i = 0; i < Math.min(citations.length, max); i += CONCURRENCY) {
+    const part = await Promise.all(
+      citations.slice(i, i + CONCURRENCY).map(async (c) => {
+        const probe = await probePage(c.url);
+        return probe && probe.finalUrl !== c.url ? { url: probe.finalUrl, title: c.title } : null;
+      }),
+    );
+    out.push(...part.filter((x): x is { url: string; title: string | null | undefined } => !!x));
+  }
+  return out;
+}
+
+/**
  * Checks the sources (concurrency 3) and returns them updated. A source that was not checked keeps its fields.
  * `citations` is accepted for symmetry with vetting (a later improvement may use the titles); unused today.
  */

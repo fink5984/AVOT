@@ -134,6 +134,16 @@ const price = z
   });
 const oneOf = <T extends string>(values: readonly T[], fallback: T) => z.string().nullish().transform((v) => ((values as readonly string[]).includes(v ?? "") ? (v as T) : fallback));
 
+/** A provider not held to the schema (Gemini with search) may answer a string where a list is expected, or omit a list. */
+export function coerceMarketAnswer(raw: unknown): unknown {
+  if (Array.isArray(raw)) return { comparables: raw, notes: [] };
+  if (!raw || typeof raw !== "object") return raw;
+  const r = raw as Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) ? v : v && typeof v === "object" ? [v] : []);
+  const notes = Array.isArray(r.notes) ? r.notes.map((n) => String(n)) : typeof r.notes === "string" && r.notes.trim() ? [r.notes] : [];
+  return { comparables: list(r.comparables).filter((c) => c && typeof c === "object"), notes };
+}
+
 export const marketAnswerZ = z.object({
   comparables: z
     .array(
@@ -236,8 +246,9 @@ export function priceOnPage(html: string, c: Pick<Comparable, "hammerPrice" | "t
 export function isSale(c: Comparable): boolean {
   return c.sold === "sold" && (c.hammerPrice !== null || c.totalPrice !== null);
 }
+/** a figure counts only when its page was returned by the search or the price was read on it - not just the site */
 export function isUsable(c: Comparable): boolean {
-  return isSale(c) && c.verification !== "unverified";
+  return isSale(c) && c.verification !== "unverified" && c.verification !== "site_returned";
 }
 
 export interface RawEstimate {

@@ -78,8 +78,21 @@ export function yearsIn(text: string): YearMention[] {
 
 export const sameYear = (a: YearMention, b: YearMention) => a.civil.some((y) => b.civil.includes(y));
 
-/** The headline states a year that the description contradicts: no year can be shown until a person resolves it. */
+/** A Hebrew year written beside a civil year it cannot be (תרט"ו [1848]): one of the two is wrong. */
+export function mismatchedYears(text: string): { hebrew: string; civil: string }[] {
+  const all = yearsIn(text);
+  const out: { hebrew: string; civil: string }[] = [];
+  for (const h of all.filter((y) => y.hebrew)) {
+    const after = text.slice(h.index + h.raw.length, h.index + h.raw.length + 12);
+    const civil = /^\s*[[(]\s*(\d{4})\s*[\])]/.exec(after)?.[1];
+    if (civil && !h.civil.includes(Number(civil))) out.push({ hebrew: h.raw, civil });
+  }
+  return out;
+}
+
+/** The text states years that contradict each other: no year can be shown until a person resolves it. */
 export function yearConflict(headline: string, description: string): boolean {
+  if (mismatchedYears(`${headline}\n${description}`).length) return true;
   const h = yearsIn(headline);
   const d = yearsIn(description);
   return h.length > 0 && d.length > 0 && h.every((x) => !d.some((y) => sameYear(x, y)));
@@ -197,7 +210,9 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     if (!inHeadline && others.length && !quoteOk("yearHe")) return drop(field, value, "בתיאור מופיעות כמה שנים והמשפט שעליו התבסס השתנה");
     return value;
   };
-  copy.yearHe = yearValue("yearHe", source.yearHe);
+  // the Hebrew year alone: a civil year written beside it in brackets belongs to the English line
+  const hebrewYear = source.yearHe?.replace(/\s*[[(]\s*\d{4}\s*[\])]\s*/g, " ").trim() || null;
+  copy.yearHe = yearValue("yearHe", hebrewYear);
   // the civil year must agree with the Hebrew one shown
   copy.yearEn = yearValue("yearEn", source.yearEn);
   if (source.yearHe && !copy.yearHe && copy.yearEn) {

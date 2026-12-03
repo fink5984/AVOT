@@ -31,6 +31,7 @@ export default defineConfig({
       BOOK_AI_LIVE: "1",
       ...(process.env.BOOK_AI_LIVE_MEASURE ? { BOOK_AI_LIVE_MEASURE: process.env.BOOK_AI_LIVE_MEASURE } : {}),
       ...(process.env.BOOK_AI_LIVE_TAG ? { BOOK_AI_LIVE_TAG: process.env.BOOK_AI_LIVE_TAG } : {}),
+      ...Object.fromEntries(["AI2_LIVE_IMAGES", "AI2_LIVE_SEARCH", "AI2_LIVE_FILES"].map((k) => [k, process.env[k] ?? ""]).filter(([, v]) => v)),
       ...Object.fromEntries(
         ["BOOK_AI_PROVIDER", "OPENAI_API_KEY", "BOOK_AI_OPENAI_MODEL", "BOOK_AI_OPENAI_REASONING", "GEMINI_API_KEY", "BOOK_AI_GEMINI_MODEL", "BOOK_AI_GEMINI_THINKING"]
           .map((k) => [k, pick(k)])

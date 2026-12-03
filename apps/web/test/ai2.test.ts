@@ -115,7 +115,7 @@ describe("price estimate guard", () => {
   const raw = { low: 500, high: 900, mid: 2000, opening: 700, confidence: "high" as const, rationale: "x", warning: null, factorsUp: [], factorsDown: [] };
 
   it("without a completed, verified sale there are no numbers - whatever the model said", () => {
-    for (const list of [[], [c({ sold: "unsold", hammerPrice: null })], [c({ sold: "unknown" })], [c({ verification: "unverified" })]]) {
+    for (const list of [[], [c({ sold: "unsold", hammerPrice: null })], [c({ sold: "unknown" })], [c({ verification: "unverified" })], [c({ verification: "site_returned" })]]) {
       expect(guardEstimate(raw, list, "USD")).toMatchObject({ status: "INSUFFICIENT", low: null, high: null, opening: null });
     }
   });
@@ -180,6 +180,12 @@ describe("cover texts are verified against the approved catalog text", () => {
     const renamed = verifyCopy({ ...emptyCopy("ספר שאינו כאן"), titleEn: "Old" }, { headline: "מעשה רוקח - אמסטרדם", description: "ספר מעשה רוקח." });
     expect(renamed.copy).toMatchObject({ titleHe: "מעשה רוקח", titleEn: null });
   });
+  it("a Hebrew year beside a civil year it cannot be: no year on the cover", async () => {
+    const { mismatchedYears } = await import("@/server/design/content");
+    expect(mismatchedYears('זולקווא, תרט"ו [1848].')).toEqual([{ hebrew: 'תרט"ו', civil: "1848" }]);
+    expect(mismatchedYears('זולקווא, תר"ח [1848]. אמשטרדם תקע"ב (1812)')).toEqual([]);
+    expect(yearConflict("ספר", 'תרט"ו [1848]')).toBe(true);
+  });
   it("years in both calendars, prefixes, badges and a deterministic copy without AI", () => {
     expect(yearsIn('תקע"ב [1812]').map((y) => y.civil.at(-1))).toEqual([1812, 1812]);
     expect(containsPhrase("נדפס בזולקווא", "זולקווא")).toBe(true);
@@ -234,5 +240,47 @@ describe("layout plan and the page", () => {
     expect(html).toContain("default-src 'none'");
     expect(html).not.toMatch(/(src|href)="(https?|file):/);
     expect(html).toContain("&lt;b&gt;x&lt;/b&gt;");
+  });
+});
+
+describe("found by the live check", () => {
+  it("a market answer with a string where a list is expected is still read", async () => {
+    const { coerceMarketAnswer } = await import("@/server/ai/valuation");
+    expect(marketAnswerZ.parse(coerceMarketAnswer({ comparables: [{ house: "x" }], notes: "no sales" }))).toMatchObject({ notes: ["no sales"] });
+    expect(marketAnswerZ.parse(coerceMarketAnswer([{ house: "x" }])).comparables).toHaveLength(1);
+    expect(marketAnswerZ.parse(coerceMarketAnswer({})).comparables).toEqual([]);
+  });
+  it("category names with a quote mark never reach the schema as one, and map back", async () => {
+    const { compositionSchema, guardCategories } = await import("@/server/ai/composition");
+    const c = { categories: ['שו"ת', 'תנ"ך', "מוסר"], attributes: ["חתימה"], gallery: { targetMin: 7, targetMax: 12, policy: "" }, families: ["split" as const], currency: "USD", designWanted: true };
+    const enums: string[] = [];
+    const walk = (v: unknown) => {
+      if (Array.isArray(v)) return v.forEach(walk);
+      if (!v || typeof v !== "object") return;
+      for (const [k, x] of Object.entries(v)) {
+        if (k === "enum") enums.push(...(x as unknown[]).filter((s): s is string => typeof s === "string"));
+        walk(x);
+      }
+    };
+    walk(compositionSchema(c));
+    expect(enums.filter((s) => /["\\]/.test(s))).toEqual([]);
+    expect(guardCategories({ primary: "שו״ת", secondary: ["תנ״ך"], attributes: [], confidence: "high" }, c)).toMatchObject({ primary: 'שו"ת', secondary: ['תנ"ך'] });
+  });
+  it("markup never reaches the catalog; magnifiers are details only; a main finding is always magnified", async () => {
+    const { cleanComposition, designMagnifiers, sameArea } = await import("@/server/ai/composition");
+    const cleaned = cleanComposition({ headline: "## **x**", description: "נדפס ב**זולקווא** בשנת **תר\"ח**.", conditionNotes: null, boldPhrases: [], highlight: { main: "**y**" } } as never);
+    expect(cleaned).toMatchObject({ headline: "x", description: 'נדפס בזולקווא בשנת תר"ח.', boldPhrases: ["זולקווא", 'תר"ח'], highlight: { main: "y" } });
+    const facts = { findings: [{ key: "f1", importance: "main" }], crops: [{ key: "c1", kind: "title_page", findingKey: null, box: { x: 0, y: 0, w: 0.8, h: 0.9 } }, { key: "c2", kind: "stamp", findingKey: "f1", box: { x: 0.1, y: 0.8, w: 0.3, h: 0.1 } }] } as never;
+    const picked = designMagnifiers([{ key: "c1", shape: "rect", captionHe: null, captionEn: null, quote: null }], facts);
+    expect(picked.map((m) => m.key)).toEqual(["c2"]);
+    expect(sameArea({ x: 0.2, y: 0.8, w: 0.3, h: 0.1 }, { x: 0.15, y: 0.8, w: 0.4, h: 0.15 })).toBe(true);
+    expect(sameArea({ x: 0.1, y: 0.1, w: 0.1, h: 0.1 }, { x: 0, y: 0, w: 0.9, h: 0.9 })).toBe(false); // a detail inside a whole page stays its own area
+  });
+  it("the Hebrew year is shown without the civil year in brackets; a long hook gets no ribbon", () => {
+    const text = { headline: "אמונת חכמים", description: 'זולקווא, תר"ח [1848].' };
+    expect(verifyCopy({ ...emptyCopy("אמונת חכמים"), yearHe: 'תר"ח [1848]', yearEn: "1848" }, text).copy).toMatchObject({ yearHe: 'תר"ח', yearEn: "1848" });
+    const long = { ...emptyCopy("x"), hookHe: "שני חיבורים רבניים חשובים במהדורת זולקווא נאה", badges: ["TWO_WORKS" as const] };
+    const pics: PlanPicture[] = [{ ref: `a:${id(1)}`, role: "title_page", isCrop: false }];
+    for (let i = 0; i < 20; i++) expect(makePlan(pics, null, long, { seedKey: `k${i}` }).hook).not.toBe("ribbon");
   });
 });

@@ -4,7 +4,7 @@ import { log } from "../log";
 import { AppError } from "../errors";
 import { JobDeferred, LeaseLost } from "../jobs/queue";
 import { budgetsFor, capabilitiesFor } from "../ai/capabilities";
-import { compositionSchema, compositionUserText, compositionZ, COMPOSITION_RULES, COMPOSITION_VERSION, guardCategories, guardGallery, visualFacts, type Composition, type CompositionContext, type SentImage } from "../ai/composition";
+import { cleanComposition, compositionSchema, compositionUserText, compositionZ, COMPOSITION_RULES, COMPOSITION_VERSION, designMagnifiers, guardCategories, guardGallery, visualFacts, type Composition, type CompositionContext, type SentImage } from "../ai/composition";
 import { CostLimitReached } from "../ai/limiter";
 import { runMarketResearch, type MarketRecord } from "../ai/market-research";
 import { identificationFrom, runResearch, type Meter, type ResearchRun } from "../ai/research";
@@ -16,6 +16,7 @@ import { HEBREW_AGAIN, type ItemContext } from "../ai/prompt-builder";
 import { comparablesBlock, guardEstimate } from "../ai/valuation";
 import type { ResolvedAiSettings } from "../ai/settings";
 import { wantsDesign } from "./designs";
+import { mismatchedYears } from "../design/content";
 import { ensureCategories } from "./categories";
 import type { PipelineOutputs } from "./ai-outputs";
 
@@ -142,6 +143,8 @@ export async function composeStep(a: ComposeArgs): Promise<ComposedPipeline> {
 
   const empty: PipelineOutputs = { schema: 2, composed: false, highlight: null, categories: null, estimate: null, comparables: market.comparables, gallery: null, crops: facts.crops, cropChoices: [], images: facts.images, findings: facts.findings, design: null, partial, droppedRegions: facts.dropped };
   if (!composed) return { result, outputs: empty };
+  composed = cleanComposition(composed);
+  composed.design = { ...composed.design, magnify: designMagnifiers(composed.design.magnify, facts) };
 
   if (composed.description && composed.headline) {
     result.catalog = { ...result.catalog, headline: composed.headline, description: composed.description, boldPhrases: composed.boldPhrases };
@@ -161,6 +164,9 @@ export async function composeStep(a: ComposeArgs): Promise<ComposedPipeline> {
   research.claims = vetClaims(composed.claims, research.sources);
   for (const c of composed.contradictions) if (c.trim() && !research.contradictions.includes(c.trim())) research.contradictions.push(c.trim().slice(0, 500));
   result.requiresReview.push(...composed.requiresReview.slice(0, 6));
+  for (const y of mismatchedYears(`${result.catalog.headline ?? ""}\n${result.catalog.description ?? ""}`)) {
+    result.requiresReview.push({ field: "catalogDescription", reason: `השנה העברית ${y.hebrew} והשנה הלועזית ${y.civil} אינן מתאימות זו לזו: יש לבדוק בשער` });
+  }
   for (const c of research.contradictions) result.requiresReview.push({ field: "research", reason: `מחקר חיצוני סותר או מסייג את הזיהוי: ${c}` });
   for (const v of research.requiresVerification.slice(0, 4)) result.requiresReview.push({ field: "research", reason: `מחקר חיצוני - נדרש אימות אנושי: ${v}` });
   if (research.status === "failed" || (research.status === "skipped" && settings.research.enabled)) result.warnings.push(`המחקר החיצוני לא בוצע: ${research.reason ?? "סיבה לא ידועה"}`);

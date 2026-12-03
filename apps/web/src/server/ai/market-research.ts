@@ -8,9 +8,9 @@ import type { PipelineSettings } from "./pipeline-settings";
 import { ProviderError, type ProviderUsage } from "./providers/types";
 import { lenientJson, researchProviderFor, type Meter } from "./research";
 import { cleanWebText, effectiveSearchLimit, hasSearchableIdentification, SEARCH_PRICE_USD, type Identification, type ResearchSettings } from "./research-core";
-import { probePage } from "./research-links";
+import { probePage, resolveCitations } from "./research-links";
 import { webSearch } from "./research-providers";
-import { MARKET_JSON_HINT, MARKET_JSON_SCHEMA, MARKET_PROMPT_VERSION, MARKET_RULES, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "./valuation";
+import { coerceMarketAnswer, MARKET_JSON_HINT, MARKET_JSON_SCHEMA, MARKET_PROMPT_VERSION, MARKET_RULES, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "./valuation";
 
 /*
  * The market part of the research: past sales of similar items, through the same provider web search, the same link
@@ -147,17 +147,19 @@ export async function runMarketResearch(args: { organizationId: string; itemId: 
           maxSearches,
           maxOutputTokens: 8000,
           timeoutMs,
-          reasoning: p.reasoning,
+          // Gemini accepts no hard limit on the number of searches: less thinking keeps it closer to the requested count
+          reasoning: p.provider === "gemini" && /^gemini-3/.test(p.model) ? "low" : p.reasoning,
         }),
       timeoutMs,
     );
     let answer;
     try {
-      answer = marketAnswerZ.parse(JSON.parse(lenientJson(res.text)));
+      answer = marketAnswerZ.parse(coerceMarketAnswer(JSON.parse(lenientJson(res.text))));
     } catch {
       throw new ProviderError("server", "תשובת מחקר המחירים לא הייתה במבנה הנדרש");
     }
-    const vetted = vetComparables(answer, res.citations, { max: market.maxSources, hostOnly: res.hostOnly, at: accessedAt });
+    const citations = res.hostOnly ? await resolveCitations(res.citations) : res.citations;
+    const vetted = vetComparables(answer, citations, { max: market.maxSources, hostOnly: res.hostOnly, at: accessedAt });
     // each page is asked once: is the reported price actually written there?
     const comparables: Comparable[] = [];
     for (let i = 0; i < vetted.comparables.length; i += 3) {
@@ -181,7 +183,11 @@ export async function runMarketResearch(args: { organizationId: string; itemId: 
       searched: res.searched.map((q) => cleanWebText(q, 200)),
       searches: res.searches,
       comparables: [...internal, ...comparables],
-      notes: answer.notes.map((n) => cleanWebText(n, 300)).filter(Boolean).slice(0, 6),
+      notes: [
+        // each search is billed: an overrun is said openly (the provider offers no way to stop it)
+        ...(res.searches > maxSearches ? [`הספק ביצע ${res.searches} חיפושים במקום ${maxSearches} שהתבקשו: עלות החיפוש גבוהה מהמתוכנן`] : []),
+        ...answer.notes.map((n) => cleanWebText(n, 300)).filter(Boolean).slice(0, 6),
+      ],
       droppedUnverified: vetted.dropped,
       costUsd: Number(((tokenCost.costUsd ?? 0) + searchCostUsd).toFixed(6)),
       durationMs: Date.now() - started,
