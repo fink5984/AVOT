@@ -1,5 +1,14 @@
 Fonts of the AVOT cover designs (assets/design/fonts), from the Fontsource packages of Google Fonts.
 All are licensed under the SIL Open Font License 1.1 (text below). Copyright belongs to the respective authors:
+- Noto Serif Hebrew: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/hebrew)
+- Bona Nova: Copyright 2017 The Bona Nova Project Authors (https://github.com/kosmynkab/Bona-Nova) BonaNova-Italic.ttf: Copyright 2017 The Bona Nova Project Authors (https://github.com/kosmynkab/Bona-Nova) BonaNova-Bold.ttf: Copyright 2017 The Bona Nova Project Authors (https://github.com/kosmynkab/Bona-Nova)
+- Bodoni Moda: Copyright 2020 The Bodoni Moda Project Authors (https://github.com/indestructible-type/Bodoni) BodoniModa-Italic[opsz,wght].ttf: Copyright 2020 The Bodoni Moda Project Authors (https://github.com/indestructible-type/Bodoni)
+- Cinzel: Copyright 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
+- EB Garamond: Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12) EBGaramond-Italic[wght].ttf: Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
+- Great Vibes: Copyright 2010 The Great Vibes Pro Project Authors (https://github.com/googlefonts/great-vibes)
+- Amatic SC: Copyright 2015 The Amatic SC Project Authors (https://github.com/googlefonts/AmaticSC) AmaticSC-Bold.ttf: Copyright 2015 The Amatic SC Project Authors (https://github.com/googlefonts/AmaticSC)
+- Gveret Levin: Copyright 2024 The Gveret Levin Project Authors (https://github.com/AlefAlefAlef/gveret-levin)
+- Rubik Doodle Shadow: Copyright 2020 The Rubik Filtered Project Authors (https://github.com/NaN-xyz/Rubik-Filtered)
 - Bona Nova SC: Copyright The Bona Nova Project Authors
 - Noto Rashi Hebrew: Copyright The Noto Project Authors
 - Bellefair: Copyright The Bellefair Project Authors

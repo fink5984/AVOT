@@ -51,6 +51,8 @@ export const PROSE_WORDS = ["כרך", "בכרך", "הכרך", "ובו", "בו", 
 
 /** words that only describe what a close-up visibly is; names and facts in a caption still need the description */
 const CAPTION_WORDS = ["בכתב", "בעלים", "יד", "ידו", "כתב", "הגהה", "הגהות", "חותמת", "חותמות", "חתימה", "הקדשה", "הבעלים", "בעלות", "בעל", "בעותק"];
+/** joining words of the line above the title ("עם הקדשה מאת", "הגהות בכתב יד"): the claim words themselves are checked */
+const KICKER_WORDS = ["מאת", "בכתב", "יד", "ידו"];
 /** what is told first on a cover */
 const BADGE_PRIORITY: BadgeCode[] = ["GLOSSES", "DEDICATION", "SIGNATURE", "MANUSCRIPT", "STAMP", "FIRST_EDITION", "ERETZ_ISRAEL", "RARE", "TWO_WORKS", "SET"];
 const COUNT_HE = ["", "", "שני", "שלושה", "ארבעה", "חמישה"];
@@ -246,7 +248,7 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     const years = yearsIn(source.hookHe);
     const yearsFine = years.every((y) => !conflict && stated.some((s) => sameYear(s, y)));
     // the words themselves must be in the catalog text: a quote alone could be left over from an earlier line
-    if (yearsFine && wordsSupported(full, source.hookHe)) {
+    if (yearsFine && wordsSupported(full, source.hookHe, KICKER_WORDS)) {
       copy.hookHe = source.hookHe;
       if (source.quotes.hookHe) copy.quotes.hookHe = source.quotes.hookHe;
     } else {

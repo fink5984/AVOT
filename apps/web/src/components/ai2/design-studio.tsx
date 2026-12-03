@@ -17,12 +17,13 @@ import type { DesignView } from "@/server/services/designs";
  * branding. No AI call is made by anything here.
  */
 
-const FAMILY: Record<string, string> = { split: "חצוי", twotone: "דו-גוני", dark: "כהה", parchment: "קלף", minimal: "מינימליסטי", plain: "תמונה רגילה ללא עיצוב" };
-const PALETTE: Record<string, string> = { maroon: "בורדו", navy: "כחול", bronze: "ברונזה", forest: "ירוק", indigo: "אינדיגו", burgundy: "יין", espresso: "חום כהה", midnight: "כחול לילה", ink: "שחור", ivory: "שנהב", slate: "אפור" };
+const PALETTE: Record<string, string> = { green: "ירוק", navy: "כחול", maroon: "בורדו", tobacco: "חום", charcoal: "פחם", petrol: "טורקיז כהה", plum: "חציל", olive: "זית", steel: "כחול אפור", brick: "טרקוטה" };
+const TITLE_FONT: Record<string, string> = { frank900: "פרנק רוהל", noto900: "נוטו כבד", bona700: "בונה נובה", amatic: "כתוב ביד דק", gveret: "כתב יד", doodle: "צל מצויר", gold: "זהב", relief: "תבליט זהב", outline: "קו מתאר" };
+const SUB_FONT: Record<string, string> = { bellefair: "בלפייר", david: "דוד", frank: "פרנק רוהל", noto: "נוטו", bonasc: "בונה נובה" };
 const ARRANGEMENT: Record<string, string> = { hero: "תמונה מרכזית", bleed: "תמונה גדולה", elegant: "מרווחת", overlap: "חופפות", side: "זו לצד זו", bigsmall: "גדולה וקטנה", behind: "אחת מאחורי השנייה", stairs: "מדורגות באלכסון", fan: "מניפה", cascade: "מדורגות", heroPair: "ראשית ושתיים", pile: "ערימה עקומה", grid: "רשת", heroTrio: "ראשית ושלוש", spreadFan: "מניפה רחבה", collage: "קולאז׳", heroQuad: "ראשית וארבע" };
 const SHAPE: Record<string, string> = { circle: "עגול", oval: "אובלי", rect: "מלבני" };
 const CORNER: Record<string, string> = { "bottom-outer": "למטה בחוץ", "bottom-inner": "למטה בפנים", "top-outer": "למעלה בחוץ", "top-inner": "למעלה בפנים" };
-const PROFILE: Record<string, string> = { bidspirit: "קטלוג 5:3 (2000×1200)", wide: "רחב 16:9", square: "ריבוע" };
+const PROFILE: Record<string, string> = { bidspirit: "קטלוג 5:3 (3000×1800)", wide: "רחב 16:9", square: "ריבוע" };
 const STATUS: Record<string, { label: string; tone: Tone }> = {
   PREVIEW: { label: "תצוגה מקדימה", tone: "neutral" },
   PENDING: { label: "ממתין לרינדור", tone: "info" },
@@ -192,15 +193,6 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
           <details className="rounded-md border border-rule" open>
             <summary className="cursor-pointer px-3 py-2 text-[13px] font-medium">עיצוב ופריסה</summary>
             <div className="grid gap-3 border-t border-rule p-3 sm:grid-cols-2 lg:grid-cols-3">
-              <Labeled label="משפחה">
-                <Select value={plan.family} onChange={(e) => send("variation", { action: "variation", family: e.target.value })}>
-                  {[...view.options.families, "plain"].map((f) => (
-                    <option key={f} value={f}>
-                      {FAMILY[f] ?? f}
-                    </option>
-                  ))}
-                </Select>
-              </Labeled>
               <Labeled label="צבעים">
                 <Select value={plan.palette} onChange={(e) => patch({ palette: e.target.value as DesignPlan["palette"] })}>
                   {view.options.palettes.map((p) => (
@@ -240,24 +232,34 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
                   ))}
                 </Select>
               </Labeled>
-              <Labeled label="שורת הדגשה">
-                <Select value={plan.hook} onChange={(e) => patch({ hook: e.target.value as DesignPlan["hook"] })}>
-                  <option value="none">ללא</option>
-                  <option value="ribbon">סרט</option>
-                  <option value="strip">פס תחתון</option>
-                  <option value="kicker">מעל השם</option>
+              <Labeled label="גופן הכותרת">
+                <Select value={plan.heFont} onChange={(e) => patch({ heFont: e.target.value as DesignPlan["heFont"] })}>
+                  {Object.entries(TITLE_FONT).map(([value, text]) => (
+                    <option key={value} value={value}>
+                      {text}
+                    </option>
+                  ))}
+                </Select>
+              </Labeled>
+              <Labeled label="גופן השורות הקטנות">
+                <Select value={plan.subFont} onChange={(e) => patch({ subFont: e.target.value as DesignPlan["subFont"] })}>
+                  {Object.entries(SUB_FONT).map(([value, text]) => (
+                    <option key={value} value={value}>
+                      {text}
+                    </option>
+                  ))}
                 </Select>
               </Labeled>
               <div className="flex flex-col gap-1.5 text-[13px]">
                 <Checkbox label="פס מיתוג" checked={plan.branding.strip} onChange={(e) => patch({ branding: { ...plan.branding, strip: e.target.checked } })} />
                 <Checkbox label="לוגו" checked={plan.branding.logo} onChange={(e) => patch({ branding: { ...plan.branding, logo: e.target.checked } })} />
-                <Checkbox label="תגית" checked={plan.badge.show} onChange={(e) => patch({ badge: { ...plan.badge, show: e.target.checked } })} />
+                <Checkbox label="עיגול אדום" checked={plan.badge.show} onChange={(e) => patch({ badge: { ...plan.badge, show: e.target.checked } })} />
+                <Checkbox label="שורה מעל השם" checked={plan.hook !== "none"} onChange={(e) => patch({ hook: e.target.checked ? "kicker" : "none" })} />
               </div>
               <div className="flex flex-col gap-1.5 text-[13px]">
                 <Checkbox label="כותרת משנה" checked={plan.show.subtitle} onChange={(e) => patch({ show: { ...plan.show, subtitle: e.target.checked } })} />
                 <Checkbox label="מחבר" checked={plan.show.author} onChange={(e) => patch({ show: { ...plan.show, author: e.target.checked } })} />
                 <Checkbox label="מקום ושנה" checked={plan.show.placeYear} onChange={(e) => patch({ show: { ...plan.show, placeYear: e.target.checked } })} />
-                <Checkbox label="רקע ופרטים על הפריט" checked={plan.show.about !== false} onChange={(e) => patch({ show: { ...plan.show, about: e.target.checked } })} />
               </div>
             </div>
           </details>

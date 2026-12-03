@@ -12,27 +12,25 @@ import { z } from "zod";
 import { MAGNIFIER_SHAPES, type DesignCopy } from "./types";
 import { DESIGN_FAMILIES, type DesignFamily } from "../ai/pipeline-settings";
 
-export const ENGINE_VERSION = "avot-covers-2.3";
+export const ENGINE_VERSION = "avot-covers-3.0";
 
-export const PALETTES = ["maroon", "navy", "bronze", "forest", "indigo", "burgundy", "espresso", "midnight", "ink", "ivory", "slate"] as const;
+/* one house style, told apart from book to book by its colours, faces, the side of the text and the pictures. The other
+   names are kept so designs stored before it are still read (drawn in the nearest house colour / face). */
+export const PALETTES = ["maroon", "navy", "green", "tobacco", "charcoal", "petrol", "plum", "olive", "steel", "brick", "bronze", "forest", "indigo", "burgundy", "espresso", "midnight", "ink", "ivory", "slate"] as const;
 export type Palette = (typeof PALETTES)[number];
-export const HE_FONTS = ["suez", "frank900", "frank400", "david700", "bellefair", "bonanova", "rashi"] as const;
-export const EN_FONTS = ["playfair", "cormorant"] as const;
+export const HE_FONTS = ["frank900", "noto900", "bona700", "amatic", "gveret", "doodle", "gold", "relief", "outline", "suez", "frank400", "david700", "bellefair", "bonanova", "rashi"] as const;
+export const EN_FONTS = ["cormorant", "bodoni", "cinzel", "garamond", "playfair"] as const;
+export const SCRIPT_FONTS = ["pinyon", "greatvibes"] as const;
+/** the faces of the small lines, and the ornament under them */
+export const SUB_FONTS = ["bellefair", "david", "frank", "noto", "bonasc"] as const;
+export const SUB_EN_FONTS = ["garamond", "cormorant", "playfair", "cinzel"] as const;
+export const ORNAMENTS = ["diamond", "flanked", "double"] as const;
 
-export const FAMILY_PALETTES: Record<DesignFamily, Palette[]> = {
-  split: ["maroon", "navy", "bronze"],
-  twotone: ["forest", "indigo", "burgundy"],
-  dark: ["espresso", "midnight", "ink"],
-  parchment: ["bronze", "maroon"],
-  minimal: ["ivory", "slate"],
-};
-const FAMILY_HE_FONTS: Record<DesignFamily, (typeof HE_FONTS)[number][]> = {
-  split: ["suez", "frank900", "david700"],
-  twotone: ["frank900", "suez"],
-  dark: ["bellefair", "frank400"],
-  parchment: ["bellefair", "david700", "frank400"],
-  minimal: ["frank400", "bellefair"],
-};
+export const HOUSE_PALETTES = ["green", "navy", "maroon", "tobacco", "charcoal", "petrol", "plum", "olive", "steel", "brick"] as const;
+// (Cardo was tried and dropped: its bold has only a few bold Hebrew letters)
+/** the looks of the title: faces, and finishes (gold, relief, outline) on faces */
+export const HOUSE_HE = ["frank900", "noto900", "bona700", "amatic", "gveret", "doodle", "gold", "relief", "outline"] as const;
+const HOUSE_EN = ["cormorant", "bodoni", "cinzel", "garamond"] as const;
 
 /** by the number of pictures; the first picture of a plan lies in front */
 export const ARRANGEMENTS: Record<number, string[]> = {
@@ -86,6 +84,10 @@ export const planSchema = z.object({
   palette: z.enum(PALETTES),
   heFont: z.enum(HE_FONTS),
   enFont: z.enum(EN_FONTS),
+  script: z.enum(SCRIPT_FONTS).default("pinyon"),
+  subFont: z.enum(SUB_FONTS).default("frank"),
+  subEnFont: z.enum(SUB_EN_FONTS).default("garamond"),
+  ornament: z.enum(ORNAMENTS).default("diamond"),
   yearScript: z.boolean(),
   panelSide: z.enum(["start", "end"]),
   panelWidth: num(300, 460),
@@ -166,7 +168,7 @@ export interface PlanOptions {
   seedKey: string;
   shuffle?: number;
   /** plans of the neighbouring items of the sale, most recent last */
-  history?: Pick<DesignPlan, "family" | "palette" | "arrangement">[];
+  history?: (Pick<DesignPlan, "family" | "palette" | "arrangement"> & Partial<Pick<DesignPlan, "heFont" | "enFont" | "subFont" | "subEnFont" | "panelSide">>)[];
   families?: DesignFamily[];
   languages?: "he" | "he_en";
   profile?: Profile;
@@ -196,8 +198,6 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const families = (opts.families?.length ? opts.families : [...DESIGN_FAMILIES]) as DesignFamily[];
   const history = opts.history ?? [];
   const last = history[history.length - 1];
-  // a cover that has a lot to say says it large in the text panel, with no ribbon, strip or seal
-  const rich = !!copy.aboutHe || copy.points.length > 0 || copy.badges.length >= 2;
   // a page for the faded background: never one that carries a finding shown on the cover
   const featured = new Set([...(brief?.main ?? []), ...pictures.filter((p) => p.isCrop && p.sourceRef).map((p) => p.sourceRef!)]);
   const textPage = pictures.find((p) => p.role === "inner_page" && !p.isCrop && !featured.has(p.ref)) ?? null;
@@ -212,12 +212,13 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
     if (family !== "plain" && !families.includes(family)) family = families[0]!;
     if (family === "parchment" && !textPage) family = families.includes("split") ? "split" : families[0]!;
   }
-  const layoutFamily: DesignFamily = family === "plain" ? "minimal" : family;
-  const palettes = FAMILY_PALETTES[layoutFamily].filter((p) => p !== last?.palette);
-  const palette = opts.force?.palette ?? R.pick(palettes.length ? palettes : FAMILY_PALETTES[layoutFamily]);
+  // never the colour or the faces of the neighbouring item
+  const other = <T,>(all: readonly T[], taken: T | undefined) => R.pick(all.filter((x) => x !== taken));
+  const palette = opts.force?.palette ?? other<Palette>(HOUSE_PALETTES, last?.palette);
 
   // a magnified close-up is not repeated as a main picture
-  const magnifiers = b.magnify.filter((m) => known.has(m.ref)).slice(0, 2);
+  // one detail is magnified: two compete with each other and with the title
+  const magnifiers = b.magnify.filter((m) => known.has(m.ref)).slice(0, 1);
   const magnified = new Set(magnifiers.map((m) => m.ref));
 
   // as many pictures as the composition names (1-5): the number is a decision, never a template
@@ -247,43 +248,46 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   if (!chosen.length) chosen = [pictures[0]!.ref];
 
   const arrangement = opts.force?.arrangement ?? arrangementOf(b, chosen);
-  const panelSide: "start" | "end" = R.chance(0.72) ? "start" : "end";
+  // the text changes sides from one item to the next; with no neighbour it is drawn by lot
+  const drawn: "start" | "end" = R.chance(0.5) ? "start" : "end";
+  const panelSide: "start" | "end" = last?.panelSide ? (last.panelSide === "start" ? "end" : "start") : drawn;
   const images = place(b, chosen);
   const alternatives = (family === "plain" ? [] : (b.alternatives ?? []))
     .map((c) => ({ c, list: pictureList(c) }))
     .filter((x) => x.list.length)
     .slice(0, 4)
     .map(({ c, list }) => ({ arrangement: arrangementOf(c, list), images: place(c, list) }));
-  // corners that do not collide with each other or with a ribbon (top outer corner)
+  // the line above the title
   const hasHook = !!copy.hookHe && family !== "plain";
-  // a ribbon holds a few words only
-  const ribbonWanted = hasHook && copy.hookHe!.length <= 28 && panelSide === "start" && (copy.badges.includes("TWO_WORKS") || copy.badges.includes("SET") || R.chance(0.35));
   // the top of a title page carries the name: close-ups sit at the bottom, a second or third one takes another corner
   const bottom = R.chance(0.5) ? (["bottom-outer", "bottom-inner"] as const) : (["bottom-inner", "bottom-outer"] as const);
-  const corners: (typeof CORNERS)[number][] = [...bottom, ribbonWanted ? "top-inner" : "top-outer"];
+  const corners: (typeof CORNERS)[number][] = [...bottom, "top-outer"];
   const mags = family === "plain" ? [] : magnifiers.map((m, i) => {
     const long = m.shape === "rect";
-    return { ref: m.ref, shape: m.shape, corner: corners[i % corners.length]!, size: Number((long ? R.range(0.3, 0.36) : R.range(0.27, 0.34)).toFixed(3)), caption: !!copy.captions[m.ref.slice(2)], connector: magnifiers.length === 1 && R.chance(0.35), x: null, y: null };
+    return { ref: m.ref, shape: m.shape, corner: corners[i % corners.length]!, size: Number((long ? R.range(0.3, 0.36) : R.range(0.27, 0.34)).toFixed(3)), caption: false, connector: false, x: null, y: null };
   });
-  const hook: DesignPlan["hook"] = !hasHook ? "none" : rich ? "kicker" : ribbonWanted ? "ribbon" : mags.some((m) => m.caption) ? "kicker" : R.chance(0.5) ? "strip" : "kicker";
+  const hook: DesignPlan["hook"] = hasHook ? "kicker" : "none";
   return planSchema.parse({
     version: 2,
     engine: ENGINE_VERSION,
     family,
     palette,
-    heFont: rich ? R.pick(["bonanova", "bonanova", "frank900"] as const) : R.pick(FAMILY_HE_FONTS[layoutFamily]),
-    enFont: layoutFamily === "twotone" ? "cormorant" : R.pick(EN_FONTS),
-    yearScript: layoutFamily === "twotone" ? R.chance(0.6) : layoutFamily === "minimal" ? false : R.chance(0.2),
+    heFont: other<(typeof HE_FONTS)[number]>(HOUSE_HE, last?.heFont),
+    enFont: other<(typeof EN_FONTS)[number]>(HOUSE_EN, last?.enFont),
+    script: R.pick(SCRIPT_FONTS),
+    subFont: other<(typeof SUB_FONTS)[number]>(SUB_FONTS, last?.subFont),
+    subEnFont: other<(typeof SUB_EN_FONTS)[number]>(SUB_EN_FONTS, last?.subEnFont),
+    ornament: R.pick(ORNAMENTS),
+    yearScript: true,
     panelSide,
-    // a background paragraph and facts need a wider text panel
-    panelWidth: Math.round(rich ? R.range(420, 440) : R.range(360, 420)),
+    panelWidth: 410,
     arrangement,
     images,
     alternatives,
     magnifiers: mags,
-    badge: { show: copy.badges.length > 0 && hook !== "ribbon" && family !== "plain", where: rich || mags.length ? "panel" : R.pick(["image", "panel"] as const) },
+    badge: { show: family !== "plain", where: "image" },
     hook,
-    emblemDivider: R.chance(0.35),
+    emblemDivider: false,
     // an empty backdrop looks bare: a faded page of the book lies behind the pictures
     bgPageRef: textPage && family !== "plain" ? textPage.ref : null,
     languages: opts.languages ?? "he_en",

@@ -182,7 +182,7 @@ export function compositionSchema(c: CompositionContext) {
   const categories = c.categories.map(enumName);
   const attributes = c.attributes.map(enumName);
   const copy = obj({
-    titleHe: { type: "string", description: "the work's name as it appears in the headline or description" },
+    titleHe: { type: "string", description: "the one big title of the cover (see the writing rules): a name, exactly as it appears in the headline or description" },
     subtitleHe: nstr(),
     titleEn: nstr("English transliteration of titleHe"),
     subtitleEn: nstr(),
@@ -191,7 +191,7 @@ export function compositionSchema(c: CompositionContext) {
     placeEn: nstr(),
     yearHe: nstr("the Hebrew year exactly as in the description"),
     yearEn: nstr("the civil year"),
-    hookHe: nstr("one very short selling line, only about an established fact written in the description"),
+    hookHe: nstr("the short line above the title, e.g. what the copy has and from whom; only an established fact of the description"),
     hookEn: nstr(),
     aboutHe: nstr("2-3 sentences of background about the item, in words taken from the description"),
     multiWork: { type: "boolean", description: "several works are bound in this volume; points then lists them all" },
@@ -256,7 +256,15 @@ export const COMPOSITION_RULES = `# שלב ההרכבה (אחרי הבנת הפ�
 - aboutHe: רקע קצר על הפריט, 2-3 משפטים (עד 300 תווים): מה הספר, מי כתב ומה מייחד את העותק. העתק מילים ומשפטים מהתיאור; בלי מידע שאינו כתוב בו.
 - points: עד 4 פרטים קצרים (עד 70 תווים). בכרך של כמה חיבורים - שורה לכל חיבור: "שם · מקום ושנה", ולכל אחת quote: הקטע המדויק מהתיאור שבו מופיעים השם והשנה של אותו חיבור.
 - yearHe = השנה העברית בלבד (בלי השנה הלועזית בסוגריים, היא ב-yearEn).
-- hookHe היא הכותרת העליונה הגדולה של השער: ייחוד העותק בקצרה, עד 7 מילים (למשל הגהות, הקדשה, ייחוס).
+- השער אומר מעט מאוד, בגדול: שורה קטנה (hookHe), כותרת ענקית (titleHe) ושורה אחת מתחתיה (subtitleHe), ואותו דבר באנגלית. בלי משפטים ובלי רשימות.
+- בחר מה מייחד את הפריט ולפיו:
+  * ספר עתיק או דפוס חשוב: titleHe = שם הספר; subtitleHe = מקום ושנה או פרט אחד; hookHe רק אם יש ייחוס קצר.
+  * הקדשה, חתימה או הגהות של אדם: titleHe = שם האדם; hookHe = מה יש בעותק ("עם הגהות וחותמת של", "עם הקדשה מאת"); subtitleHe = פרט אחד עליו.
+  * מספרייתו של אדם: titleHe = שם האדם; hookHe = "מאוצר ספריו של".
+  * מכתב: titleHe = שם הכותב; hookHe = "מכתב מאת".
+  * כתב יד: titleHe = שם החיבור; hookHe = "כתב יד"; subtitleHe = הנושא או התקופה.
+- titleHe עד 4 מילים כשאפשר; hookHe עד 6; subtitleHe עד 7. titleHe ו-subtitleHe הם רצף מילים שמופיע בדיוק כך בכותרת או בתיאור, ומילות ה-hookHe מופיעות בהם.
+- באנגלית תמיד: titleEn, hookEn, subtitleEn (תעתיק או תרגום של העברית, באותו מבנה), placeEn, yearEn.
 - multiWork = true כשבכרך כמה חיבורים כרוכים יחד, ואז points הוא רשימת כל החיבורים, אחד בכל שורה, בלי להשמיט אף אחד.
 - בכרך כזה גם החיבור הראשי שהתיאור פותח בו (לפני "מצורפים" / "כרוך עמו") הוא אחד החיבורים ומקבל שורה.
 - badges: כל מה שהתיאור קובע (עד 4), ובראשם הגהות, הקדשה, חתימה, חותמת.

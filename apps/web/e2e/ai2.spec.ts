@@ -101,8 +101,8 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   const png = await page.request.get(final.design.design.finalUrl);
   expect(png.headers()["content-type"]).toBe("image/png");
   const buf = await png.body();
-  expect(buf.readUInt32BE(16)).toBe(2000);
-  expect(buf.readUInt32BE(20)).toBe(1200);
+  expect(buf.readUInt32BE(16)).toBe(3000);
+  expect(buf.readUInt32BE(20)).toBe(1800);
   await (await import("node:fs/promises")).writeFile(path.join(SHOTS, "07-final-cover.png"), buf);
 
   // the cover composed at the approval is on the book's screen, and can be edited now
@@ -114,7 +114,7 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await shot(page, "06-design-studio", "[data-testid=book-media]");
   const before = await image.getAttribute("src");
   await studio.getByRole("button", { name: "עריכת העיצוב" }).click();
-  await studio.getByLabel("משפחה").selectOption("dark");
+  await studio.getByRole("button", { name: "וריאציה חדשה" }).click();
   await expect(image).not.toHaveAttribute("src", before!, { timeout: 60_000 });
 
   // into a catalog: the lot shows the recommendation beside the (empty) starting price; a person adopts it

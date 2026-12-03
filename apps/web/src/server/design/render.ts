@@ -17,7 +17,8 @@ import { PROFILE_SIZE } from "./plan";
  *    a crash, a timeout, or many renders.
  */
 
-const SCALE = 2;
+/** the final image: 3000x1800 for the catalog profile */
+const SCALE = 3;
 const RENDER_TIMEOUT_MS = 45_000;
 const RECYCLE_AFTER = 60;
 const CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.DESIGN_RENDER_CONCURRENCY) || 1));

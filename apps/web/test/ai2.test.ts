@@ -220,6 +220,8 @@ describe("layout plan and the page", () => {
       const p = makePlan(pictures, brief, copy, { seedKey: `item-${i}`, history: [a] });
       expect(p.magnifiers.map((m) => m.ref)).toEqual([pictures[3]!.ref]); // never a matter of chance
       expect(p.palette).not.toBe(a.palette);
+      expect(p.panelSide).not.toBe(a.panelSide); // the text changes sides
+      expect(p.heFont).not.toBe(a.heFont);
       const free = makePlan(pictures, null, copy, { seedKey: `item-${i}`, history: [a] });
       expect(free.family).not.toBe(a.family);
     }

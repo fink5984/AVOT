@@ -19,7 +19,7 @@ import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } fro
 import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
-import { ALL_ARRANGEMENTS, ENGINE_VERSION, makePlan, PALETTES, planRefs, planSchema, PROFILES, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
+import { ALL_ARRANGEMENTS, ENGINE_VERSION, HOUSE_PALETTES, makePlan, PALETTES, planRefs, planSchema, PROFILES, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
 import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
 import { cutCrop, pixelBox, sourceFileOf, sourceFingerprint, defaultSourceKind, type SourceKind } from "./crops";
@@ -106,7 +106,7 @@ export async function designPictures(organizationId: string, itemIds: string[]):
   ];
 }
 
-const MAX_EMBED = 1600;
+const MAX_EMBED = 2200;
 
 async function embed(buffer: Buffer, isCrop: boolean): Promise<EmbeddedPicture> {
   const meta = await sharp(buffer).metadata();
@@ -338,7 +338,8 @@ async function renderParts(design: ItemDesign) {
 export async function renderPreview(designId: string): Promise<RenderOutcome> {
   const design = await db.itemDesign.findUniqueOrThrow({ where: { id: designId } });
   const { subject, plan, pictures, verified } = await renderParts(design);
-  const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) }, { scale: 1 });
+  // twice the layout size: sharp on the screen, and what a person saves from it is usable
+  const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) }, { scale: 2 });
   const previewKey = keys.design(design.organizationId, design.id, `preview-${Date.now()}`);
   await storage().putBuffer(previewKey, r.png, "image/png");
   if (design.previewKey) await storage().delete(design.previewKey).catch(() => undefined);
@@ -478,7 +479,7 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
   const pictures = await designPictures(user.organizationId, subject.itemIds);
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   const activeLot = lotId ? null : await activeLotOfItem(itemId);
-  const options = { families: settings.families, allFamilies: DESIGN_FAMILIES, palettes: PALETTES, arrangements: ALL_ARRANGEMENTS, profiles: PROFILES, shapes: MAGNIFIER_SHAPES };
+  const options = { families: settings.families, allFamilies: DESIGN_FAMILIES, palettes: HOUSE_PALETTES, arrangements: ALL_ARRANGEMENTS, profiles: PROFILES, shapes: MAGNIFIER_SHAPES };
   const base = { pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
   if (!design) return { ...base, design: null };
   const plan = planSchema.safeParse(design.plan);
