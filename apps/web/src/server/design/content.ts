@@ -141,6 +141,8 @@ export interface VerifiedCopy {
   needsRefresh: boolean;
 }
 
+/** The book's own name may stand on the cover when the text has it - also a volume of several works named one by one. */
+const nameInText = (full: string, title: string | null | undefined): title is string => !!title && (containsPhrase(full, title) || wordsSupported(full, title));
 const firstWords = (s: string, n: number) => s.split(/[,.:;|]| - | – /)[0]!.trim().split(/\s+/).slice(0, n).join(" ");
 
 export interface CatalogText {
@@ -169,9 +171,9 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   const copy: DesignCopy = { ...source, captions: {}, badges: [], quotes: {} };
 
   // title: a phrase of the approved text; else the book's name if the text has it; else the headline's opening words
-  if (source.titleHe && containsPhrase(full, source.titleHe)) copy.titleHe = source.titleHe;
+  if (source.titleHe && (containsPhrase(full, source.titleHe) || source.titleHe === text.bookTitle && nameInText(full, text.bookTitle))) copy.titleHe = source.titleHe;
   else {
-    const fallback = text.bookTitle && containsPhrase(full, text.bookTitle) ? text.bookTitle : firstWords(headline || text.description, 5);
+    const fallback = nameInText(full, text.bookTitle) ? text.bookTitle : firstWords(headline || text.description, 5);
     if (source.titleHe) {
       issues.push({ field: "titleHe", value: source.titleHe, reason: "השם אינו מופיע בכותרת ובתיאור המאושרים", action: "replaced" });
       needsRefresh = true;
@@ -251,7 +253,7 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
 /** A copy made from the catalog text alone (no AI): the name, the year and place when clearly stated, the badges. */
 export function autoCopy(text: CatalogText, fields: { title?: string | null; author?: string | null; printPlace?: string | null } = {}): DesignCopy {
   const full = `${text.headline}\n${text.description}`;
-  const title = fields.title && containsPhrase(full, fields.title) ? fields.title : firstWords(text.headline || text.description || fields.title || "", 5);
+  const title = nameInText(full, fields.title) ? fields.title : firstWords(text.headline || text.description || fields.title || "", 5);
   const years = yearsIn(full);
   const year = yearConflict(text.headline, text.description) ? undefined : (yearsIn(text.headline)[0] ?? years[0]);
   const copy = emptyCopy(title);

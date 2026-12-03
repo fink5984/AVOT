@@ -86,7 +86,7 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     expect(await selectItems(ctx.org.id, { status: "approved" })).toEqual([itemId]);
     const before = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId } });
     const plan = await planItem(ctx.org.id, itemId);
-    expect(Object.fromEntries(plan.capabilities.map((c) => [c.capability, `${c.state}/${c.method}`]))).toEqual({ categories: "missing/ai", valuation: "missing/ai", gallery: "missing/derived", crops: "missing/ai", design: "missing/derived", finalize: "impossible/none" });
+    expect(Object.fromEntries(plan.capabilities.map((c) => [c.capability, `${c.state}/${c.method}`]))).toEqual({ categories: "missing/ai", valuation: "missing/ai", gallery: "missing/derived", crops: "missing/ai", design: "missing/ai", finalize: "impossible/none" });
     expect(fake.requests).toHaveLength(0);
     expect(await db.itemAiState.findUnique({ where: { inventoryItemId: itemId } })).toEqual(before);
     expect(await db.itemCategory.count({ where: { inventoryItemId: itemId } })).toBe(0);
@@ -107,7 +107,9 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     const results = await backfillItem(ctx.org.id, await planItem(ctx.org.id, itemId), meter, { maxCalls: 20, maxCostUsd: 5 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     // no whole-book analysis: only focused calls, and images only for the finding's photo
-    expect(fake.requests.map((r) => r.schemaName)).toEqual(["backfill_categories", "backfill_locate"]);
+    expect(fake.requests.map((r) => r.schemaName)).toEqual(["backfill_categories", "backfill_locate", "catalog_finalize"]);
+    // the cover texts are written from the catalog text alone: no photo is sent for them
+    expect(fake.requests[2]!.images).toEqual([]);
     expect(new Set(fake.requests[1]!.images.map((i) => i.id.replace(/-(top|bottom)$/, "")))).toEqual(new Set(["img-02"]));
 
     expect((await itemCategories(itemId)).primary?.name).toBe("קבלה");

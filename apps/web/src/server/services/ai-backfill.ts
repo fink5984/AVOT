@@ -13,7 +13,9 @@ import { redactPersonal } from "../ai/prompt-builder";
 import { acquireSlot, limitKeyOf, releaseSlot } from "../ai/limiter";
 import { activeProvider } from "../ai/config";
 import { computeCost } from "../ai/pricing";
-import { autoCopy, contentHashOf } from "../design/content";
+import { autoCopy, contentHashOf, verifyCopy } from "../design/content";
+import { log } from "../log";
+import { copyFromAnswer, focusedCheck } from "./finalizer";
 import { categoryIdsByName, ensureCategories, writeItemCategories } from "./categories";
 import { tryMakeCrop, type SourceKind } from "./crops";
 import { writeAiGallery, type AiGalleryItem } from "./gallery";
@@ -107,7 +109,7 @@ export async function planItem(organizationId: string, itemId: string, wanted: C
       if (d?.planSource === "MANUAL") return cap("design", "manual", "none", "נערך ידנית");
       if (d) return cap("design", "present", "none", "קיים");
       if (!hasText || !photos) return cap("design", "impossible", "none", "אין תיאור קטלוגי או תמונות");
-      return cap("design", "missing", "derived", approved ? "תצוגה מקדימה מהתוכן המאושר" : "תצוגה מקדימה מהתוכן הנוכחי");
+      return cap("design", "missing", "ai", `ניסוח טקסטי השער מהתוכן ${approved ? "המאושר" : "הנוכחי"} (ללא תמונות)`);
     },
     finalize: async () => {
       const d = item.designs[0];
@@ -335,12 +337,31 @@ async function fillCrops(organizationId: string, itemId: string, settings: Resol
   }
 }
 
-async function fillDesign(organizationId: string, itemId: string, settings: ResolvedAiSettings) {
+/* what a close-up shows, most telling first */
+const MAGNIFY_ORDER = ["dedication", "signature", "stamp", "gloss"];
+
+async function fillDesign(organizationId: string, itemId: string, settings: ResolvedAiSettings, meter: Meter, limits: BackfillLimits) {
   const subject = await designSubject(organizationId, itemId, null);
   const pictures = await designPictures(organizationId, subject.itemIds);
-  const main = pictures.filter((p) => !p.isCrop && (p.role === "title_page" || p.role === "cover")).slice(0, 2).map((p) => p.ref);
-  const magnify = pictures.filter((p) => p.isCrop && ["signature", "stamp", "dedication", "gloss"].includes(p.role ?? "")).slice(0, 1).map((p) => ({ ref: p.ref, shape: "oval" as const }));
-  const copy = autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
+  // a title page says what the book is; a binding comes after it
+  const main = ["title_page", "cover"].flatMap((role) => pictures.filter((p) => !p.isCrop && p.role === role)).slice(0, 2).map((p) => p.ref);
+  // the close-up: one a person can actually read (not low resolution), the most telling kind first
+  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true, lowResolution: true, width: true, height: true } });
+  const rank = (c: (typeof crops)[number]) => [c.lowResolution ? 1 : 0, MAGNIFY_ORDER.indexOf(c.kind), -c.width * c.height] as const;
+  const best = [...crops].filter((c) => MAGNIFY_ORDER.includes(c.kind)).sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1] || rank(a)[2] - rank(b)[2])[0];
+  const magnify = best && pictures.some((p) => p.ref === `c:${best.id}`) ? [{ ref: `c:${best.id}`, shape: "oval" as const }] : [];
+  const text = { headline: subject.headline, description: subject.description };
+  let copy = autoCopy(text, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
+  // choosing what stands on a cover needs judgment: one short text-only call, verified by the same rules as always
+  assertRoom(meter, limits);
+  meter.calls++;
+  try {
+    const answer = await focusedCheck(organizationId, itemId, settings, null, { ...text, previous: copy, cropCaptions: crops.map((c) => ({ key: c.id, kind: c.kind })) }, "backfill");
+    meter.costUsd += answer.costUsd ?? 0;
+    copy = verifyCopy(copyFromAnswer(answer, crops.map((c) => c.id)), { ...text, bookTitle: subject.bookTitle }).copy;
+  } catch (err) {
+    log.warn("backfill design text failed, using the catalog fields alone", { itemId, err });
+  }
   const design = await upsertDesign(subject, { brief: main.length ? { main, magnify } : null, copy, source: "AUTO" }, settings.pipeline.design);
   if (!design) return;
   await db.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId, designCopy: asJson(copy) }, update: {} });
@@ -368,7 +389,7 @@ export async function backfillItem(organizationId: string, plan: ItemPlan, meter
       else if (capability === "gallery") await fillGallery(organizationId, plan.itemId, plan.approved);
       else if (capability === "crops") await fillCrops(organizationId, plan.itemId, settings, meter, limits);
       else if (capability === "valuation") await fillValuation(organizationId, plan.itemId, settings, meter, limits);
-      else if (capability === "design") await fillDesign(organizationId, plan.itemId, settings);
+      else if (capability === "design") await fillDesign(organizationId, plan.itemId, settings, meter, limits);
       else {
         const d = await findDesign(organizationId, plan.itemId, null);
         if (d) {
