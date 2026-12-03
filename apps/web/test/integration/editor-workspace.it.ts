@@ -42,6 +42,8 @@ describe.skipIf(!hasDb)("editor workspace: AI photography gate, review notes, bo
   const savedEnv = { ...process.env };
 
   beforeAll(async () => {
+    // these specs describe the flow before AI 2.0 (still available as a switch); AI 2.0 has its own spec (ai2.it.ts)
+    process.env.BOOK_AI_PIPELINE = "1";
     process.env.OPENAI_API_KEY = "sk-it-not-used";
     process.env.BOOK_AI_PROVIDER = "openai";
     ctx = await makeOrg("workspace");

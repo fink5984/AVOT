@@ -25,6 +25,8 @@ import type { AnalysisResult } from "./schema";
 import { InvalidAnswerError, parseAnswer } from "./schema";
 import { cleanWebText } from "./research-core";
 import { verifyLinks } from "./research-links";
+import { JobDeferred, LeaseLost } from "../jobs/queue";
+import { CostLimitReached } from "./limiter";
 
 /*
  * Stage C of the four-stage flow (identify -> queries -> research -> write): one web-search call with the provider's
@@ -104,7 +106,11 @@ export function lenientJson(text: string): string {
   return a >= 0 && b > a ? fenced.slice(a, b + 1) : fenced;
 }
 
-export async function runResearch(args: { cfg: AiConfig; settings: ResearchSettings; identification: Identification }): Promise<ResearchRun> {
+/** Takes a slot of the shared quota around the search call (see RunContext.metered). */
+export type Meter = <T extends { model: string; usage: ProviderUsage | null; searches: number }>(fn: () => Promise<T>, timeoutMs: number) => Promise<T>;
+
+export async function runResearch(args: { cfg: AiConfig; settings: ResearchSettings; identification: Identification; meter?: Meter }): Promise<ResearchRun> {
+  const meter: Meter = args.meter ?? ((fn) => fn());
   const { cfg, settings: s, identification: id } = args;
   const started = Date.now();
   const skipped = (reason: string, extra: Partial<ResearchRecord> = {}): ResearchRun => ({ record: emptyResearch("skipped", reason, s, extra), usage: null, searchCostUsd: 0 });
@@ -117,7 +123,7 @@ export async function runResearch(args: { cfg: AiConfig; settings: ResearchSetti
   const queries = buildSearchQueries(id, Math.min(8, maxSearches + 3));
   const accessedAt = new Date().toISOString();
   try {
-    const res = await webSearch({
+    const res = await meter(() => webSearch({
       provider: p.provider,
       model: p.model,
       apiKey: p.apiKey,
@@ -130,7 +136,7 @@ export async function runResearch(args: { cfg: AiConfig; settings: ResearchSetti
       maxOutputTokens: 6000,
       timeoutMs: s.timeoutSeconds * 1000,
       reasoning: p.reasoning,
-    });
+    }), s.timeoutSeconds * 1000);
     let answer: z.infer<typeof researchAnswerZ>;
     try {
       answer = researchAnswerZ.parse(coerceResearchAnswer(JSON.parse(lenientJson(res.text))));
@@ -165,6 +171,8 @@ export async function runResearch(args: { cfg: AiConfig; settings: ResearchSetti
     });
     return { record, usage: res.usage, searchCostUsd };
   } catch (err) {
+    // waiting for the quota, a lost job or a cost cap are not "the research failed": the job handles them
+    if (err instanceof JobDeferred || err instanceof LeaseLost || err instanceof CostLimitReached) throw err;
     const reason = err instanceof ProviderError || err instanceof Error ? err.message : "שגיאה לא ידועה";
     const timedOut = err instanceof ProviderError && err.kind === "timeout";
     return {

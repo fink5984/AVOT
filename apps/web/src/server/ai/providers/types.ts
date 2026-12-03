@@ -11,6 +11,9 @@ export interface ProviderImage {
   data: Buffer;
   mime: "image/jpeg";
   detail: "high" | "auto";
+  /** pixels, for token estimates */
+  width?: number;
+  height?: number;
 }
 
 export interface ProviderRequest {
@@ -25,6 +28,8 @@ export interface ProviderRequest {
   schema: Record<string, unknown>;
   maxOutputTokens: number;
   timeoutMs: number;
+  /** a request larger than this sends the images as uploaded files, where the provider supports it (Gemini) */
+  inlineBytes?: number;
 }
 
 export interface ProviderUsage {
@@ -55,7 +60,8 @@ export class ProviderError extends Error {
   constructor(
     readonly kind: ProviderErrorKind,
     message: string,
-    readonly opts: { status?: number; retryAfterMs?: number; requestId?: string | null } = {},
+    /** `usage` = what the provider reported for an answer that could not be used (it was still paid for) */
+    readonly opts: { status?: number; retryAfterMs?: number; requestId?: string | null; usage?: ProviderUsage | null } = {},
   ) {
     super(message);
   }
@@ -68,6 +74,8 @@ export interface AiProvider {
   readonly name: "openai" | "gemini";
   readonly model: string;
   generate(req: ProviderRequest): Promise<ProviderResponse>;
+  /** the provider's own count of a request's input tokens, where it offers one */
+  countTokens?(req: ProviderRequest): Promise<number>;
 }
 
 /** fetch with a hard timeout; network failures and timeouts become ProviderErrors. */
@@ -105,7 +113,9 @@ export function httpError(provider: string, res: Response, body: string, request
   } catch {
     /* body is not JSON */
   }
-  const opts = { status: res.status, retryAfterMs: retryAfterMs(res), requestId };
+  // Gemini says how long to wait in the body (google.rpc.RetryInfo), not in a header
+  const retryDelay = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(body)?.[1];
+  const opts = { status: res.status, retryAfterMs: retryAfterMs(res) ?? (retryDelay ? Math.min(Math.round(Number(retryDelay) * 1000), 600_000) : undefined), requestId };
   if (res.status === 429) return new ProviderError("rate_limit", `${provider}: חריגה ממגבלת הבקשות (${message})`, opts);
   if (res.status === 401 || res.status === 403) return new ProviderError("auth", `${provider}: מפתח ה-API נדחה (${res.status})`, opts);
   if (res.status === 408 || res.status === 504) return new ProviderError("timeout", `${provider}: תם הזמן (${res.status})`, opts);

@@ -19,7 +19,8 @@ import { assertLotCatalogEditable } from "./catalog-ownership";
 import { CATALOG_INTAKE_BLOCKED } from "@/lib/photo-gate";
 import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
-import { LOT_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type TextFormat } from "@/lib/rich-text";
+import { LOT_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type TextFormat } from "@/lib/rich-text";
+import { requestLotFinalize } from "./finalize-request";
 
 /*
  * A Lot is a catalog lot: one inventory book's participation in a catalog.
@@ -158,6 +159,7 @@ export async function updateLot(user: UserPrincipal, lotId: string, input: z.inf
     }
     return u;
   });
+  if (lotTextTouched || input.lotNumber) await requestLotFinalize(user.organizationId, itemIds, "lot-updated", user.userId);
   await audit(user, {
     action: status && status !== previousStatus ? "lot.status_changed" : "lot.updated",
     entityType: "lot",

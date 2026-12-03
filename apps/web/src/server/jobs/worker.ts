@@ -8,89 +8,136 @@ import { processAssetDerivatives, enqueueFinalStage } from "../services/derivati
 import { finalizeProcessedAsset, markFinalFailed } from "../services/book-processing";
 import { purgeExpiredTrash } from "../services/assets";
 import { resumeStalledDeletions, runDeleteCatalogsJob, runDeleteItemsJob } from "../services/deletion";
-import { AiDeferred, recoverOrphanRuns, runAiAnalysisJob } from "../services/ai-analysis";
+import { recoverOrphanRuns, runAiAnalysisJob } from "../services/ai-analysis";
 import { runAiRewriteJob } from "../services/ai-rewrite";
+import { runFinalizeJob } from "../services/finalizer";
+import { runDesignRenderJob } from "../services/designs";
+import { resolvePipelineSettings } from "../ai/pipeline-settings";
+import { concurrencyFromEnv, LANES, laneOf, maxAttempts, type Concurrency, type Lane } from "./lanes";
+import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
 
-const POLL_MS = 2000;
-const STALE_LOCK_MS = 15 * 60 * 1000;
-const MAX_ATTEMPTS = 3;
+/*
+ * The scheduler of this server process. Every lane runs its jobs concurrently up to its limit (counted across every
+ * instance in the database), so a long book analysis never delays an editor's fix, image processing or an export.
+ */
+
+const POLL_MS = 1500;
+const RECOVER_MS = 30_000;
 const MAINTENANCE_MS = 10 * 60 * 1000;
+const SETTINGS_MS = 30_000;
 
 let started = false;
-let busy = false;
+let ticking = false;
+let again = false;
 
-async function claimNext(): Promise<Job | null> {
-  const rows = await db.$queryRaw<Job[]>`
-    UPDATE "Job" SET status = 'RUNNING', "lockedAt" = now(), attempts = attempts + 1
-    WHERE id = (
-      SELECT id FROM "Job"
-      WHERE status = 'QUEUED' AND "runAfter" <= now()
-      ORDER BY "createdAt"
-      LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    )
-    RETURNING *`;
-  return rows[0] ?? null;
+/** jobs this process is running now, per lane (monitoring) */
+export const localRunning = new Map<Lane, number>();
+
+let cachedLimits: { at: number; value: Concurrency } | null = null;
+/** The environment defaults, raised or lowered by the "הגדרות AI" tab (concurrency). */
+export async function laneLimits(): Promise<Concurrency> {
+  if (cachedLimits && Date.now() - cachedLimits.at < SETTINGS_MS) return cachedLimits.value;
+  const value = concurrencyFromEnv();
+  const rows = await db.aiSettings.findMany({ select: { pipeline: true }, take: 20 });
+  const configured = rows.map((r) => (r.pipeline as { concurrency?: Partial<Concurrency> } | null)?.concurrency).filter((x): x is Partial<Concurrency> => !!x);
+  if (configured.length) {
+    const merged = resolvePipelineSettings({ concurrency: Object.assign({}, ...configured) }).concurrency;
+    for (const lane of LANES) if (configured.some((c) => c[lane] !== undefined)) value[lane] = merged[lane];
+  }
+  cachedLimits = { at: Date.now(), value };
+  return value;
 }
 
-async function runJob(job: Job) {
+async function handle(job: Job) {
+  if (job.type === "EXPORT_ZIP") await runExportJob(job);
+  else if (job.type === "PROCESS_ASSET") await processAssetDerivatives((job.payload as { assetId: string }).assetId);
+  else if (job.type === "PROCESS_FINAL") await finalizeProcessedAsset((job.payload as { assetId: string }).assetId);
+  else if (job.type === "DELETE_ITEMS") await runDeleteItemsJob(job);
+  else if (job.type === "DELETE_CATALOGS") await runDeleteCatalogsJob(job);
+  else if (job.type === "AI_ANALYZE") await runAiAnalysisJob(job);
+  else if (job.type === "AI_REWRITE") await runAiRewriteJob(job);
+  else if (job.type === "CATALOG_FINALIZE") await runFinalizeJob(job);
+  else if (job.type === "DESIGN_RENDER") await runDesignRenderJob(job);
+  else if (job.type === "PURGE_TRASH") {
+    const org = await db.organization.findUnique({ where: { id: job.organizationId } });
+    if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);
+  }
+}
+
+/** Runs one claimed job to its end: heartbeat while it works, then success / wait / retry / failure. */
+export async function runJob(job: Job) {
+  const beat = setInterval(() => {
+    void heartbeatJob(job)
+      .then((ours) => {
+        if (!ours) log.warn("job lease lost", { jobId: job.id, type: job.type });
+      })
+      .catch((err) => log.warn("job heartbeat failed", { jobId: job.id, err }));
+  }, HEARTBEAT_MS);
   try {
-    if (job.type === "EXPORT_ZIP") await runExportJob(job);
-    else if (job.type === "PROCESS_ASSET") await processAssetDerivatives((job.payload as { assetId: string }).assetId);
-    else if (job.type === "PROCESS_FINAL") await finalizeProcessedAsset((job.payload as { assetId: string }).assetId);
-    else if (job.type === "DELETE_ITEMS") await runDeleteItemsJob(job);
-    else if (job.type === "DELETE_CATALOGS") await runDeleteCatalogsJob(job);
-    else if (job.type === "AI_ANALYZE") await runAiAnalysisJob(job);
-    else if (job.type === "AI_REWRITE") await runAiRewriteJob(job);
-    else if (job.type === "PURGE_TRASH") {
-      const org = await db.organization.findUnique({ where: { id: job.organizationId } });
-      if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);
-    }
-    await db.job.update({ where: { id: job.id }, data: { status: "SUCCEEDED", finishedAt: new Date(), error: null } });
+    await handle(job);
+    await finishJob(job, "SUCCEEDED");
   } catch (err) {
-    if (err instanceof AiDeferred) {
-      // an automatic analysis waiting for its photos: the job goes back to the queue (not a failed attempt)
-      await db.job.update({ where: { id: job.id }, data: { status: "QUEUED", attempts: 0, runAfter: new Date(Date.now() + err.retryAfterMs), error: null } });
+    if (err instanceof LeaseLost) return;
+    if (err instanceof JobDeferred) {
+      // waiting for a quota or for photos: back to the queue, the slot is free meanwhile
+      if (await deferJob(job, err.retryAfterMs, err.waitReason)) return;
+      await finishJob(job, "FAILED", `המשימה נדחתה יותר מדי פעמים: ${err.waitReason}`);
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
     // an AI run retries provider errors itself and marks its own failure: re-running it would only spend money again
     const final = (err as { noRetry?: boolean } | null)?.noRetry === true;
-    const retry = !final && job.attempts < (job.type === "DELETE_ITEMS" || job.type === "DELETE_CATALOGS" ? 6 : MAX_ATTEMPTS);
+    const retry = !final && job.attempts < maxAttempts(job.type);
     log.error("job failed", { jobId: job.id, type: job.type, attempt: job.attempts, retry, err });
-    await db.job.update({
-      where: { id: job.id },
-      data: retry
-        ? { status: "QUEUED", runAfter: new Date(Date.now() + 30_000 * job.attempts), error: message.slice(0, 1000) }
-        : { status: "FAILED", finishedAt: new Date(), error: message.slice(0, 1000) },
-    });
+    if (retry) await retryJob(job, 30_000 * job.attempts, message);
+    else await finishJob(job, "FAILED", message);
     if (!retry && job.type === "PROCESS_FINAL") await markFinalFailed((job.payload as { assetId: string }).assetId, message).catch(() => undefined);
+  } finally {
+    clearInterval(beat);
   }
 }
 
-async function tick() {
-  if (busy) return;
-  busy = true;
+/** Claims what every lane has room for and starts it without waiting for it. Returns the number of jobs started. */
+export async function tick(workerId = WORKER_ID): Promise<number> {
+  if (ticking) {
+    again = true;
+    return 0;
+  }
+  ticking = true;
+  let n = 0;
   try {
-    for (let i = 0; i < 5; i++) {
-      const job = await claimNext();
-      if (!job) break;
-      await runJob(job);
+    const limits = await laneLimits();
+    for (const lane of LANES) {
+      const jobs = await claimLane(lane, limits[lane], workerId);
+      for (const job of jobs) {
+        n++;
+        const key = laneOf(job.type);
+        localRunning.set(key, (localRunning.get(key) ?? 0) + 1);
+        void runJob(job)
+          .catch((err) => log.error("job runner failed", { jobId: job.id, err }))
+          .finally(() => {
+            localRunning.set(key, (localRunning.get(key) ?? 1) - 1);
+            // a slot is free: look again at once
+            setTimeout(() => void tick(workerId), 20).unref?.();
+          });
+      }
     }
   } catch (err) {
     log.error("job worker tick failed", { err });
   } finally {
-    busy = false;
+    ticking = false;
+    if (again) {
+      again = false;
+      setTimeout(() => void tick(workerId), 20).unref?.();
+    }
   }
+  return n;
 }
 
-/** Periodic housekeeping: stale locks, missed derivatives, trash purge, expired exports. */
+/** Periodic housekeeping: missed derivatives, trash purge, expired exports, lost AI runs. */
 async function maintenance() {
   try {
-    await db.job.updateMany({
-      where: { status: "RUNNING", lockedAt: { lt: new Date(Date.now() - STALE_LOCK_MS) } },
-      data: { status: "QUEUED" },
-    });
+    await recoverStaleJobs();
 
     const unprocessed = await db.photoAsset.findMany({
       where: {
@@ -105,7 +152,7 @@ async function maintenance() {
       const exists = await db.job.findFirst({
         where: { type: "PROCESS_ASSET", status: { in: ["QUEUED", "RUNNING"] }, payload: { path: ["assetId"], equals: a.id } },
       });
-      if (!exists) await db.job.create({ data: { organizationId: a.organizationId, type: "PROCESS_ASSET", payload: { assetId: a.id } } });
+      if (!exists) await enqueueJob({ organizationId: a.organizationId, type: "PROCESS_ASSET", payload: { assetId: a.id } });
     }
 
     const orgs = await db.organization.findMany({ select: { id: true, trashRetentionDays: true } });
@@ -131,6 +178,9 @@ async function maintenance() {
     // AI runs whose background job was lost never leave the item "analysing" forever
     await recoverOrphanRuns();
 
+    // the call ledger is kept for monitoring and cost reports; unfinished leftovers are closed
+    await db.aiCall.updateMany({ where: { finishedAt: null, leaseUntil: { lt: new Date() } }, data: { finishedAt: new Date(), ok: false, errorKind: "interrupted" } });
+
     const expired = await db.job.findMany({
       where: { type: "EXPORT_ZIP", expiresAt: { lt: new Date() }, resultKey: { not: null } },
       take: 100,
@@ -147,8 +197,10 @@ async function maintenance() {
 export function startJobWorker() {
   if (started) return;
   started = true;
-  log.info("job worker started");
-  setInterval(tick, POLL_MS).unref();
+  log.info("job worker started", { workerId: WORKER_ID });
+  onEnqueue(() => void tick());
+  setInterval(() => void tick(), POLL_MS).unref();
+  setInterval(() => void recoverStaleJobs().catch((err) => log.error("job recovery failed", { err })), RECOVER_MS).unref();
   setInterval(maintenance, MAINTENANCE_MS).unref();
   setTimeout(maintenance, 15_000).unref();
 }

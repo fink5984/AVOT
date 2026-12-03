@@ -89,7 +89,7 @@ describe.skipIf(!process.env.BOOK_AI_LIVE)("live provider check (synthetic image
       images,
       schemaName: "item_analysis",
       schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown>,
-      maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS,
+      maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS ?? 16_000,
       timeoutMs: cfg.BOOK_AI_TIMEOUT_SECONDS * 1000,
     });
     const ms = Date.now() - started;
@@ -109,7 +109,7 @@ describe.skipIf(!process.env.BOOK_AI_LIVE)("live provider check (synthetic image
           images: [],
           schemaName: "item_analysis",
           schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown>,
-          maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS,
+          maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS ?? 16_000,
           timeoutMs: cfg.BOOK_AI_TIMEOUT_SECONDS * 1000,
         })
       ).usage;

@@ -28,6 +28,8 @@ export default defineConfig({
       STORAGE_LOCAL_DIR: path.resolve(__dirname, ".data/it-storage"),
       LOG_LEVEL: "error",
       BOOK_AI_LINK_CHECK: "off",
+      // many fake provider calls in a minute: the shared quota is tested on its own (scheduler.it.ts)
+      BOOK_AI_RATE_LIMIT: "off",
     },
   },
 });

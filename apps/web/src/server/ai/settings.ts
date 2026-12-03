@@ -12,6 +12,8 @@ import { DEFAULT_ANALYSIS_PROMPT, DEFAULT_FULL_REWRITE_PROMPT, DEFAULT_MANUSCRIP
 import { loadStyleLibrary, type StyleLibrary } from "./style-examples";
 import { normalizeDashes } from "./text";
 import { RESEARCH_BOUNDS, RESEARCH_DEFAULTS, type ResearchSettings } from "./research-core";
+import { capabilitiesFor } from "./capabilities";
+import { pipelineSettingsSchema, resolvePipelineSettings, type PipelineSettings, type PipelineSettingsInput } from "./pipeline-settings";
 
 /*
  * The "הגדרות AI" tab: the ONE active provider + model for the whole organization, the reasoning level, the prompts
@@ -57,10 +59,12 @@ export interface AiSettingsValues {
   researchMaxSearches: number | null;
   researchMaxCostUsd: number | null;
   researchProvider: "auto" | "openai" | "gemini" | null;
+  /** AI 2.0: limits, concurrency, budgets, market research, gallery and design policy; null = the defaults */
+  pipeline: PipelineSettingsInput | null;
 }
 
 const RESEARCH_KEYS = ["researchEnabled", "researchMaxSources", "researchTimeoutSeconds", "researchMaxSearches", "researchMaxCostUsd", "researchProvider"] as const;
-const EMPTY: AiSettingsValues = { provider: null, model: null, reasoning: null, analysisPrompt: null, manuscriptPrompt: null, rewritePrompt: null, fullRewritePrompt: null, examples: null, researchEnabled: null, researchMaxSources: null, researchTimeoutSeconds: null, researchMaxSearches: null, researchMaxCostUsd: null, researchProvider: null };
+const EMPTY: AiSettingsValues = { provider: null, model: null, reasoning: null, analysisPrompt: null, manuscriptPrompt: null, rewritePrompt: null, fullRewritePrompt: null, examples: null, researchEnabled: null, researchMaxSources: null, researchTimeoutSeconds: null, researchMaxSearches: null, researchMaxCostUsd: null, researchProvider: null, pipeline: null };
 
 const rInt = (key: keyof typeof RESEARCH_BOUNDS, label: string) => {
   const [lo, hi] = RESEARCH_BOUNDS[key];
@@ -120,6 +124,8 @@ export const aiSettingsSchema = z.object({
       return Math.round(n * 10000) / 10000;
     }),
   researchProvider: z.enum(["auto", "openai", "gemini"]).nullish().transform((v) => v ?? null),
+  /** omitted = keep the current one */
+  pipeline: pipelineSettingsSchema.nullish(),
   note: z.string().trim().max(300).nullish().transform((v) => v || null),
 });
 
@@ -165,6 +171,8 @@ export interface ResolvedAiSettings {
   stored: AiSettingsValues;
   /** the external research limits in force (defaults filled in) */
   research: ResearchSettings;
+  /** the AI 2.0 settings in force (defaults filled in) */
+  pipeline: PipelineSettings;
 }
 
 export const defaultTexts = () => ({
@@ -208,6 +216,7 @@ export function resolveSettings(stored: AiSettingsValues, version: number | null
       maxCostUsd: stored.researchMaxCostUsd ?? RESEARCH_DEFAULTS.maxCostUsd,
       provider: stored.researchProvider ?? RESEARCH_DEFAULTS.provider,
     },
+    pipeline: resolvePipelineSettings(stored.pipeline),
   };
 }
 
@@ -226,6 +235,7 @@ type Row = {
   researchMaxSearches: number | null;
   researchMaxCostUsd: Prisma.Decimal | null;
   researchProvider: string | null;
+  pipeline: Prisma.JsonValue | null;
 };
 const fromRow = (r: Row | null): AiSettingsValues =>
   r
@@ -244,6 +254,7 @@ const fromRow = (r: Row | null): AiSettingsValues =>
         researchMaxSearches: r.researchMaxSearches,
         researchMaxCostUsd: r.researchMaxCostUsd === null ? null : Number(r.researchMaxCostUsd),
         researchProvider: (r.researchProvider as AiSettingsValues["researchProvider"]) ?? null,
+        pipeline: (r.pipeline as PipelineSettingsInput | null) ?? null,
       }
     : { ...EMPTY };
 
@@ -265,7 +276,7 @@ export async function currentSettingsVersion(organizationId: string): Promise<nu
   return row && row.version > 0 ? row.version : null;
 }
 
-const KEYS = ["provider", "model", "reasoning", "analysisPrompt", "manuscriptPrompt", "rewritePrompt", "fullRewritePrompt", "examples", ...RESEARCH_KEYS] as const;
+const KEYS = ["provider", "model", "reasoning", "analysisPrompt", "manuscriptPrompt", "rewritePrompt", "fullRewritePrompt", "examples", ...RESEARCH_KEYS, "pipeline"] as const;
 
 /** Saves a new version (the current row is replaced, the history keeps every version). Admin only (checked by the route). */
 export async function saveAiSettings(user: UserPrincipal, raw: unknown, opts: { note?: string | null } = {}) {
@@ -285,11 +296,14 @@ export async function saveAiSettings(user: UserPrincipal, raw: unknown, opts: { 
     researchMaxSearches: input.researchMaxSearches,
     researchMaxCostUsd: input.researchMaxCostUsd,
     researchProvider: input.researchProvider,
+    pipeline: input.pipeline ?? null,
   };
   validateSettings(values);
   return db.$transaction(async (tx) => {
     const prev = await tx.aiSettings.findUnique({ where: { organizationId: user.organizationId } });
     const before = fromRow(prev);
+    // a save that does not carry the AI 2.0 settings keeps them (the older parts of the screen do not know them)
+    if (input.pipeline === undefined) values.pipeline = before.pipeline;
     const changed = KEYS.filter((k) => JSON.stringify(before[k]) !== JSON.stringify(values[k]));
     if (prev && !changed.length) throw new AppError("CONFLICT", "לא בוצע שינוי בהגדרות");
     const version = (prev?.version ?? 0) + 1;
@@ -308,6 +322,7 @@ export async function saveAiSettings(user: UserPrincipal, raw: unknown, opts: { 
       researchMaxSearches: values.researchMaxSearches,
       researchMaxCostUsd: values.researchMaxCostUsd,
       researchProvider: values.researchProvider,
+      pipeline: values.pipeline === null ? Prisma.DbNull : asJson(values.pipeline),
     };
     await tx.aiSettings.upsert({ where: { organizationId: user.organizationId }, create: { organizationId: user.organizationId, version, updatedById: user.userId, ...data }, update: { version, updatedById: user.userId, ...data } });
     await tx.aiSettingsVersion.create({ data: { organizationId: user.organizationId, version, note: opts.note ?? input.note ?? null, createdById: user.userId, ...data } });
@@ -348,7 +363,7 @@ export async function getSettingsScreen(organizationId: string) {
   return {
     version: resolved.version,
     stored,
-    effective: { provider: resolved.provider, model: resolved.model, reasoning: resolved.reasoning, examplesVersion: resolved.lib.version, examplesCount: resolved.lib.examples.length, instructionHash: resolved.instructionHash, research: resolved.research },
+    effective: { provider: resolved.provider, model: resolved.model, reasoning: resolved.reasoning, examplesVersion: resolved.lib.version, examplesCount: resolved.lib.examples.length, instructionHash: resolved.instructionHash, research: resolved.research, pipeline: resolved.pipeline, capabilities: capabilitiesFor(resolved.provider, resolved.model) },
     researchDefaults: RESEARCH_DEFAULTS,
     researchBounds: RESEARCH_BOUNDS,
     defaults: defaultTexts(),

@@ -99,11 +99,18 @@ async function storageKeysOf(itemId: string) {
     where: { inventoryItemId: itemId },
     select: { id: true, captureId: true, thumbKey: true, previewKey: true, processedKey: true, files: { select: { storageKey: true } } },
   });
+  // server-made close-ups and designed covers are copies of the photos too
+  const [crops, designs] = await Promise.all([
+    db.itemCrop.findMany({ where: { inventoryItemId: itemId }, select: { storageKey: true, thumbKey: true } }),
+    db.itemDesign.findMany({ where: { inventoryItemId: itemId }, select: { previewKey: true, finalKey: true, renders: { select: { storageKey: true } } } }),
+  ]);
   const keys = new Set<string>();
   for (const a of assets) {
     for (const f of a.files) keys.add(f.storageKey);
     for (const k of [a.thumbKey, a.previewKey, a.processedKey]) if (k) keys.add(k);
   }
+  for (const c of crops) for (const k of [c.storageKey, c.thumbKey]) keys.add(k);
+  for (const d of designs) for (const k of [d.previewKey, d.finalKey, ...d.renders.map((r) => r.storageKey)]) if (k) keys.add(k);
   return { keys: [...keys], captureIds: assets.map((a) => a.captureId) };
 }
 

@@ -12,7 +12,8 @@ import { money, recordPriceEvent } from "./lot-pricing";
 import { assertAllPhotosReady, photoReadinessMany } from "./photo-readiness";
 import { assertConsignorCatalogEditable } from "./catalog-ownership";
 import { parseUsd } from "@/lib/money";
-import { Prisma as PrismaNs } from "@prisma/client";
+import { Prisma as PrismaNs } from "@prisma/client";
+import { requestLotFinalize } from "./finalize-request";
 
 /*
  * COMBINED LOTS. A lot is a catalog sale unit; its books are the LotMember rows (one for an ordinary lot, two or more
@@ -427,6 +428,7 @@ export async function mergeLots(user: UserPrincipal, raw: MergeInput) {
     { timeout: 60_000 },
   );
   await db.catalog.update({ where: { id: catalog.id }, data: { updatedAt: new Date() } });
+  await requestLotFinalize(user.organizationId, result.itemIds, "lot-merged", user.userId);
   return result;
 }
 
@@ -539,6 +541,7 @@ export async function addBooksToLot(user: UserPrincipal, lotId: string, raw: z.i
     { timeout: 60_000 },
   );
   await db.catalog.update({ where: { id: head.catalogId }, data: { updatedAt: new Date() } });
+  await requestLotFinalize(user.organizationId, result.itemIds, "lot-books-added", user.userId);
   return result;
 }
 
@@ -662,6 +665,7 @@ export async function removeBookFromLot(user: UserPrincipal, lotId: string, item
     { timeout: 60_000 },
   );
   await db.catalog.update({ where: { id: head.catalogId }, data: { updatedAt: new Date() } });
+  await requestLotFinalize(user.organizationId, [result.removedItemId, ...(await memberItemIds(lotId))], "lot-book-removed", user.userId);
   return result;
 }
 

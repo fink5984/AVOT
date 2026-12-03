@@ -1,0 +1,533 @@
+import "server-only";
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { z } from "zod";
+import { Prisma, type ItemDesign, type Job } from "@prisma/client";
+import { db } from "../db";
+import { AppError, notFound } from "../errors";
+import { audit } from "../audit";
+import { log } from "../log";
+import { asJson } from "../json";
+import type { UserPrincipal } from "../auth/principal";
+import { assertHouse } from "../auth/houses";
+import { keys, storage } from "../storage";
+import { enqueueJob } from "../jobs/queue";
+import { PRIORITY } from "../jobs/lanes";
+import { getAiSettings } from "../ai/settings";
+import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
+import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } from "../design/content";
+import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
+import { ALL_ARRANGEMENTS, ENGINE_VERSION, makePlan, PALETTES, planRefs, planSchema, PROFILES, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
+import type { Branding, EmbeddedPicture } from "../design/html";
+import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
+import { cutCrop, pixelBox, sourceFileOf, sourceFingerprint, defaultSourceKind, type SourceKind } from "./crops";
+import type { Box } from "../ai/composition";
+import { activeLotOfItem } from "./lot-members";
+
+/*
+ * Designed covers. A design = a layout plan (placement only) + the source texts; the image is rendered from them and
+ * from the photos, so the same inputs give the same image and a text fix never leaves old words behind.
+ *
+ *  - every text is re-verified against the catalog text before EVERY render (design/content.ts);
+ *  - a final image is rendered only for approved details, and counts as current only while the approved text, the
+ *    lot's composition and the source photos are what it was made from;
+ *  - only the book's (or the lot's books') photos and close-ups can appear: references are checked on every save.
+ */
+
+export type DesignStatus = "PREVIEW" | "PENDING" | "READY" | "STALE" | "BLOCKED" | "FAILED";
+
+interface Subject {
+  organizationId: string;
+  itemId: string;
+  lotId: string | null;
+  /** every book of the design (a combined lot has several) */
+  itemIds: string[];
+  headline: string;
+  description: string;
+  bookTitle: string;
+  author: string | null;
+  printPlace: string | null;
+  approved: boolean;
+  houseId: string | null;
+  houseName: string;
+  isAvot: boolean;
+  lotNumber: number | null;
+  lotCompositionVersion: number | null;
+}
+
+/** What a design is about: the texts it must agree with (the lot's own catalog text, else the book's) and its branding. */
+export async function designSubject(organizationId: string, itemId: string, lotId: string | null): Promise<Subject> {
+  const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId }, select: { id: true, title: true, author: true, printPlace: true, catalogHeadline: true, catalogDescription: true, reviewStatus: true } });
+  if (!item) throw notFound("הספר");
+  const base = { organizationId, itemId, bookTitle: item.title, author: item.author, printPlace: item.printPlace };
+  if (!lotId) {
+    return { ...base, lotId: null, itemIds: [itemId], headline: item.catalogHeadline ?? "", description: item.catalogDescription ?? "", approved: item.reviewStatus === "APPROVED", houseId: null, houseName: "אבות", isAvot: true, lotNumber: null, lotCompositionVersion: null };
+  }
+  const lot = await db.lot.findFirst({ where: { id: lotId, organizationId }, include: { catalog: { include: { auctionHouse: true } }, members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, include: { item: { select: { reviewStatus: true } } } } } });
+  if (!lot) throw notFound("הפריט בקטלוג");
+  const members = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
+  const combined = members.length > 1;
+  return {
+    ...base,
+    lotId,
+    itemIds: members,
+    bookTitle: lot.title || item.title,
+    headline: lot.shortDescription?.trim() || (combined ? lot.title : (item.catalogHeadline ?? "")),
+    description: lot.description?.trim() || (combined ? "" : (item.catalogDescription ?? "")),
+    approved: lot.members.length ? lot.members.every((m) => m.item.reviewStatus === "APPROVED") : item.reviewStatus === "APPROVED",
+    houseId: lot.catalog.auctionHouseId,
+    houseName: lot.catalog.auctionHouse.name,
+    isAvot: lot.catalog.auctionHouse.slug === "avot",
+    lotNumber: lot.lotNumber,
+    lotCompositionVersion: lot.compositionVersion,
+  };
+}
+
+export const subjectHash = (s: Pick<Subject, "headline" | "description">) => contentHashOf(s.headline, s.description);
+
+/* ───────────── pictures ───────────── */
+
+const ROLE_OF_CATEGORY: Record<string, string> = { COVER: "cover", TITLE_PAGE: "title_page", INTERIOR: "inner_page", EXTERIOR: "binding" };
+
+/** The pictures a design may use, with the role the analysis saw in each (else the photo category). */
+export async function designPictures(organizationId: string, itemIds: string[]): Promise<PlanPicture[]> {
+  const [assets, crops, runs] = await Promise.all([
+    db.photoAsset.findMany({ where: { organizationId, inventoryItemId: { in: itemIds }, deletedAt: null, files: { some: { role: "PRIMARY", uploadStatus: "VERIFIED" } } }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true, category: true } }),
+    db.itemCrop.findMany({ where: { organizationId, inventoryItemId: { in: itemIds }, removedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true } }),
+    db.inventoryAnalysis.findMany({ where: { inventoryItemId: { in: itemIds }, kind: "catalog_ai", status: "COMPLETED", pipelineVersion: 2 }, orderBy: { finishedAt: "desc" }, take: itemIds.length * 2, select: { outputs: true } }),
+  ]);
+  const roles = new Map<string, string>();
+  for (const r of runs) for (const i of ((r.outputs as { images?: { assetId: string; role: string | null }[] } | null)?.images ?? [])) if (i.role && !roles.has(i.assetId)) roles.set(i.assetId, i.role);
+  return [
+    ...assets.map((a) => ({ ref: `a:${a.id}`, role: roles.get(a.id) ?? ROLE_OF_CATEGORY[a.category] ?? null, isCrop: false })),
+    ...crops.map((c) => ({ ref: `c:${c.id}`, role: c.kind, isCrop: true })),
+  ];
+}
+
+const MAX_EMBED = 1600;
+
+async function embed(buffer: Buffer, isCrop: boolean): Promise<EmbeddedPicture> {
+  const meta = await sharp(buffer).metadata();
+  const base = sharp(buffer).resize({ width: MAX_EMBED, height: MAX_EMBED, fit: "inside", withoutEnlargement: true });
+  const alpha = !!meta.hasAlpha;
+  const { data, info } = await (alpha ? base.png() : base.jpeg({ quality: 90 })).toBuffer({ resolveWithObject: true });
+  const stats = await sharp(data).flatten({ background: "#d9ccb0" }).resize(32, 32, { fit: "fill" }).stats();
+  const hex = (n: number) => Math.round(Math.min(255, n * 1.04)).toString(16).padStart(2, "0");
+  const paper = `#${stats.channels.slice(0, 3).map((c) => hex(c.mean)).join("")}`;
+  return { uri: `data:image/${alpha ? "png" : "jpeg"};base64,${data.toString("base64")}`, width: info.width, height: info.height, paper, isCrop };
+}
+
+/** A box grown so that the original area sits inside the inscribed ellipse; null when it would leave the image. */
+export function ellipsePad(box: Box): Box | null {
+  const k = Math.SQRT2 * 1.02;
+  const w = box.w * k;
+  const h = box.h * k;
+  const x = box.x - (w - box.w) / 2;
+  const y = box.y - (h - box.h) / 2;
+  return x >= 0 && y >= 0 && x + w <= 1 && y + h <= 1 ? { x, y, w, h } : null;
+}
+
+/** Loads exactly the referenced pictures of the plan from the organization's storage. Unknown references are refused. */
+export async function loadPictures(organizationId: string, itemIds: string[], plan: DesignPlan): Promise<{ pictures: Map<string, EmbeddedPicture>; versions: Record<string, string> }> {
+  const refs = planRefs(plan);
+  const assetIds = refs.filter((r) => r.startsWith("a:")).map((r) => r.slice(2));
+  const cropIds = refs.filter((r) => r.startsWith("c:")).map((r) => r.slice(2));
+  const [assets, crops] = await Promise.all([
+    db.photoAsset.findMany({ where: { id: { in: assetIds }, organizationId, inventoryItemId: { in: itemIds }, deletedAt: null }, include: { files: true } }),
+    db.itemCrop.findMany({ where: { id: { in: cropIds }, organizationId, inventoryItemId: { in: itemIds }, removedAt: null }, include: { sourceAsset: { include: { files: true } } } }),
+  ]);
+  const store = storage();
+  const pictures = new Map<string, EmbeddedPicture>();
+  const versions: Record<string, string> = {};
+  for (const a of assets) {
+    const kind = defaultSourceKind(a);
+    const file = sourceFileOf(a, kind);
+    if (!file) throw new AppError("CONFLICT", "אחת מתמונות העיצוב אינה זמינה");
+    let buffer = await store.getBuffer(file.key);
+    buffer = await sharp(buffer).rotate().toBuffer();
+    if (a.rotation) buffer = await sharp(buffer).rotate(a.rotation).toBuffer();
+    pictures.set(`a:${a.id}`, await embed(buffer, false));
+    versions[`a:${a.id}`] = sourceFingerprint(a, file.kind);
+  }
+  const magnified = new Set(plan.magnifiers.map((m) => m.ref));
+  for (const c of crops) {
+    const ref = `c:${c.id}`;
+    let picture: EmbeddedPicture | null = null;
+    const box = c.box as unknown as Box;
+    if (magnified.has(ref)) {
+      // a close-up for a magnifier is cut with room around it, from the source, so the shape never cuts the area itself
+      const grown = ellipsePad(box);
+      const file = sourceFileOf(c.sourceAsset, c.sourceKind as SourceKind);
+      if (grown && file && !c.sourceAsset.deletedAt) {
+        const cut = await cutCrop(await store.getBuffer(file.key), c.sourceAsset.rotation, grown);
+        picture = { ...(await embed(cut.data, true)), padded: true };
+      }
+    }
+    picture ??= await embed(await store.getBuffer(c.storageKey), true);
+    picture.sourceRef = `a:${c.sourceAssetId}`;
+    picture.box = box;
+    pictures.set(ref, picture);
+    versions[ref] = `${c.updatedAt.getTime()}`;
+  }
+  const missing = refs.filter((r) => !pictures.has(r));
+  if (missing.length) throw new AppError("CONFLICT", "אחת התמונות של העיצוב נמחקה או אינה שייכת לספר", { code: "DESIGN_PICTURE_MISSING" });
+  return { pictures, versions };
+}
+
+export { pixelBox };
+
+/* ───────────── creating a design ───────────── */
+
+/** Which books get a designed cover automatically (a person can always make one by hand). */
+export function wantsDesign(settings: PipelineSettings["design"], a: { houseId: string | null; aiNeeded: boolean; special: boolean; estimate: number | null }): boolean {
+  if (!settings.enabled) return false;
+  const policy = (a.houseId && settings.houses[a.houseId]) || settings.policy;
+  if (policy === "manual") return false;
+  if (policy === "special") return a.aiNeeded && a.special;
+  if (policy === "premium") return a.special && (a.estimate ?? 0) >= 500;
+  return true;
+}
+
+/** The plans of the neighbouring items, for variety: the previous lots of the catalog, else the latest book designs. */
+async function neighbourPlans(subject: Subject, exceptId: string | null): Promise<DesignPlan[]> {
+  let rows: { plan: Prisma.JsonValue }[];
+  if (subject.lotId && subject.lotNumber !== null) {
+    const lot = await db.lot.findUniqueOrThrow({ where: { id: subject.lotId }, select: { catalogId: true } });
+    rows = await db.itemDesign.findMany({ where: { lot: { catalogId: lot.catalogId, lotNumber: { lt: subject.lotNumber } } }, orderBy: { lot: { lotNumber: "desc" } }, take: 3, select: { plan: true } });
+  } else {
+    rows = await db.itemDesign.findMany({ where: { organizationId: subject.organizationId, lotId: null, ...(exceptId ? { id: { not: exceptId } } : {}) }, orderBy: { createdAt: "desc" }, take: 3, select: { plan: true } });
+  }
+  return rows.reverse().map((r) => planSchema.safeParse(r.plan)).filter((p): p is z.SafeParseSuccess<DesignPlan> => p.success).map((p) => p.data);
+}
+
+export const findDesign = (organizationId: string, itemId: string, lotId: string | null) =>
+  db.itemDesign.findFirst({ where: { organizationId, ...(lotId ? { lotId } : { inventoryItemId: itemId, lotId: null }) } });
+
+export interface DesignSeed {
+  brief: PlanBrief | null;
+  copy: DesignCopy | null;
+  source: "AI" | "AUTO";
+}
+
+/**
+ * Creates (or, for an AI / automatic source, refreshes) a design. A person's manual design is never replaced: the new
+ * AI proposal is only kept as `aiPlan`.
+ */
+export async function upsertDesign(subject: Subject, seed: DesignSeed, settings: PipelineSettings["design"], opts: { shuffle?: number } = {}): Promise<ItemDesign | null> {
+  const pictures = await designPictures(subject.organizationId, subject.itemIds);
+  if (!pictures.some((p) => !p.isCrop)) return null;
+  const existing = await findDesign(subject.organizationId, subject.itemId, subject.lotId);
+  const copy = seed.copy ?? autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
+  const known = new Set(pictures.map((p) => p.ref));
+  const brief = seed.brief ? { ...seed.brief, main: seed.brief.main.filter((r) => known.has(r)), magnify: seed.brief.magnify.filter((m) => known.has(m.ref)) } : null;
+  const plan = makePlan(pictures, brief, copy, {
+    seedKey: `${subject.lotId ?? subject.itemId}`,
+    shuffle: opts.shuffle,
+    history: await neighbourPlans(subject, existing?.id ?? null),
+    families: settings.families,
+    languages: settings.languages,
+    profile: settings.profile,
+    branding: { strip: true, logo: subject.isAvot },
+  });
+  if (existing) {
+    if (existing.planSource === "MANUAL") {
+      return db.itemDesign.update({ where: { id: existing.id }, data: { aiPlan: asJson(plan), updatedAt: new Date() } });
+    }
+    return db.itemDesign.update({ where: { id: existing.id }, data: { plan: asJson(plan), aiPlan: seed.source === "AI" ? asJson(plan) : undefined, planSource: seed.source, copy: asJson(copy), status: existing.finalKey ? "STALE" : "PREVIEW", error: null, updatedAt: new Date() } });
+  }
+  try {
+    return await db.itemDesign.create({
+      data: { organizationId: subject.organizationId, inventoryItemId: subject.itemId, lotId: subject.lotId, plan: asJson(plan), aiPlan: seed.source === "AI" ? asJson(plan) : undefined, planSource: seed.source, copy: asJson(copy), status: "PREVIEW", engineVersion: ENGINE_VERSION, profile: plan.profile, lotCompositionVersion: subject.lotCompositionVersion },
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return findDesign(subject.organizationId, subject.itemId, subject.lotId);
+    throw err;
+  }
+}
+
+/** A lot's design starts from the book's design (same plan and texts), with the lot's number and house branding. */
+export async function lotDesignFromBook(organizationId: string, itemId: string, lotId: string): Promise<ItemDesign | null> {
+  const existing = await findDesign(organizationId, itemId, lotId);
+  if (existing) return existing;
+  const subject = await designSubject(organizationId, itemId, lotId);
+  const settings = (await getAiSettings(organizationId)).pipeline.design;
+  const book = await findDesign(organizationId, itemId, null);
+  if (book && subject.itemIds.length === 1) {
+    const plan = planSchema.safeParse(book.plan);
+    if (plan.success) {
+      const p: DesignPlan = { ...plan.data, branding: { strip: true, logo: subject.isAvot } };
+      return db.itemDesign.create({ data: { organizationId, inventoryItemId: itemId, lotId, plan: asJson(p), aiPlan: book.aiPlan ?? undefined, planSource: book.planSource, copy: book.copy ?? undefined, plainChosen: book.plainChosen, status: "PREVIEW", engineVersion: ENGINE_VERSION, profile: p.profile, lotCompositionVersion: subject.lotCompositionVersion } });
+    }
+  }
+  return upsertDesign(subject, { brief: null, copy: null, source: "AUTO" }, settings);
+}
+
+/* ───────────── rendering ───────────── */
+
+export interface RenderOutcome {
+  status: DesignStatus;
+  warnings: string[];
+  issues: CopyIssue[];
+}
+
+async function brandingFor(subject: Subject): Promise<Branding> {
+  return { houseName: subject.houseName, marks: subject.isAvot ? await brandMarks() : null, lotNumber: subject.lotNumber };
+}
+
+const parsePlan = (d: ItemDesign) => {
+  const r = planSchema.safeParse(d.plan);
+  if (!r.success) throw new AppError("CONFLICT", "תוכנית העיצוב השמורה אינה תקינה: צרו וריאציה חדשה");
+  return r.data;
+};
+const copyOf = (d: ItemDesign, subject: Subject): DesignCopy => {
+  const r = designCopySchema.safeParse(d.copy);
+  return r.success ? r.data : autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle });
+};
+
+/** Everything a render depends on: a change of any of it makes the final image out of date. */
+export function inputHashOf(plan: DesignPlan, copy: DesignCopy, subject: Subject, versions: Record<string, string>): string {
+  return contentHashOf(JSON.stringify([plan, copy, versions, subject.lotNumber, subject.houseName, subject.lotCompositionVersion]), `${subject.headline}\n${subject.description}`);
+}
+
+async function renderParts(design: ItemDesign) {
+  const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId);
+  const plan = parsePlan(design);
+  const { pictures, versions } = await loadPictures(design.organizationId, subject.itemIds, plan);
+  const verified = verifyCopy(copyOf(design, subject), { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle });
+  return { subject, plan, pictures, versions, verified };
+}
+
+/** A screen-size preview of the design as it would be now. */
+export async function renderPreview(designId: string): Promise<RenderOutcome> {
+  const design = await db.itemDesign.findUniqueOrThrow({ where: { id: designId } });
+  const { subject, plan, pictures, verified } = await renderParts(design);
+  const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) }, { scale: 1 });
+  const previewKey = keys.design(design.organizationId, design.id, `preview-${Date.now()}`);
+  await storage().putBuffer(previewKey, r.png, "image/png");
+  if (design.previewKey) await storage().delete(design.previewKey).catch(() => undefined);
+  const warnings = [...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
+  await db.itemDesign.update({ where: { id: design.id }, data: { previewKey, warnings: asJson(warnings), error: null, updatedAt: new Date() } });
+  return { status: design.status as DesignStatus, warnings, issues: verified.issues };
+}
+
+/**
+ * The final image. Only for approved details; an unresolvable contradiction blocks it (the plain main photo is used
+ * instead). Texts the catalog text does not support are left out, never shown.
+ */
+export async function renderFinal(designId: string, userId: string | null = null): Promise<RenderOutcome> {
+  const design = await db.itemDesign.findUniqueOrThrow({ where: { id: designId } });
+  const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId);
+  const set = async (status: DesignStatus, error: string | null, extra: Prisma.ItemDesignUpdateInput = {}) => {
+    await db.itemDesign.update({ where: { id: design.id }, data: { status, error, updatedAt: new Date(), ...extra } });
+  };
+  if (design.plainChosen || parsePlan(design).family === "plain") {
+    await set("READY", null, { contentHash: subjectHash(subject), warnings: asJson(["נבחרה תמונה רגילה ללא עיצוב"]) });
+    return { status: "READY", warnings: [], issues: [] };
+  }
+  if (!subject.approved) {
+    await set(design.finalKey ? "STALE" : "PREVIEW", null);
+    return { status: design.finalKey ? "STALE" : "PREVIEW", warnings: ["הפרטים עדיין לא אושרו: תמונה סופית נוצרת רק לאחר אישור"], issues: [] };
+  }
+  if (yearConflict(subject.headline, subject.description)) {
+    const error = "בכותרת ובתיאור המאושרים מופיעות שנים סותרות: העיצוב ממתין לתיקון ובינתיים תוצג תמונה רגילה";
+    await set("BLOCKED", error);
+    return { status: "BLOCKED", warnings: [error], issues: [] };
+  }
+  try {
+    const { plan, pictures, versions, verified } = await renderParts(design);
+    if (!verified.copy.titleHe.trim()) {
+      await set("BLOCKED", "לא נמצא בתיאור המאושר שם שאפשר להציג בעיצוב");
+      return { status: "BLOCKED", warnings: [], issues: verified.issues };
+    }
+    const hash = subjectHash(subject);
+    const inputHash = inputHashOf(plan, verified.copy, subject, versions);
+    if (design.status === "READY" && design.inputHash === inputHash && design.finalKey) return { status: "READY", warnings: [], issues: verified.issues };
+    const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) });
+    const key = keys.design(design.organizationId, design.id, `final-${Date.now()}-${randomUUID().slice(0, 8)}`);
+    await storage().putBuffer(key, r.png, "image/png");
+    // the approved text changed while rendering: this image is not published
+    if (subjectHash(await designSubject(design.organizationId, design.inventoryItemId, design.lotId)) !== hash) {
+      await storage().delete(key).catch(() => undefined);
+      await set("STALE", "התוכן השתנה בזמן הרינדור");
+      return { status: "STALE", warnings: [], issues: verified.issues };
+    }
+    const warnings = [...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
+    await db.$transaction(async (tx) => {
+      await tx.itemDesign.update({
+        where: { id: design.id },
+        data: { status: "READY", finalKey: key, contentHash: hash, inputHash, assetVersions: asJson(versions), engineVersion: ENGINE_VERSION, profile: plan.profile, width: r.width, height: r.height, renderedAt: new Date(), error: null, warnings: asJson(warnings), lotCompositionVersion: subject.lotCompositionVersion, updatedAt: new Date() },
+      });
+      // every final image is kept (history), never overwritten
+      await tx.itemDesignRender.create({ data: { designId: design.id, plan: asJson(plan), copy: asJson(verified.copy), contentHash: hash, assetVersions: asJson(versions), engineVersion: ENGINE_VERSION, profile: plan.profile, storageKey: key, width: r.width, height: r.height, createdById: userId } });
+    });
+    if (!design.lotId) await db.itemAiState.updateMany({ where: { inventoryItemId: design.inventoryItemId }, data: { designStale: null } });
+    return { status: "READY", warnings, issues: verified.issues };
+  } catch (err) {
+    const message = err instanceof AppError || err instanceof RendererUnavailable ? err.message : "הרינדור נכשל";
+    await set("FAILED", message.slice(0, 500));
+    throw err;
+  }
+}
+
+export async function enqueueRender(organizationId: string, designId: string, createdById: string | null, priority: number = PRIORITY.interactive) {
+  await db.itemDesign.update({ where: { id: designId }, data: { status: "PENDING", error: null, updatedAt: new Date() } });
+  await enqueueJob({ organizationId, type: "DESIGN_RENDER", payload: { designId, mode: "final" }, priority, createdById, dedupe: "designId" });
+}
+
+export async function runDesignRenderJob(job: Job) {
+  const { designId, mode } = job.payload as { designId: string; mode?: "final" | "preview" };
+  const design = await db.itemDesign.findUnique({ where: { id: designId } });
+  if (!design) return;
+  try {
+    if (mode === "preview") await renderPreview(designId);
+    else await renderFinal(designId, job.createdById);
+  } catch (err) {
+    if (err instanceof RendererUnavailable || (err instanceof AppError && err.status < 500)) {
+      log.warn("design render not possible", { designId, err });
+      await db.itemDesign.update({ where: { id: designId }, data: { status: "FAILED", error: err.message.slice(0, 500) } });
+      return;
+    }
+    throw err;
+  }
+}
+
+/** Is the stored final image still what the current approved content would produce? Only then may it be published. */
+export async function freshFinal(design: ItemDesign): Promise<boolean> {
+  if (design.status !== "READY" || !design.finalKey || design.plainChosen) return false;
+  const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId).catch(() => null);
+  if (!subject || !subject.approved || design.contentHash !== subjectHash(subject)) return false;
+  if (design.lotId && design.lotCompositionVersion !== subject.lotCompositionVersion) return false;
+  const versions = (design.assetVersions as Record<string, string> | null) ?? {};
+  const assetRefs = Object.keys(versions).filter((r) => r.startsWith("a:"));
+  const assets = await db.photoAsset.findMany({ where: { id: { in: assetRefs.map((r) => r.slice(2)) }, deletedAt: null }, include: { files: true } });
+  return assetRefs.every((r) => {
+    const a = assets.find((x) => x.id === r.slice(2));
+    return !!a && sourceFingerprint(a, defaultSourceKind(a)) === versions[r];
+  });
+}
+
+/** The published cover of a lot: its own fresh design, else (an ordinary lot) nothing - the plain photos are used. */
+export async function publishableCover(lotId: string): Promise<{ key: string; designId: string } | null> {
+  const d = await db.itemDesign.findFirst({ where: { lotId } });
+  return d && (await freshFinal(d)) ? { key: d.finalKey!, designId: d.id } : null;
+}
+
+/** The text of a book or lot changed: its final images no longer agree with it until re-rendered. */
+export async function markDesignsStale(itemId: string, reason: string) {
+  await db.itemDesign.updateMany({ where: { OR: [{ inventoryItemId: itemId }, { lot: { members: { some: { inventoryItemId: itemId, removedAt: null } } } }], status: { in: ["READY", "PENDING"] } }, data: { status: "STALE", error: reason } });
+}
+
+/* ───────────── editing ───────────── */
+
+export async function designView(user: UserPrincipal, itemId: string, lotId: string | null) {
+  const subject = await designSubject(user.organizationId, itemId, lotId);
+  if (subject.houseId) assertHouse(user, subject.houseId);
+  const design = await findDesign(user.organizationId, itemId, lotId);
+  const pictures = await designPictures(user.organizationId, subject.itemIds);
+  const settings = (await getAiSettings(user.organizationId)).pipeline.design;
+  const activeLot = lotId ? null : await activeLotOfItem(itemId);
+  const options = { families: settings.families, allFamilies: DESIGN_FAMILIES, palettes: PALETTES, arrangements: ALL_ARRANGEMENTS, profiles: PROFILES, shapes: MAGNIFIER_SHAPES };
+  const base = { pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
+  if (!design) return { ...base, design: null };
+  const plan = planSchema.safeParse(design.plan);
+  const verified = verifyCopy(copyOf(design, subject), { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle });
+  const fresh = await freshFinal(design);
+  return {
+    ...base,
+    design: {
+      id: design.id,
+      status: (design.status === "READY" && !fresh && !design.plainChosen && plan.success && plan.data.family !== "plain" ? "STALE" : design.status) as DesignStatus,
+      fresh,
+      plan: plan.success ? plan.data : null,
+      planSource: design.planSource,
+      hasAiPlan: !!design.aiPlan,
+      plainChosen: design.plainChosen,
+      copy: copyOf(design, subject),
+      verified: verified.copy,
+      issues: verified.issues,
+      warnings: (design.warnings as string[] | null) ?? [],
+      error: design.error,
+      renderedAt: design.renderedAt?.toISOString() ?? null,
+      previewUrl: design.previewKey ? `/api/designs/${design.id}/image?kind=preview&v=${design.updatedAt.getTime()}` : null,
+      finalUrl: design.finalKey ? `/api/designs/${design.id}/image?kind=final&v=${design.renderedAt?.getTime() ?? 0}` : null,
+    },
+  };
+}
+export type DesignView = Awaited<ReturnType<typeof designView>>;
+
+export const designEditSchema = z.discriminatedUnion("action", [
+  /** create a design for this book / lot (from the AI proposal when there is one) */
+  z.object({ action: z.literal("create") }),
+  /** the person's layout (validated) */
+  z.object({ action: z.literal("plan"), plan: planSchema }),
+  /** a new variation of the layout, without any AI call */
+  z.object({ action: z.literal("variation"), family: z.enum([...DESIGN_FAMILIES, "plain"]).optional(), palette: z.enum(PALETTES).optional(), arrangement: z.string().optional() }),
+  /** the texts: each is shown only if the catalog text supports it */
+  z.object({ action: z.literal("copy"), copy: designCopySchema }),
+  z.object({ action: z.literal("reset") }),
+  z.object({ action: z.literal("plain"), plain: z.boolean() }),
+  z.object({ action: z.literal("render") }),
+  z.object({ action: z.literal("preview") }),
+]);
+export type DesignEdit = z.infer<typeof designEditSchema>;
+
+export async function editDesign(user: UserPrincipal, itemId: string, lotId: string | null, input: DesignEdit) {
+  const subject = await designSubject(user.organizationId, itemId, lotId);
+  if (subject.houseId) assertHouse(user, subject.houseId);
+  const settings = (await getAiSettings(user.organizationId)).pipeline.design;
+  let design = await findDesign(user.organizationId, itemId, lotId);
+  if (input.action === "create") {
+    design ??= lotId ? await lotDesignFromBook(user.organizationId, itemId, lotId) : await upsertDesign(subject, { brief: null, copy: null, source: "AUTO" }, settings);
+    if (!design) throw new AppError("CONFLICT", "אין תמונות מאומתות לעיצוב");
+  }
+  if (!design) throw notFound("העיצוב");
+  const id = design.id;
+  const changed = { status: design.finalKey ? "STALE" : "PREVIEW", error: null, updatedAt: new Date() } as const;
+  if (input.action === "plan") {
+    const known = new Set((await designPictures(user.organizationId, subject.itemIds)).map((p) => p.ref));
+    if (planRefs(input.plan).some((r) => !known.has(r))) throw new AppError("VALIDATION", "העיצוב מפנה לתמונה שאינה שייכת לספר");
+    await db.itemDesign.update({ where: { id }, data: { plan: asJson(input.plan), planSource: "MANUAL", profile: input.plan.profile, plainChosen: false, ...changed } });
+  } else if (input.action === "variation") {
+    const pictures = await designPictures(user.organizationId, subject.itemIds);
+    const current = planSchema.safeParse(design.plan);
+    const brief: PlanBrief | null = current.success ? { family: current.data.family, main: current.data.images.map((i) => i.ref), magnify: current.data.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })), reason: current.data.reason } : null;
+    const shuffle = Math.floor(Date.now() / 1000) % 100_000;
+    const plan = makePlan(pictures, brief, copyOf(design, subject), {
+      seedKey: lotId ?? itemId,
+      shuffle,
+      history: current.success ? [current.data] : [],
+      families: settings.families,
+      languages: current.success ? current.data.languages : settings.languages,
+      profile: current.success ? current.data.profile : settings.profile,
+      branding: current.success ? current.data.branding : { strip: true, logo: subject.isAvot },
+      force: { family: input.family, palette: input.palette, arrangement: input.arrangement && ALL_ARRANGEMENTS.includes(input.arrangement) ? input.arrangement : undefined },
+    });
+    await db.itemDesign.update({ where: { id }, data: { plan: asJson(plan), planSource: "MANUAL", plainChosen: false, ...changed } });
+  } else if (input.action === "copy") {
+    // a quote belongs to the value it was taken for: an edited value does not inherit it
+    const before = copyOf(design, subject);
+    const quotes = Object.fromEntries(Object.entries(input.copy.quotes).filter(([k]) => (before as unknown as Record<string, unknown>)[k] === (input.copy as unknown as Record<string, unknown>)[k]));
+    const captions = Object.fromEntries(Object.entries(input.copy.captions).map(([k, c]) => [k, before.captions[k]?.he === c.he ? c : { ...c, quote: null }]));
+    await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions }), planSource: "MANUAL", ...changed } });
+  } else if (input.action === "reset") {
+    if (!design.aiPlan) throw new AppError("CONFLICT", "אין הצעת AI לעיצוב הזה");
+    const state = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { designCopy: true } });
+    await db.itemDesign.update({ where: { id }, data: { plan: design.aiPlan as Prisma.InputJsonValue, planSource: "AI", copy: state?.designCopy ?? undefined, plainChosen: false, ...changed } });
+  } else if (input.action === "plain") {
+    await db.itemDesign.update({ where: { id }, data: { plainChosen: input.plain, ...changed } });
+  } else if (input.action === "render") {
+    if (!subject.approved) throw new AppError("CONFLICT", "תמונה סופית נוצרת רק אחרי אישור פרטי הספר");
+    await enqueueRender(user.organizationId, id, user.userId);
+    await audit(user, { action: "design.render_requested", entityType: lotId ? "lot" : "inventory", entityId: lotId ?? itemId, inventoryItemId: itemId, lotId, data: { designId: id } });
+    return designView(user, itemId, lotId);
+  }
+  if (input.action !== "create") await audit(user, { action: `design.${input.action}`, entityType: lotId ? "lot" : "inventory", entityId: lotId ?? itemId, inventoryItemId: itemId, lotId, data: { designId: id } });
+  // the change is shown at once (a screen-size render, about a second)
+  try {
+    await renderPreview(id);
+  } catch (err) {
+    if (!(err instanceof RendererUnavailable)) throw err;
+    await db.itemDesign.update({ where: { id }, data: { error: err.message } });
+  }
+  return designView(user, itemId, lotId);
+}

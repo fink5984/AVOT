@@ -374,6 +374,11 @@ export async function purgeExpiredTrash(orgId: string, retentionDays: number) {
       if (a.thumbKey) await store.delete(a.thumbKey);
       if (a.previewKey) await store.delete(a.previewKey);
       if (a.processedKey) await store.delete(a.processedKey);
+      // close-ups cut from this photo go with it (their rows cascade)
+      for (const c of await db.itemCrop.findMany({ where: { sourceAssetId: a.id }, select: { storageKey: true, thumbKey: true } })) {
+        await store.delete(c.storageKey);
+        await store.delete(c.thumbKey);
+      }
       await db.photoAsset.delete({ where: { id: a.id } });
       await db.auditLog.create({
         data: {

@@ -15,6 +15,8 @@ import { keys, storage } from "../storage";
 import { log } from "../log";
 import { safeSegment, uniqueName } from "./filenames";
 import { activeLotOfItem, memberItemIds } from "./lot-members";
+import { effectiveLotGallery } from "./gallery";
+import { publishableCover } from "./designs";
 
 export const exportRequestSchema = z.object({
   scope: z.enum(["category", "lot", "catalog", "selection", "item"]),
@@ -30,6 +32,11 @@ export const exportRequestSchema = z.object({
   maxSize: z.number().int().min(400).max(12000).default(3000),
   includeRaw: z.boolean().default(true),
   readableFolders: z.boolean().default(false),
+  /**
+   * catalog = the defined gallery of each lot (its order, close-ups and the approved designed cover), when one is
+   * defined; all = every source photo. Unset: "catalog" for a lot / catalog export, "all" otherwise.
+   */
+  gallery: z.enum(["catalog", "all"]).optional(),
 });
 export type ExportRequest = z.infer<typeof exportRequestSchema>;
 
@@ -103,6 +110,8 @@ interface ExportRow {
   processed: { key: string; ext: string } | null;
   /** photo of a combined lot: `index` is the position in the lot's shared gallery (all books), files are named by it */
   combined?: boolean;
+  /** a close-up or the designed cover of a catalog gallery */
+  extra?: "detail" | "cover";
 }
 
 interface BookContext {
@@ -191,6 +200,7 @@ async function collect(orgId: string, p: ExportRequest): Promise<ExportRow[]> {
   const numberOf = new Map(itemRows.map((i) => [i.id, i.inventoryNumber]));
 
   const rows: ExportRow[] = [];
+  const useGallery = (p.gallery ?? (p.scope === "lot" || p.scope === "catalog" ? "catalog" : "all")) === "catalog" && (p.scope === "lot" || p.scope === "catalog");
   const toRow = (a: (typeof assets)[number], b: BookContext, category: PhotoCategory, index: number, combined: boolean): ExportRow => ({
     assetId: a.id,
     catalogNumber: b.catalogNumber,
@@ -211,6 +221,49 @@ async function collect(orgId: string, p: ExportRequest): Promise<ExportRow[]> {
     ...(combined ? { combined: true } : {}),
   });
   for (const b of books) {
+    if (useGallery && b.lotId) {
+      const gallery = await effectiveLotGallery(b.lotId);
+      const cover = await publishableCover(b.lotId);
+      const coverRow = (): ExportRow => ({
+        assetId: cover!.designId,
+        catalogNumber: b.catalogNumber,
+        catalogName: b.catalogName,
+        lotNumber: b.lotNumber,
+        lotTitle: b.title,
+        inventoryNumber: b.inventoryNumber,
+        category: "COVER",
+        index: 0,
+        displayName: "תמונת שער מעוצבת",
+        capturedAt: new Date(),
+        createdBy: null,
+        width: null,
+        height: null,
+        files: [{ role: "PRIMARY", storageKey: cover!.key, extension: "png", sha256: "", sizeBytes: BigInt(0), mimeType: "image/png" }],
+        processed: null,
+        extra: "cover",
+      });
+      if (gallery.source !== "all") {
+        const byId = new Map(assets.map((a) => [a.id, a]));
+        const crops = await db.itemCrop.findMany({ where: { id: { in: gallery.pictures.map((x) => x.cropId).filter((x): x is string => !!x) }, removedAt: null } });
+        if (cover) rows.push(coverRow());
+        // numbered in publication order: one sequence for a combined lot, per category folder for an ordinary one
+        const counters = new Map<string, number>();
+        for (const pic of gallery.pictures) {
+          const a = byId.get(pic.assetId);
+          if (!a || !a.files.length) continue;
+          const c = pic.cropId ? crops.find((x) => x.id === pic.cropId) : null;
+          if (pic.cropId && !c) continue;
+          const group = b.itemIds ? "all" : c ? "detail" : a.category;
+          const i = (counters.get(group) ?? 0) + 1;
+          counters.set(group, i);
+          const row = toRow(a, b, a.category, i, !!b.itemIds);
+          rows.push(c ? { ...row, assetId: c.id, files: [{ role: "PRIMARY", storageKey: c.storageKey, extension: "jpg", sha256: "", sizeBytes: BigInt(0), mimeType: "image/jpeg" }], processed: null, width: c.width, height: c.height, displayName: c.caption, extra: "detail" } : row);
+        }
+        continue;
+      }
+      // no gallery was defined: every photo, as before - with the approved designed cover first when there is one
+      if (cover) rows.push(coverRow());
+    }
     const shown = display.filter((d) => d.lotId === b.lotId);
     const byId = new Map(shown.map((d) => [d.assetId, d]));
     if (b.itemIds) {
@@ -286,10 +339,11 @@ export async function runExportJob(job: Job): Promise<void> {
         lotFolder = uniqueName(p.readableFolders ? `${base} ${safeSegment(r.lotTitle, 50)}` : base, usedLotFolders);
         lotFolders.set(r.lotNumber, lotFolder);
       }
-      const slug = CATEGORY_SLUG[r.category];
+      const slug = r.extra === "cover" ? "cover" : r.extra === "detail" ? "detail" : CATEGORY_SLUG[r.category];
       // a combined lot: one folder, files numbered in the lot's gallery order and named by the book they belong to
-      const stem = r.combined ? `L${padLotNumber(r.lotNumber)}-${padLotNumber(r.index)}-${safeSegment(r.inventoryNumber, 30)}-${slug}` : `L${padLotNumber(r.lotNumber)}-${slug}-${padLotNumber(r.index)}`;
-      const dir = r.combined ? `${catalogFolder}/${lotFolder}` : `${catalogFolder}/${lotFolder}/${slug}`;
+      // the designed cover sits at the top of the lot's folder, before everything (000)
+      const stem = r.extra === "cover" ? `L${padLotNumber(r.lotNumber)}-000-cover` : r.combined ? `L${padLotNumber(r.lotNumber)}-${padLotNumber(r.index)}-${safeSegment(r.inventoryNumber, 30)}-${slug}` : `L${padLotNumber(r.lotNumber)}-${slug}-${padLotNumber(r.index)}`;
+      const dir = r.combined || r.extra === "cover" ? `${catalogFolder}/${lotFolder}` : `${catalogFolder}/${lotFolder}/${slug}`;
       const entryFiles: string[] = [];
       let version = p.variant === "catalog-jpeg" ? "catalog-jpeg" : p.variant;
       for (const f of r.files) {

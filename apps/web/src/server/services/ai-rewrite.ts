@@ -21,6 +21,8 @@ import { sameText } from "../ai/text";
 import { addBoldPhrases, carryFormat, ITEM_FORMAT_FIELDS, readTextFormat, type Segment } from "@/lib/rich-text";
 import { itemTextFormatSchema } from "@/lib/rich-text";
 import { aiValuesOf, AiRunFailed, markFailed, omitPrice, REWRITE_KIND, RunContext } from "./ai-analysis";
+import { JobDeferred, kickQueue, LeaseLost } from "../jobs/queue";
+import { PRIORITY } from "../jobs/lanes";
 import { getItemOrThrow, updateItem } from "./inventory";
 import { ensureCurrentSaved } from "./item-versions-store";
 import { assertBookCatalogEditable } from "./catalog-ownership";
@@ -101,7 +103,7 @@ export async function requestRewrite(user: UserPrincipal, itemId: string, input:
         },
       });
       const job = await tx.job.create({
-        data: { organizationId: user.organizationId, type: "AI_REWRITE", payload: { analysisId: run.id, itemId }, createdById: user.userId, ...(inline ? { status: "RUNNING", lockedAt: new Date(), attempts: 1 } : {}) },
+        data: { organizationId: user.organizationId, type: "AI_REWRITE", payload: { analysisId: run.id, itemId }, createdById: user.userId, priority: PRIORITY.focusedFix, ...(inline ? { status: "RUNNING", lockedAt: new Date(), attempts: 1 } : {}) },
       });
       await tx.inventoryAnalysis.update({ where: { id: run.id }, data: { jobId: job.id } });
       await tx.inventoryItem.update({ where: { id: itemId }, data: { aiStatus: "QUEUED", aiRunId: run.id, aiError: null } });
@@ -109,6 +111,7 @@ export async function requestRewrite(user: UserPrincipal, itemId: string, input:
       return { run, job };
     });
     if (inline) void runInline(created.job);
+    else kickQueue();
     return { runId: created.run.id, existing: false };
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
@@ -126,6 +129,10 @@ async function runInline(job: Job) {
   try {
     await runAiRewriteJob(job);
   } catch (err) {
+    if (err instanceof JobDeferred) {
+      setTimeout(() => void runInline(job), err.retryAfterMs).unref();
+      return;
+    }
     error = err instanceof Error ? err.message : String(err);
     log.error("inline ai rewrite failed", { jobId: job.id, err });
   }
@@ -168,8 +175,16 @@ export async function runRewrite(analysisId: string, job: Job | null = null) {
   // claim: a QUEUED run, or a RUNNING one abandoned by a crashed worker. Anything else (finished, running elsewhere) → nothing to do,
   // which is also what keeps a result from being applied twice when a job is delivered again.
   const claimed = await db.inventoryAnalysis.updateMany({
-    where: { id: analysisId, kind: REWRITE_KIND, OR: [{ status: "QUEUED" }, { status: "RUNNING", updatedAt: { lt: new Date(Date.now() - REWRITE_STALE_MS) } }] },
-    data: { status: "RUNNING", startedAt, updatedAt: new Date() },
+    where: {
+      id: analysisId,
+      kind: REWRITE_KIND,
+      OR: [
+        { status: "QUEUED" },
+        { status: "RUNNING", updatedAt: { lt: new Date(Date.now() - REWRITE_STALE_MS) } },
+        ...(job?.lockToken && job.attempts > 1 ? [{ status: "RUNNING" as const, jobId: job.id, NOT: { lockToken: job.lockToken } }] : []),
+      ],
+    },
+    data: { status: "RUNNING", startedAt, updatedAt: new Date(), lockToken: job?.lockToken ?? randomUUID() },
   });
   if (claimed.count === 0) return;
   const run = await db.inventoryAnalysis.findUniqueOrThrow({ where: { id: analysisId } });
@@ -180,6 +195,9 @@ export async function runRewrite(analysisId: string, job: Job | null = null) {
     // the model, reasoning and prompts the run STARTED with, whatever the tab says now
     const settings = await getAiSettings(run.organizationId, run.settingsVersion ?? null);
     ctx = new RunContext(run, job, settings.cfg, providerForRun(settings.cfg));
+    ctx.settings = settings.pipeline;
+    // a person is waiting: reserved capacity of the shared quota
+    ctx.category = "interactive";
     const item = await db.inventoryItem.findFirst({ where: { id: run.inventoryItemId, organizationId: run.organizationId } });
     if (!item) throw new AppError("NOT_FOUND", "הפריט לא נמצא (נמחק?)");
     const input = (run.input ?? {}) as { mode?: "patch"; additions?: string };
@@ -209,6 +227,12 @@ export async function runRewrite(analysisId: string, job: Job | null = null) {
     await finishRewrite(ctx, item, { readVersion, outcome, ops: r.ops, additions, startedAt });
     log.info("ai rewrite finished", { runId: run.id, itemId: run.inventoryItemId, ms: Date.now() - startedAt.getTime() });
   } catch (err) {
+    if (err instanceof LeaseLost) return;
+    if (err instanceof JobDeferred) {
+      await db.inventoryAnalysis.updateMany({ where: { id: run.id, lockToken: run.lockToken }, data: { status: "QUEUED", startedAt: null, progress: asJson({ stage: "quota", detail: err.waitReason, waitingUntil: new Date(Date.now() + err.retryAfterMs).toISOString(), at: new Date().toISOString() }) } });
+      await db.inventoryItem.updateMany({ where: { id: run.inventoryItemId, aiRunId: run.id }, data: { aiStatus: "QUEUED" } });
+      throw err;
+    }
     // another worker took the run over (this one was presumed dead): its result stands, this one writes nothing and marks nothing
     if (err instanceof AppError && (err.details as { code?: string } | undefined)?.code === "TAKEN_OVER") {
       log.warn("ai rewrite taken over by another worker", { runId: run.id });

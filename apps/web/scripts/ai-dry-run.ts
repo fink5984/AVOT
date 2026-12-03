@@ -12,6 +12,7 @@
 import { writeFileSync } from "node:fs";
 import { db } from "../src/server/db";
 import { batchImages, prepareImages } from "../src/server/ai/images";
+import { budgetsFor, capabilitiesFor } from "../src/server/ai/capabilities";
 import { buildAnalysisText, buildInstructions, cacheKeyFor, HEBREW_AGAIN } from "../src/server/ai/prompt-builder";
 import { createProvider } from "../src/server/ai/providers";
 import { analysisResultZ, ANALYSIS_JSON_SCHEMA, englishExplanations, parseAnswer } from "../src/server/ai/schema";
@@ -33,7 +34,8 @@ async function main() {
   const baseline = await computeBaseline(item);
   if (baseline.missing.length) console.warn(`note: partial baseline (missing: ${baseline.missing.join(", ")})`);
   const prepared = await prepareImages(item.organizationId, item.id, cfg);
-  const batches = batchImages(prepared.images, cfg.BOOK_AI_MAX_IMAGES_PER_REQUEST, cfg.BOOK_AI_MAX_REQUEST_MB * 1024 * 1024);
+  const budgets = budgetsFor(capabilitiesFor(provider.name, provider.model), { maxImagesPerRequest: cfg.BOOK_AI_MAX_IMAGES_PER_REQUEST, maxRequestMb: cfg.BOOK_AI_MAX_REQUEST_MB, maxInputTokens: cfg.BOOK_AI_MAX_INPUT_TOKENS, maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS }, settings.pipeline.budgets);
+  const batches = batchImages(prepared.images, budgets.maxImages, budgets.filesApi ? budgets.maxRequestBytes : budgets.inlineBytes);
   if (batches.length > 1) console.warn(`note: ${batches.length} batches; the dry run sends only the first (the real run adds observation stages)`);
   const images = batches[0] ?? [];
   const started = Date.now();
@@ -44,7 +46,7 @@ async function main() {
     schemaName: "item_analysis",
     schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown>,
     cacheKey: cacheKeyFor(lib, settings.instructionHash),
-    maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS,
+    maxOutputTokens: budgets.maxOutputTokens,
     timeoutMs: cfg.BOOK_AI_TIMEOUT_SECONDS * 1000,
   };
   let res = await provider.generate(req);

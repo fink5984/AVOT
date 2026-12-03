@@ -1,0 +1,286 @@
+import "server-only";
+import { z } from "zod";
+import { PHOTO_CATEGORIES } from "@avot/shared";
+import { db, type Tx } from "../db";
+import { AppError, notFound } from "../errors";
+import { audit } from "../audit";
+import { asJson } from "../json";
+import type { UserPrincipal } from "../auth/principal";
+import { cropDto, itemCrops } from "./crops";
+
+/*
+ * Which pictures of a book go to the catalog.
+ *
+ *  - ItemGalleryEntry: the recommendation of the AI (aiSelected / aiSortOrder / aiMain, with the reason and the
+ *    findings each picture proves) and the choice in force (selected / sortOrder / isMain). Removing a picture from the
+ *    gallery never deletes it.
+ *  - The book's gallery is IN FORCE once a person edited it or approved the book; until then nothing changes for anyone.
+ *  - A catalog lot decides for itself: when the lot has its own choices (LotDisplayAsset / LotDisplayCrop rows) they win;
+ *    only a lot with none follows the book's gallery. A recommendation never overwrites a lot's manual choice.
+ */
+
+export interface EvidenceRef {
+  key: string;
+  label: string;
+}
+
+export interface GalleryRef {
+  assetId?: string | null;
+  cropId?: string | null;
+}
+const refKey = (r: GalleryRef) => (r.cropId ? `c:${r.cropId}` : `a:${r.assetId}`);
+
+export interface AiGalleryItem extends GalleryRef {
+  reason: string;
+  evidenceFor: EvidenceRef[];
+}
+
+/** Writes the AI's recommendation. A gallery a person already edited keeps their choice; only the AI columns change. */
+export async function writeAiGallery(tx: Tx, organizationId: string, itemId: string, picks: AiGalleryItem[], main: GalleryRef | null) {
+  const [assets, crops, existing, state] = await Promise.all([
+    tx.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true } }),
+    tx.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true } }),
+    tx.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId } }),
+    tx.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { galleryTouchedAt: true } }),
+  ]);
+  const touched = !!state?.galleryTouchedAt;
+  const order = new Map(picks.map((p, i) => [refKey(p), i]));
+  const pickBy = new Map(picks.map((p) => [refKey(p), p]));
+  const mainKey = main ? refKey(main) : null;
+  const refs: GalleryRef[] = [...assets.map((a) => ({ assetId: a.id })), ...crops.map((c) => ({ cropId: c.id }))];
+  const have = new Map(existing.map((e) => [refKey(e), e]));
+  let extra = picks.length;
+  for (const ref of refs) {
+    const k = refKey(ref);
+    const pick = pickBy.get(k);
+    const aiSelected = order.has(k);
+    const sort = order.get(k) ?? extra++;
+    const ai = { aiSelected, aiSortOrder: aiSelected ? sort : null, aiMain: k === mainKey, reason: pick?.reason ?? null, evidenceFor: asJson(pick?.evidenceFor ?? []), updatedAt: new Date() };
+    const row = have.get(k);
+    if (row) {
+      await tx.itemGalleryEntry.update({ where: { id: row.id }, data: { ...ai, ...(touched ? {} : { selected: aiSelected, sortOrder: sort, isMain: k === mainKey }) } });
+    } else {
+      // a new picture after a person edited the gallery is offered, not added
+      await tx.itemGalleryEntry.create({ data: { organizationId, inventoryItemId: itemId, assetId: ref.assetId ?? null, cropId: ref.cropId ?? null, ...ai, selected: touched ? false : aiSelected, sortOrder: touched ? 10_000 + sort : sort, isMain: touched ? false : k === mainKey } });
+    }
+  }
+}
+
+/** The findings that only this selection no longer proves (a warning, never a block). */
+export function unprovenFindings(entries: { selected: boolean; aiSelected: boolean; evidenceFor: unknown }[]): EvidenceRef[] {
+  const all = new Map<string, EvidenceRef>();
+  const shown = new Set<string>();
+  for (const e of entries) {
+    for (const ref of (e.evidenceFor as EvidenceRef[] | null) ?? []) {
+      all.set(ref.key, ref);
+      if (e.selected) shown.add(ref.key);
+    }
+  }
+  return [...all.values()].filter((r) => !shown.has(r.key));
+}
+
+export async function getItemGallery(organizationId: string, itemId: string) {
+  const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId }, select: { id: true, reviewStatus: true, aiState: { select: { galleryTouchedAt: true, galleryStale: true } } } });
+  if (!item) throw notFound("הספר");
+  const [assets, crops, entries] = await Promise.all([
+    db.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], select: { id: true, category: true, sortOrder: true, rotation: true, processedKey: true, updatedAt: true, files: { where: { role: "PRIMARY" }, select: { id: true } } } }),
+    itemCrops(organizationId, itemId),
+    db.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId } }),
+  ]);
+  const by = new Map(entries.map((e) => [refKey(e), e]));
+  const entryView = (ref: GalleryRef) => {
+    const e = by.get(refKey(ref));
+    return {
+      selected: e?.selected ?? false,
+      sortOrder: e?.sortOrder ?? 20_000,
+      isMain: e?.isMain ?? false,
+      aiSelected: e?.aiSelected ?? false,
+      aiMain: e?.aiMain ?? false,
+      reason: e?.reason ?? null,
+      evidenceFor: ((e?.evidenceFor as EvidenceRef[] | null) ?? []) as EvidenceRef[],
+    };
+  };
+  const pictures = [
+    ...assets.map((a) => ({
+      type: "photo" as const,
+      assetId: a.id,
+      cropId: null as string | null,
+      category: a.category as string,
+      thumbUrl: `/api/assets/${a.id}/thumb?v=${a.updatedAt.getTime()}`,
+      previewUrl: `/api/assets/${a.id}/preview?v=${a.updatedAt.getTime()}`,
+      fullUrl: a.processedKey ? `/api/assets/${a.id}/processed` : `/api/assets/${a.id}/original`,
+      originalUrl: `/api/assets/${a.id}/original`,
+      crop: null as ReturnType<typeof cropDto> | null,
+      ...entryView({ assetId: a.id }),
+    })),
+    ...crops.map((c) => ({
+      type: "crop" as const,
+      assetId: null as string | null,
+      cropId: c.id,
+      category: "CROP",
+      thumbUrl: c.thumbUrl,
+      previewUrl: c.url,
+      fullUrl: c.url,
+      originalUrl: `/api/assets/${c.sourceAssetId}/original`,
+      crop: c,
+      ...entryView({ cropId: c.id }),
+    })),
+  ].sort((a, b) => Number(b.selected) - Number(a.selected) || a.sortOrder - b.sortOrder);
+  const hasChoice = entries.length > 0;
+  return {
+    pictures,
+    hasRecommendation: entries.some((e) => e.aiSelected),
+    editedByPerson: !!item.aiState?.galleryTouchedAt,
+    inForce: hasChoice && (!!item.aiState?.galleryTouchedAt || item.reviewStatus === "APPROVED"),
+    stale: item.aiState?.galleryStale ?? null,
+    warnings: unprovenFindings(entries),
+  };
+}
+export type ItemGalleryView = Awaited<ReturnType<typeof getItemGallery>>;
+
+export const gallerySaveSchema = z.object({
+  /** every selected picture, in order */
+  selected: z.array(z.object({ assetId: z.string().uuid().nullish(), cropId: z.string().uuid().nullish() }).refine((r) => !!r.assetId !== !!r.cropId, "בחירה לא תקינה")).max(300),
+  main: z.object({ assetId: z.string().uuid().nullish(), cropId: z.string().uuid().nullish() }).nullable(),
+});
+
+export async function saveItemGallery(user: UserPrincipal, itemId: string, input: z.infer<typeof gallerySaveSchema>) {
+  const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId: user.organizationId }, select: { id: true } });
+  if (!item) throw notFound("הספר");
+  await db.$transaction(async (tx) => {
+    const [assets, crops, entries] = await Promise.all([
+      tx.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null }, select: { id: true } }),
+      tx.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, select: { id: true } }),
+      tx.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId } }),
+    ]);
+    const valid = new Set([...assets.map((a) => refKey({ assetId: a.id })), ...crops.map((c) => refKey({ cropId: c.id }))]);
+    const chosen = input.selected.map(refKey);
+    if (chosen.some((k) => !valid.has(k))) throw new AppError("CONFLICT", "אחת התמונות כבר אינה קיימת בספר. רעננו ונסו שוב.");
+    const order = new Map(chosen.map((k, i) => [k, i]));
+    const mainKey = input.main ? refKey(input.main) : (chosen[0] ?? null);
+    const have = new Map(entries.map((e) => [refKey(e), e]));
+    let rest = chosen.length;
+    for (const k of valid) {
+      const selected = order.has(k);
+      const data = { selected, sortOrder: order.get(k) ?? rest++, isMain: selected && k === mainKey, updatedAt: new Date() };
+      const row = have.get(k);
+      if (row) await tx.itemGalleryEntry.update({ where: { id: row.id }, data });
+      else await tx.itemGalleryEntry.create({ data: { organizationId: user.organizationId, inventoryItemId: itemId, ...(k.startsWith("c:") ? { cropId: k.slice(2) } : { assetId: k.slice(2) }), ...data } });
+    }
+    await tx.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId: user.organizationId, galleryTouchedAt: new Date(), designStale: "הגלריה שונתה" }, update: { galleryTouchedAt: new Date(), galleryStale: null, designStale: "הגלריה שונתה" } });
+    await audit(user, { action: "gallery.saved", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, data: { selected: chosen.length } }, tx);
+  });
+  return getItemGallery(user.organizationId, itemId);
+}
+
+/** "איפוס לבחירת ה-AI" */
+export async function resetItemGallery(user: UserPrincipal, itemId: string) {
+  const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId: user.organizationId }, select: { id: true } });
+  if (!item) throw notFound("הספר");
+  await db.$transaction(async (tx) => {
+    const entries = await tx.itemGalleryEntry.findMany({ where: { inventoryItemId: itemId } });
+    if (!entries.some((e) => e.aiSelected)) throw new AppError("CONFLICT", "אין המלצת AI לגלריה של הספר");
+    let rest = 1000;
+    for (const e of entries) await tx.itemGalleryEntry.update({ where: { id: e.id }, data: { selected: e.aiSelected, sortOrder: e.aiSortOrder ?? rest++, isMain: e.aiMain, updatedAt: new Date() } });
+    await tx.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { galleryTouchedAt: null, galleryStale: null, designStale: "הגלריה אופסה להמלצת ה-AI" } });
+    await audit(user, { action: "gallery.reset_to_ai", entityType: "inventory", entityId: itemId, inventoryItemId: itemId }, tx);
+  });
+  return getItemGallery(user.organizationId, itemId);
+}
+
+/* ───────────── a lot's gallery ───────────── */
+
+export interface EffectivePicture {
+  type: "photo" | "crop";
+  assetId: string;
+  cropId: string | null;
+  inventoryItemId: string;
+  isMain: boolean;
+}
+
+export interface EffectiveGallery {
+  /** lot = the lot's own choices; book = the book's gallery; all = no gallery was defined (every photo) */
+  source: "lot" | "book" | "all";
+  pictures: EffectivePicture[];
+}
+
+/**
+ * The pictures of a lot as they are published, in order. Rules in the file comment. A combined lot keeps the books'
+ * order; each book follows the same rules.
+ */
+export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<EffectiveGallery> {
+  const lot = await tx.lot.findUnique({ where: { id: lotId }, include: { members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, select: { inventoryItemId: true } } } });
+  if (!lot) return { source: "all", pictures: [] };
+  const itemIds = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
+  const [display, displayCrops, assets, entries, items] = await Promise.all([
+    tx.lotDisplayAsset.findMany({ where: { lotId } }),
+    tx.lotDisplayCrop.findMany({ where: { lotId } }),
+    tx.photoAsset.findMany({ where: { inventoryItemId: { in: itemIds }, deletedAt: null }, select: { id: true, inventoryItemId: true, category: true, sortOrder: true } }),
+    tx.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: itemIds } }, include: { crop: { select: { id: true, sourceAssetId: true, removedAt: true } } } }),
+    tx.inventoryItem.findMany({ where: { id: { in: itemIds } }, select: { id: true, reviewStatus: true, aiState: { select: { galleryTouchedAt: true } } } }),
+  ]);
+  const bookOrder = new Map(itemIds.map((id, i) => [id, i]));
+  const catOrder = new Map(PHOTO_CATEGORIES.map((c, i) => [c as string, i]));
+  const natural = (a: (typeof assets)[number], b: (typeof assets)[number]) => bookOrder.get(a.inventoryItemId)! - bookOrder.get(b.inventoryItemId)! || catOrder.get(a.category)! - catOrder.get(b.category)! || a.sortOrder - b.sortOrder;
+  const mainFirst = (list: EffectivePicture[]) => {
+    const main = lot.primaryAssetId ? list.find((p) => p.type === "photo" && p.assetId === lot.primaryAssetId) : undefined;
+    const marked = main ? list.map((p) => ({ ...p, isMain: p === main })) : list;
+    return [...marked.filter((p) => p.isMain), ...marked.filter((p) => !p.isMain)];
+  };
+
+  if (display.length || displayCrops.length) {
+    const byAsset = new Map(display.map((d) => [d.assetId, d]));
+    const photos = assets
+      .filter((a) => !byAsset.get(a.id)?.hidden)
+      .sort((a, b) => (byAsset.get(a.id)?.sortOrder ?? 1_000_000) - (byAsset.get(b.id)?.sortOrder ?? 1_000_000) || natural(a, b))
+      .map((a) => ({ picture: { type: "photo" as const, assetId: a.id, cropId: null, inventoryItemId: a.inventoryItemId, isMain: false }, order: byAsset.get(a.id)?.sortOrder ?? 1_000_000 }));
+    // close-ups appear in a lot only when the lot chose them
+    const cropRows = await tx.itemCrop.findMany({ where: { id: { in: displayCrops.filter((d) => !d.hidden).map((d) => d.cropId) }, removedAt: null }, select: { id: true, sourceAssetId: true, inventoryItemId: true } });
+    const cropOrder = new Map(displayCrops.map((d) => [d.cropId, d.sortOrder ?? 2_000_000]));
+    const crops = cropRows.map((c) => ({ picture: { type: "crop" as const, assetId: c.sourceAssetId, cropId: c.id, inventoryItemId: c.inventoryItemId, isMain: false }, order: cropOrder.get(c.id)! }));
+    const merged = [...photos, ...crops].sort((a, b) => a.order - b.order).map((x) => x.picture);
+    return { source: "lot", pictures: mainFirst(merged) };
+  }
+
+  const inForce = new Set(items.filter((i) => i.aiState?.galleryTouchedAt || i.reviewStatus === "APPROVED").map((i) => i.id).filter((id) => entries.some((e) => e.inventoryItemId === id && e.selected)));
+  const out: EffectivePicture[] = [];
+  let source: EffectiveGallery["source"] = "all";
+  for (const itemId of itemIds) {
+    if (inForce.has(itemId)) {
+      source = "book";
+      const live = new Set(assets.map((a) => a.id));
+      const chosen = entries
+        .filter((e) => e.inventoryItemId === itemId && e.selected && (e.crop ? !e.crop.removedAt && live.has(e.crop.sourceAssetId) : !!e.assetId && live.has(e.assetId)))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      out.push(...chosen.map((e) => ({ type: e.cropId ? ("crop" as const) : ("photo" as const), assetId: e.crop ? e.crop.sourceAssetId : e.assetId!, cropId: e.cropId, inventoryItemId: itemId, isMain: e.isMain && itemIds[0] === itemId })));
+    } else {
+      out.push(...assets.filter((a) => a.inventoryItemId === itemId).sort(natural).map((a) => ({ type: "photo" as const, assetId: a.id, cropId: null, inventoryItemId: itemId, isMain: false })));
+    }
+  }
+  return { source, pictures: mainFirst(out) };
+}
+
+export const lotCropDisplaySchema = z.object({ crops: z.array(z.object({ cropId: z.string().uuid(), hidden: z.boolean(), sortOrder: z.number().int().min(0).nullable() })).max(100) });
+
+/** A person copies the book's gallery into the lot's own choices (and may then change them there). */
+export async function applyBookGalleryToLot(user: UserPrincipal, lotId: string) {
+  const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId }, include: { members: { where: { removedAt: null }, select: { inventoryItemId: true } } } });
+  if (!lot) throw notFound("הפריט בקטלוג");
+  const itemIds = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
+  const entries = await db.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: itemIds } }, include: { crop: { select: { removedAt: true } } } });
+  if (!entries.some((e) => e.selected)) throw new AppError("CONFLICT", "אין לספר גלריה שאפשר להעתיק");
+  const order = new Map(itemIds.map((id, i) => [id, i * 10_000]));
+  await db.$transaction(async (tx) => {
+    await tx.lotDisplayAsset.deleteMany({ where: { lotId } });
+    await tx.lotDisplayCrop.deleteMany({ where: { lotId } });
+    for (const e of entries) {
+      const sortOrder = e.selected ? order.get(e.inventoryItemId)! + e.sortOrder : null;
+      if (e.assetId) await tx.lotDisplayAsset.create({ data: { lotId, assetId: e.assetId, hidden: !e.selected, sortOrder } });
+      else if (e.cropId && e.selected && !e.crop?.removedAt) await tx.lotDisplayCrop.create({ data: { lotId, cropId: e.cropId, hidden: false, sortOrder } });
+    }
+    const main = entries.find((e) => e.isMain && e.assetId && itemIds[0] === e.inventoryItemId);
+    if (main) await tx.lot.update({ where: { id: lotId }, data: { primaryAssetId: main.assetId } });
+    await audit(user, { action: "gallery.applied_to_lot", entityType: "lot", entityId: lotId, lotId, data: { itemIds } }, tx);
+  });
+  return effectiveLotGallery(lotId);
+}

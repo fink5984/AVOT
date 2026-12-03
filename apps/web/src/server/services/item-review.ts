@@ -12,6 +12,7 @@ import { sameText } from "../ai/text";
 import { saveVersion } from "./item-versions-store";
 import { assertPhotosReady } from "./photo-readiness";
 import { assertBookApprovalAllowed } from "./catalog-ownership";
+import { requestFinalize } from "./finalize-request";
 
 /*
  * "מצב פרטי הפריט" - the human review of an item's details. Separate from photo, physical, commercial status and
@@ -72,6 +73,7 @@ export async function reapproveAfterEdit(
   const org = await tx.inventoryItem.update({ where: { id: item.id }, data: { approvedVersion: newVersion, approvedAt: now, approvedById: user.userId, reviewChangedAt: now, reviewChangedById: user.userId } });
   // "גרסאות הספר": the newly approved state, as it is now
   await saveVersion(tx, org, "APPROVED", { userId: user.userId, at: now });
+  await requestFinalize(org.organizationId, item.id, "re-approval", user.userId, tx);
   await tx.inventoryStatusEvent.create({
     data: { organizationId: org.organizationId, inventoryItemId: item.id, dimension: "REVIEW", fromStatus: "APPROVED", toStatus: "APPROVED", userId: user.userId, reason: ref.reason, refType: ref.refType, refId: ref.refId ?? null },
   });
@@ -107,6 +109,7 @@ export async function approveByConsignor(tx: Tx, user: UserPrincipal, itemId: st
   }
   const approved = await tx.inventoryItem.update({ where: { id: itemId }, data: { approvedVersion: item.detailsVersion } });
   await saveVersion(tx, approved, "APPROVED", { userId: user.userId, at: now, meta: { by: "consignor" } });
+  await requestFinalize(approved.organizationId, itemId, "consignor-approval", user.userId, tx);
   await audit(user, { action: "item_review.approved_by_consignor", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, data: { detailsVersion: item.detailsVersion, from: was, via: "portal" } }, tx);
   return "approved_by_consignor" as const;
 }
@@ -147,6 +150,8 @@ export async function approveReview(user: UserPrincipal, itemId: string, input: 
     await tx.inventoryItem.update({ where: { id: itemId }, data: { approvedVersion: item.detailsVersion } });
     // "גרסאות הספר": exactly what was approved (values + formatting), so it can be viewed and brought back later
     await saveVersion(tx, item, "APPROVED", { userId: user.userId });
+    // the gallery, close-ups and cover are matched to exactly what was approved (a background step: never blocks the approval)
+    await requestFinalize(item.organizationId, itemId, "approval", user.userId, tx);
 
     // provider comparison: how many AI-written values did the person change before approving
     const run = await tx.inventoryAnalysis.findFirst({ where: { inventoryItemId: itemId, status: "COMPLETED", kind: "catalog_ai", restoredAt: null }, orderBy: { finishedAt: "desc" } });

@@ -24,6 +24,13 @@ export const READINGS = ["certain", "probable", "uncertain", "illegible"] as con
 export const MANUSCRIPT_KINDS = ["autograph", "scribal_copy", "draft_with_corrections", "original_letter", "letter_copy", "torah_novellae", "kabbalistic", "notebook", "annotations_on_printed_book", "dedication_or_ownership", "other_document", "unknown"] as const;
 export const ATTRIBUTION_LEVELS = ["autograph_certain", "text_by_author_scribe_unknown", "attributed", "unknown_author"] as const;
 
+export const IMAGE_ROLES = ["cover", "binding", "title_page", "spread", "inner_page", "colophon", "signature", "stamp", "dedication", "glosses", "illustration", "damage", "document", "other"] as const;
+export type ImageRole = (typeof IMAGE_ROLES)[number];
+export const IMAGE_QUALITIES = ["good", "acceptable", "poor"] as const;
+export const IMPORTANCE = ["main", "secondary", "minor"] as const;
+export const CROP_KINDS = ["title_page", "signature", "stamp", "dedication", "gloss", "binding", "damage", "illustration", "other"] as const;
+export type CropKind = (typeof CROP_KINDS)[number];
+
 const nullable = (type: "string" | "integer" | "boolean", extra: Record<string, unknown> = {}) => ({ type: [type, "null"], ...extra });
 const strEnum = (values: readonly string[], description?: string) => ({ type: "string", enum: [...values], ...(description ? { description } : {}) });
 const nullableEnum = (values: readonly string[], description?: string) => ({ type: ["string", "null"], enum: [...values, null], ...(description ? { description } : {}) });
@@ -43,10 +50,20 @@ const fieldSchema = (description: string) => ({
   },
 });
 
+const BOX_RULE = "fractions 0..1 of the image with this id AS SEEN (origin top-left): x,y = top-left corner, w,h = size. Never pixels, never 0..1000";
+const boxProps = { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } };
+const regionSchema = {
+  type: ["object", "null"],
+  description: `where it is seen: ${BOX_RULE}; null when it cannot be boxed`,
+  additionalProperties: false,
+  required: ["imageId", "x", "y", "w", "h"],
+  properties: { imageId: { type: "string" }, ...boxProps },
+};
+
 const findingSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["kind", "imageIds", "transcription", "reading", "attribution", "attributionBasis", "significance"],
+  required: ["kind", "imageIds", "transcription", "reading", "attribution", "attributionBasis", "significance", "importance", "confidence", "region"],
   properties: {
     kind: strEnum(FINDING_KINDS),
     imageIds: { type: "array", items: { type: "string" } },
@@ -55,6 +72,23 @@ const findingSchema = {
     attribution: nullable("string", { description: "who wrote / owned it, only with sufficient evidence" }),
     attributionBasis: nullable("string", { description: "the evidence for the attribution" }),
     significance: nullable("string", { description: "historical significance, only when established" }),
+    importance: strEnum(IMPORTANCE, "how much it matters for the catalog"),
+    confidence: strEnum(CONFIDENCES),
+    region: regionSchema,
+  },
+};
+
+const cropCandidateSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["imageId", "kind", "x", "y", "w", "h", "caption", "reason", "confidence"],
+  properties: {
+    imageId: { type: "string" },
+    kind: strEnum(CROP_KINDS),
+    ...boxProps,
+    caption: nullable("string", { description: "short Hebrew caption of what the close-up shows" }),
+    reason: nullable("string"),
+    confidence: strEnum(CONFIDENCES),
   },
 };
 
@@ -94,7 +128,7 @@ const manuscriptSchema = {
 export const ANALYSIS_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["itemType", "identification", "manuscriptAnalysis", "fields", "findings", "catalogHighlight", "catalog", "imagesReviewed", "requiresReview", "warnings"],
+  required: ["itemType", "identification", "manuscriptAnalysis", "fields", "findings", "catalogHighlight", "catalog", "imagesReviewed", "cropCandidates", "requiresReview", "warnings"],
   properties: {
     itemType: {
       type: "object",
@@ -149,9 +183,21 @@ export const ANALYSIS_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["imageId", "shows", "usable"],
-        properties: { imageId: { type: "string" }, shows: { type: "string", description: "what the image shows, briefly" }, usable: { type: "boolean" } },
+        required: ["imageId", "shows", "usable", "role", "quality", "duplicateOf"],
+        properties: {
+          imageId: { type: "string" },
+          shows: { type: "string", description: "what the image shows, briefly" },
+          usable: { type: "boolean" },
+          role: strEnum(IMAGE_ROLES),
+          quality: strEnum(IMAGE_QUALITIES, "sharpness, light, framing"),
+          duplicateOf: nullable("string", { description: "id of an earlier image that shows (almost) the same thing, else null" }),
+        },
       },
+    },
+    cropCandidates: {
+      type: "array",
+      items: cropCandidateSchema,
+      description: `areas worth a close-up for the catalog (title page cut out of a two-page spread, signature, stamp, dedication, handwritten glosses, binding detail, defect). ${BOX_RULE}`,
     },
     requiresReview: {
       type: "array",
@@ -211,8 +257,14 @@ const findingZ = z.object({
   attribution: z.string().nullable(),
   attributionBasis: z.string().nullable(),
   significance: z.string().nullable(),
+  importance: z.enum(IMPORTANCE).nullish(),
+  confidence: z.enum(CONFIDENCES).nullish(),
+  region: z.object({ imageId: z.string(), x: z.number(), y: z.number(), w: z.number(), h: z.number() }).nullish(),
 });
 export type AiFinding = z.infer<typeof findingZ>;
+
+const cropCandidateZ = z.object({ imageId: z.string(), kind: z.enum(CROP_KINDS), x: z.number(), y: z.number(), w: z.number(), h: z.number(), caption: z.string().nullable(), reason: z.string().nullable(), confidence: z.enum(CONFIDENCES) });
+export type CropCandidate = z.infer<typeof cropCandidateZ>;
 
 const highlightZ = z.object({
   status: z.enum(["found", "none"]),
@@ -249,7 +301,8 @@ export const analysisResultZ = z.object({
   catalogHighlight: highlightZ.nullish(),
   catalog: z.object({ headline: z.string().nullable(), description: z.string().nullable(), boldPhrases: z.array(z.string()).optional(), confidence: z.enum(CONFIDENCES) }),
   findings: z.array(findingZ),
-  imagesReviewed: z.array(z.object({ imageId: z.string(), shows: z.string(), usable: z.boolean() })),
+  imagesReviewed: z.array(z.object({ imageId: z.string(), shows: z.string(), usable: z.boolean(), role: z.enum(IMAGE_ROLES).nullish(), quality: z.enum(IMAGE_QUALITIES).nullish(), duplicateOf: z.string().nullish() })),
+  cropCandidates: z.array(cropCandidateZ).optional(),
   requiresReview: z.array(z.object({ field: z.string(), reason: z.string() })),
   warnings: z.array(z.string()),
 });
@@ -264,7 +317,8 @@ export type ObservationResult = z.infer<typeof observationResultZ>;
 export class InvalidAnswerError extends Error {}
 
 /** Parses the provider's text as JSON and validates it; a code fence around the JSON is tolerated. */
-export function parseAnswer<T>(text: string, validator: z.ZodType<T>): T {
+/** (the input type is open: validators with defaults / transforms keep their OUTPUT type) */
+export function parseAnswer<T>(text: string, validator: z.ZodType<T, z.ZodTypeDef, unknown>): T {
   const trimmed = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   let data: unknown;
   try {

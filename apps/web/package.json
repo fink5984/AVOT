@@ -22,7 +22,8 @@
     "fix-crop": "dotenv -e .env.local -- tsx --conditions=react-server scripts/fix-crop.ts",
     "reprocess-photos": "dotenv -e .env.local -- tsx --conditions=react-server scripts/reprocess-photos.ts",
     "deskew": "dotenv -e .env.local -- tsx --conditions=react-server scripts/deskew-batch.ts",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "ai:backfill": "dotenv -e .env.local -- tsx --conditions=react-server scripts/ai-backfill.ts"
   },
   "dependencies": {
     "@avot/shared": "*",
@@ -39,6 +40,7 @@
     "lucide-react": "^0.544.0",
     "next": "15.5.28",
     "papaparse": "^5.5.3",
+    "playwright-core": "^1.64.0",
     "qrcode": "^1.5.4",
     "react": "19.1.1",
     "react-dom": "19.1.1",

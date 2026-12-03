@@ -65,6 +65,14 @@ export const PERMISSIONS = {
   "ai.apply": ["ADMIN", "EDITOR"],
   /** the "הגדרות AI" tab: provider, model, prompts, style examples */
   "ai.settings": ["ADMIN"],
+  /** categories, catalog gallery, close-ups and cover design of a book / lot */
+  "catalogPrep.edit": ["ADMIN", "EDITOR"],
+  /** the internal price estimate and its comparable sales (never public, never in the consignor portal) */
+  "valuation.view": ["ADMIN", "EDITOR"],
+  /** the category lists */
+  "category.manage": ["ADMIN"],
+  /** the AI monitoring screen: queue, errors, usage, costs */
+  "ai.monitor": ["ADMIN"],
   /** "מצב פרטי הפריט": start the human review, approve the details */
   "item.review": ["ADMIN", "EDITOR"],
   /** "סיום בדיקה ואישור": the final approval of a book's details. Admins by role; anyone else only when granted (User.extraPermissions) */

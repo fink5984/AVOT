@@ -28,11 +28,17 @@ import { currentSettingsVersion, getAiSettings, type ResolvedAiSettings } from "
 import { buildAnalysisText, buildInstructions, buildObservationText, cacheKeyFor, HEBREW_AGAIN, HEBREW_ONLY, redactPersonal, type ItemContext } from "../ai/prompt-builder";
 import { ANALYSIS_JSON_SCHEMA, analysisResultZ, englishExplanations, InvalidAnswerError, isEnglishProse, AI_FIELD_NAMES, OBSERVATION_JSON_SCHEMA, observationResultZ, parseAnswer, type AnalysisResult, type ObservationResult } from "../ai/schema";
 import { estimateTokens, loadStyleLibrary } from "../ai/style-examples";
-import { computeCost, type UsageTotals } from "../ai/pricing";
-import { providerForRun, type AiProvider } from "../ai/providers";
-import { ProviderError, type ProviderRequest, type ProviderResponse } from "../ai/providers/types";
+import { hashOf, RunContext, type ProgressInfo } from "../ai/run-context";
+import { budgetsFor, capabilitiesFor, imageTokens } from "../ai/capabilities";
+import { JobDeferred, kickQueue, LeaseLost } from "../jobs/queue";
+import { PRIORITY } from "../jobs/lanes";
+import { composeStep } from "./ai-pipeline";
+import { applyOutputs, type PipelineOutputs } from "./ai-outputs";
+import type { SourceKind } from "./crops";
+import { providerForRun } from "../ai/providers";
+import { ProviderError } from "../ai/providers/types";
 import { cleanAiText, sameText } from "../ai/text";
-import { identificationFrom, runResearch } from "../ai/research";
+import { researchStep } from "./ai-pipeline";
 import { RESEARCH_WRITE_JSON_SCHEMA, RESEARCH_WRITE_RULES, researchBlock, researchWriteZ, vetClaims, type ResearchRecord } from "../ai/research-core";
 import { boldSegments, ITEM_FORMAT_FIELDS, plainText, readTextFormat, type Segment } from "@/lib/rich-text";
 import { ensureCurrentSaved, recordEdit } from "./item-versions-store";
@@ -69,11 +75,13 @@ export class AiRunFailed extends Error {
  * An automatic run whose photos are still uploading / being processed is not failed and not sent: it goes back to the
  * queue and is looked at again. The worker (and the inline runner) re-queue the job after `retryAfterMs`.
  */
-export class AiDeferred extends Error {
-  constructor(readonly retryAfterMs: number) {
-    super("הניתוח ממתין לסיום העלאת ועיבוד התמונות");
+export class AiDeferred extends JobDeferred {
+  constructor(retryAfterMs: number) {
+    super(retryAfterMs, "הניתוח ממתין לסיום העלאת ועיבוד התמונות");
   }
 }
+
+export { RunContext };
 /** an automatic run that waited this long for its photos is closed as failed (a person can start it by hand) */
 const AUTO_WAIT_MAX_MS = 20 * 60 * 1000;
 const AUTO_RETRY_MS = 20_000;
@@ -143,6 +151,8 @@ export interface AiRunSummary {
   pendingApply: boolean;
   /** external research of the run: not done / what happened, how many sources, what it cost (USD, an estimate) */
   research: { status: ResearchRecord["status"]; sources: number; costUsd: number | null } | null;
+  /** the stage the run is in now (or ended in): real stages only, no invented percentages */
+  progress: ProgressInfo | null;
 }
 
 function runSummary(r: InventoryAnalysis, names: Map<string, string>): AiRunSummary {
@@ -175,6 +185,7 @@ function runSummary(r: InventoryAnalysis, names: Map<string, string>): AiRunSumm
     applied: r.applied !== null,
     pendingApply: r.status === "COMPLETED" && r.applied === null && r.restoredAt === null,
     research: r.research ? { status: (r.research as unknown as ResearchRecord).status, sources: (r.research as unknown as ResearchRecord).sources?.length ?? 0, costUsd: (r.research as unknown as ResearchRecord).costUsd ?? null } : null,
+    progress: (r.progress as unknown as ProgressInfo | null) ?? null,
   };
 }
 
@@ -208,6 +219,7 @@ export async function getAiState(user: UserPrincipal, itemId: string) {
           requestedBy: activeRun.createdById ? (names.get(activeRun.createdById) ?? null) : null,
           requestedById: activeRun.createdById,
           since: (activeRun.startedAt ?? activeRun.createdAt).toISOString(),
+          progress: (activeRun.progress as unknown as ProgressInfo | null) ?? null,
           instruction: activeRun.kind === REWRITE_KIND ? (((activeRun.input as { additions?: string } | null)?.additions ?? "").slice(0, 200) || null) : null,
         }
       : null,
@@ -370,6 +382,7 @@ export async function requestAnalysis(user: UserPrincipal, itemId: string, input
           type: "AI_ANALYZE",
           payload: { analysisId: created.id, itemId },
           createdById: user.userId,
+          priority: auto ? PRIORITY.autoAnalysis : PRIORITY.manualAnalysis,
           ...(inline ? { status: "RUNNING", lockedAt: new Date(), attempts: 1 } : {}),
         },
       });
@@ -380,6 +393,7 @@ export async function requestAnalysis(user: UserPrincipal, itemId: string, input
       return { ...created, job };
     });
     if (inline) void runInline(run.job);
+    else kickQueue();
     return { runId: run.id, existing: false };
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
@@ -392,18 +406,6 @@ export async function requestAnalysis(user: UserPrincipal, itemId: string, input
 }
 
 /* ───────────────────────── job ───────────────────────── */
-
-interface CallRecord {
-  stage: string;
-  images: string[];
-  attempt: number;
-  ok: boolean;
-  ms: number;
-  error?: string;
-  requestId?: string | null;
-  model?: string;
-  usage?: ProviderResponse["usage"];
-}
 
 export interface ImageManifestEntry {
   imageId: string | null;
@@ -429,101 +431,13 @@ export interface AppliedReport {
   appliedFrom?: { byUserId: string; at: string; requested: string[] };
 }
 
-export class RunContext {
-  calls: CallRecord[] = [];
-  /** external research of the run (stage C) and what its web searches + tokens cost */
-  research: ResearchRecord | null = null;
-  researchCostUsd = 0;
-  totals: UsageTotals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, extraReasoningTokens: 0 };
-  reasoningTokens = 0;
-  usageReported = true;
-  model: string | null = null;
-  constructor(
-    readonly run: InventoryAnalysis,
-    readonly job: Job | null,
-    readonly cfg: AiConfig,
-    readonly provider: AiProvider,
-  ) {}
-
-  async heartbeat() {
-    await db.inventoryAnalysis.update({ where: { id: this.run.id }, data: { updatedAt: new Date() } });
-    if (this.job) await db.job.update({ where: { id: this.job.id }, data: { lockedAt: new Date() } }).catch(() => undefined);
-  }
-
-  add(r: ProviderResponse) {
-    this.model = r.model;
-    if (!r.usage) {
-      this.usageReported = false;
-      return;
-    }
-    this.totals.inputTokens += r.usage.inputTokens;
-    this.totals.cachedInputTokens += r.usage.cachedInputTokens;
-    this.totals.outputTokens += r.usage.outputTokens;
-    this.totals.extraReasoningTokens += r.usage.extraReasoningTokens;
-    this.reasoningTokens += r.usage.reasoningTokens;
-  }
-
-  usageColumns() {
-    const cost = computeCost(this.provider.model, this.calls.some((c) => c.ok) ? this.totals : null, { usageReported: this.usageReported });
-    const total = cost.costUsd === null ? (this.researchCostUsd > 0 ? this.researchCostUsd : null) : cost.costUsd + this.researchCostUsd;
-    return {
-      requestCount: this.calls.length,
-      inputTokens: this.totals.inputTokens,
-      cachedInputTokens: this.totals.cachedInputTokens,
-      outputTokens: this.totals.outputTokens + this.totals.extraReasoningTokens,
-      reasoningTokens: this.reasoningTokens,
-      costUsd: total === null ? null : new Prisma.Decimal(Number(total.toFixed(6))),
-      // web-search prices are list-price estimates
-      costEstimated: cost.estimated || this.researchCostUsd > 0,
-      price: cost.price,
-    };
-  }
-
-  /** One provider call with retries for rate limits, timeouts and server errors, and one repeat for an invalid answer. */
-  async call<T>(stage: string, req: ProviderRequest, validator: z.ZodType<T>): Promise<T> {
-    let invalidRepeats = 0;
-    for (let attempt = 1; ; attempt++) {
-      await this.heartbeat();
-      const started = Date.now();
-      const rec: CallRecord = { stage, images: req.images.map((i) => i.id), attempt, ok: false, ms: 0 };
-      this.calls.push(rec);
-      try {
-        const res = await this.provider.generate(req);
-        rec.ms = Date.now() - started;
-        rec.requestId = res.requestId;
-        rec.model = res.model;
-        rec.usage = res.usage;
-        this.add(res); // paid for, whether or not the answer is usable
-        const parsed = parseAnswer(res.text, validator);
-        rec.ok = true;
-        return parsed;
-      } catch (err) {
-        rec.ms = Date.now() - started;
-        rec.error = err instanceof Error ? err.message.slice(0, 500) : String(err);
-        if (err instanceof InvalidAnswerError && invalidRepeats < 1) {
-          invalidRepeats++;
-          continue;
-        }
-        if (err instanceof ProviderError && err.retryable && attempt < PROVIDER_ATTEMPTS) {
-          const wait = err.opts.retryAfterMs ?? 4000 * 2 ** (attempt - 1);
-          await new Promise((r) => setTimeout(r, Math.min(wait, 60_000)));
-          continue;
-        }
-        throw err;
-      }
-    }
-  }
-}
-
-const IMAGE_TOKEN_ESTIMATE = 1600;
-
 /** BOOK_AI_INLINE: the job was created RUNNING; run it here and close it the way the worker would. */
 async function runInline(job: Job) {
   let error: string | null = null;
   try {
     await runAiAnalysisJob(job);
   } catch (err) {
-    if (err instanceof AiDeferred) {
+    if (err instanceof JobDeferred) {
       setTimeout(() => void runInline(job), err.retryAfterMs).unref();
       return;
     }
@@ -541,10 +455,19 @@ export async function runAiAnalysisJob(job: Job) {
 
 export async function runAnalysis(analysisId: string, job: Job | null = null) {
   const startedAt = new Date();
-  // claim: a QUEUED run, or a RUNNING one abandoned by a crashed worker. Anything else (finished, or running elsewhere) → nothing to do.
+  // claim: a QUEUED run, a RUNNING one abandoned by a crashed worker, or - when this job was claimed AGAIN (its earlier
+  // holder lost the lease) - the run that job left RUNNING. The new token fences off the earlier worker.
+  const token = job?.lockToken ?? randomUUID();
   const claimed = await db.inventoryAnalysis.updateMany({
-    where: { id: analysisId, OR: [{ status: "QUEUED" }, { status: "RUNNING", updatedAt: { lt: new Date(Date.now() - RUN_STALE_MS) } }] },
-    data: { status: "RUNNING", startedAt, updatedAt: new Date() },
+    where: {
+      id: analysisId,
+      OR: [
+        { status: "QUEUED" },
+        { status: "RUNNING", updatedAt: { lt: new Date(Date.now() - RUN_STALE_MS) } },
+        ...(job?.lockToken && job.attempts > 1 ? [{ status: "RUNNING" as const, jobId: job.id, NOT: { lockToken: job.lockToken } }] : []),
+      ],
+    },
+    data: { status: "RUNNING", startedAt, updatedAt: new Date(), lockToken: token },
   });
   if (claimed.count === 0) return;
   const run = await db.inventoryAnalysis.findUniqueOrThrow({ where: { id: analysisId } });
@@ -559,8 +482,6 @@ export async function runAnalysis(analysisId: string, job: Job | null = null) {
     if (!gate.ready) {
       if (autoRun && PENDING_CODES.includes(gate.code ?? "") && Date.now() - run.createdAt.getTime() < AUTO_WAIT_MAX_MS) {
         // photos still uploading / processing: back to the queue, nothing sent, nothing charged
-        await db.inventoryAnalysis.update({ where: { id: run.id }, data: { status: "QUEUED", startedAt: null } });
-        await db.inventoryItem.updateMany({ where: { id: run.inventoryItemId, aiRunId: run.id }, data: { aiStatus: "QUEUED" } });
         throw new AiDeferred(AUTO_RETRY_MS);
       }
       throw new AppError("CONFLICT", gate.reason!, { code: gate.code ?? "PHOTOGRAPHY_NOT_COMPLETE" });
@@ -568,15 +489,33 @@ export async function runAnalysis(analysisId: string, job: Job | null = null) {
     // the model, reasoning and prompts the run STARTED with (its settings version), whatever the tab says now
     const settings = await getAiSettings(run.organizationId, run.settingsVersion ?? null);
     ctx = new RunContext(run, job, settings.cfg, providerForRun(settings.cfg));
+    ctx.settings = settings.pipeline;
     const result = await analyse(ctx, startedAt, settings);
     log.info("ai analysis completed", { runId: run.id, itemId: run.inventoryItemId, ms: Date.now() - startedAt.getTime(), written: Object.keys(result?.written ?? {}).length, applied: result !== null });
   } catch (err) {
-    if (err instanceof AiDeferred) throw err;
+    if (err instanceof LeaseLost) {
+      log.warn("ai run taken over by another worker", { runId: run.id });
+      throw err;
+    }
+    if (err instanceof JobDeferred) {
+      // waiting (photos, quota, a temporary provider error): the run goes back to the queue, finished stages are kept
+      await requeueRun(run, token, err);
+      throw err;
+    }
     const message = err instanceof AppError || err instanceof ProviderError || err instanceof InvalidAnswerError ? err.message : "שגיאה פנימית בניתוח";
     log.warn("ai analysis failed", { runId: run.id, itemId: run.inventoryItemId, err });
     await markFailed(run, message, startedAt, ctx);
     throw new AiRunFailed(message);
   }
+}
+
+async function requeueRun(run: InventoryAnalysis, token: string, deferred: JobDeferred) {
+  const waiting = deferred instanceof AiDeferred ? "images" : /מכסת|429|מקבילית|דקה/.test(deferred.waitReason) ? "quota" : "retry";
+  const r = await db.inventoryAnalysis.updateMany({
+    where: { id: run.id, lockToken: token },
+    data: { status: "QUEUED", startedAt: null, progress: asJson({ stage: waiting, detail: deferred.waitReason, waitingUntil: new Date(Date.now() + deferred.retryAfterMs).toISOString(), at: new Date().toISOString() }) },
+  });
+  if (r.count) await db.inventoryItem.updateMany({ where: { id: run.inventoryItemId, aiRunId: run.id }, data: { aiStatus: "QUEUED" } });
 }
 
 export async function markFailed(run: InventoryAnalysis, message: string, startedAt: Date, ctx: RunContext | null) {
@@ -631,26 +570,46 @@ async function analyse(ctx: RunContext, startedAt: Date, settings: ResolvedAiSet
   const lib = settings.lib;
   const instructions = buildInstructions(lib, settings.parts);
   const contextHash = createHash("sha256").update(JSON.stringify(context)).digest("hex").slice(0, 16);
-  const toProvider = (imgs: PreparedImage[]) => imgs.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: i.detail }));
-  const common = { instructions, cacheKey: cacheKeyFor(lib, settings.instructionHash), maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS, timeoutMs: cfg.BOOK_AI_TIMEOUT_SECONDS * 1000 };
+  const toProvider = (imgs: PreparedImage[]) => imgs.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: i.detail, width: i.width, height: i.height }));
+  const budgets = budgetsFor(
+    capabilitiesFor(provider.name, provider.model),
+    { maxImagesPerRequest: cfg.BOOK_AI_MAX_IMAGES_PER_REQUEST, maxRequestMb: cfg.BOOK_AI_MAX_REQUEST_MB, maxInputTokens: cfg.BOOK_AI_MAX_INPUT_TOKENS, maxOutputTokens: cfg.BOOK_AI_MAX_OUTPUT_TOKENS },
+    settings.pipeline.budgets,
+  );
+  const tokensOf = (i: PreparedImage) => imageTokens(provider.name, i, cfg.BOOK_AI_OPENAI_DETAIL);
+  const common = { instructions, cacheKey: cacheKeyFor(lib, settings.instructionHash), maxOutputTokens: budgets.maxOutputTokens, timeoutMs: cfg.BOOK_AI_TIMEOUT_SECONDS * 1000, inlineBytes: budgets.inlineBytes };
+  const pipeline = settings.pipeline.enabled;
+  // finished stages of this run, or of a recent failed run with exactly the same input, are not paid for again
+  const photoPrint = await photosFingerprint(item.id);
+  const inputHash = hashOf([contextHash, photoPrint, settings.instructionHash, lib.hash, provider.model, settings.version, settings.reasoning]);
+  const reuseSince = new Date(Date.now() - settings.pipeline.recovery.reuseCheckpointsHours * 3600_000);
+  const failedBefore = settings.pipeline.recovery.reuseCheckpointsHours
+    ? await db.inventoryAnalysis.findFirst({ where: { inventoryItemId: item.id, kind: AI_KIND, status: "FAILED", id: { not: run.id }, createdAt: { gte: reuseSince } }, orderBy: { createdAt: "desc" }, select: { checkpoint: true } })
+    : null;
+  ctx.loadCheckpoint(inputHash, failedBefore?.checkpoint);
+  await db.inventoryAnalysis.update({ where: { id: run.id }, data: { pipelineVersion: pipeline ? 2 : null } });
 
   /**
    * One full pass: prepare the photos, check the budget, call the model (staged when the photos do not fit one request).
    * `manuscript` = zoomed halves on the first pages (small handwriting, signatures, dates), not only on the title page.
    */
   const pass = async (manuscript: boolean, prefix: string) => {
+    await ctx.progress("images", { detail: manuscript ? "הכנה מחדש עם הגדלות לכתב יד" : null });
     const prepared = await prepareImages(run.organizationId, item.id, cfg, { manuscript });
     // preparing the photos takes time: photography re-opened meanwhile means this set is partial - nothing is sent
     await assertPhotosReady(item.id, db, { ignoreSession: (run.input as { auto?: boolean } | null)?.auto === true });
     const skipped = prepared.report.filter((r) => r.status === "skipped").map((r) => ({ label: `${he.category[r.category]} (תמונה ${r.sequence})`, reason: r.reason ?? "" }));
-    const batches = batchImages(prepared.images, cfg.BOOK_AI_MAX_IMAGES_PER_REQUEST, cfg.BOOK_AI_MAX_REQUEST_MB * 1024 * 1024);
-    const [finalImages, ...observationBatches] = batches.length ? batches : [[] as PreparedImage[]];
+    // every photo in ONE request whenever the model's limits allow it; split only when they do not
+    const textTokens = estimateTokens(instructions) + estimateTokens(buildAnalysisText(context, prepared.images, { skipped }));
+    const byteCap = budgets.filesApi ? budgets.maxRequestBytes : budgets.inlineBytes;
+    const batches = batchImages(prepared.images, budgets.maxImages, byteCap, { max: Math.max(2000, budgets.maxInputTokens - textTokens), of: tokensOf });
+    let [finalImages, ...observationBatches] = batches.length ? batches : [[] as PreparedImage[]];
     const sentIn = new Map<string, string[]>();
     const mark = (imgs: PreparedImage[], stage: string) => imgs.forEach((i) => sentIn.set(i.id, [...(sentIn.get(i.id) ?? []), stage]));
 
     // budget check BEFORE sending: examples are never dropped to make a request fit
     const finalText0 = buildAnalysisText(context, finalImages!, { skipped });
-    const estimate = estimateTokens(instructions) + estimateTokens(finalText0) + finalImages!.length * IMAGE_TOKEN_ESTIMATE + (observationBatches.length ? 4000 * observationBatches.length : 0);
+    const estimate = estimateTokens(instructions) + estimateTokens(finalText0) + finalImages!.reduce((n, i) => n + tokensOf(i), 0) + (observationBatches.length ? 4000 * observationBatches.length : 0);
     const inputRecord = {
       context,
       /** the original data the context was built from, and how it was obtained (a partial baseline = a warning in the comparison) */
@@ -680,29 +639,72 @@ async function analyse(ctx: RunContext, startedAt: Date, settings: ResolvedAiSet
         input: asJson(inputRecord),
       },
     });
-    if (estimate > cfg.BOOK_AI_MAX_INPUT_TOKENS) {
-      throw new AppError("VALIDATION", `הבקשה חורגת ממגבלת הטוקנים שהוגדרה (הערכה ${estimate} מתוך ${cfg.BOOK_AI_MAX_INPUT_TOKENS}). אין להשמיט דוגמאות כתיבה: הגדילו את BOOK_AI_MAX_INPUT_TOKENS או צמצמו את ספריית הדוגמאות.`);
+    // near the budget the provider's own count (where it has one) is more reliable than the estimate
+    let measured = estimate;
+    if (provider.countTokens && estimate > budgets.maxInputTokens * 0.6 && finalImages!.length) {
+      measured = await provider.countTokens({ ...common, userText: finalText0, images: toProvider(finalImages!), schemaName: "item_analysis", schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown> }).catch(() => estimate);
+    }
+    if (measured > budgets.maxInputTokens) {
+      throw new AppError("VALIDATION", `הבקשה חורגת ממגבלת הטוקנים שהוגדרה (הערכה ${measured} מתוך ${budgets.maxInputTokens}). אין להשמיט דוגמאות כתיבה: הגדילו את BOOK_AI_MAX_INPUT_TOKENS או צמצמו את ספריית הדוגמאות.`);
     }
 
-    // stage 1 (only with many images): observations for every batch except the first, which goes with the final request
-    const observations: ObservationResult[] = [];
-    for (let b = 0; b < observationBatches.length; b++) {
-      const imgs = observationBatches[b]!;
-      const stage = `${prefix}observe-${b + 1}`;
-      const text = buildObservationText(context, imgs, { index: b + 1, total: observationBatches.length });
-      observations.push(await ctx.call(stage, { ...common, userText: text, images: toProvider(imgs), schemaName: "item_observations", schema: OBSERVATION_JSON_SCHEMA as unknown as Record<string, unknown> }, observationResultZ));
+    // stage 1 (only when one request cannot hold every photo): observations of independent groups, in parallel under the
+    // shared quota; each finished group is kept, so a retry does not look at it again
+    const observe = async (imgs: PreparedImage[], index: number, total: number) => {
+      const stage = `${prefix}observe-${index}`;
+      const text = buildObservationText(context, imgs, { index, total });
+      const out = await ctx.stage(stage, hashOf([inputHash, imgs.map((i) => i.id)]), () =>
+        ctx.call(stage, { ...common, userText: text, images: toProvider(imgs), schemaName: "item_observations", schema: OBSERVATION_JSON_SCHEMA as unknown as Record<string, unknown> }, observationResultZ, { outputCeiling: budgets.outputCeiling }),
+      );
       mark(imgs, stage);
+      return out;
+    };
+    const observations: ObservationResult[] = [];
+    let seen: PreparedImage[] = [];
+    const observeAll = async (groups: PreparedImage[][]) => {
+      const total = observations.length + groups.length;
+      for (let g = 0; g < groups.length; g += 3) {
+        await ctx.progress("understand", { done: seen.filter((i) => !i.zoomOf).length, total: prepared.images.filter((i) => !i.zoomOf).length });
+        const part = groups.slice(g, g + 3);
+        observations.push(...(await Promise.all(part.map((imgs, j) => observe(imgs, observations.length + j + 1, total)))));
+        seen = [...seen, ...part.flat()];
+      }
+    };
+    await observeAll(observationBatches);
+
+    // the final request; when its answer does not fit (or times out), half of its photos move to an observation group
+    let finalText = "";
+    let finalReq;
+    let result: AnalysisResult;
+    for (let split = 0; ; split++) {
+      finalText = seen.length ? buildAnalysisText(context, finalImages!, { skipped, earlierImages: seen.filter((i) => !i.zoomOf), observations }) : finalText0;
+      finalReq = { ...common, userText: finalText, images: toProvider(finalImages!), schemaName: "item_analysis", schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown> };
+      await ctx.progress("understand", { done: seen.filter((i) => !i.zoomOf).length, total: prepared.images.filter((i) => !i.zoomOf).length });
+      const request = finalReq;
+      try {
+        result = await ctx.stage(`${prefix}final`, hashOf([inputHash, finalImages!.map((i) => i.id), seen.map((i) => i.id)]), () => ctx.call(`${prefix}final`, request, analysisResultZ, { outputCeiling: budgets.outputCeiling }));
+        break;
+      } catch (err) {
+        const fulls = finalImages!.filter((i) => !i.zoomOf);
+        if (!(err instanceof ProviderError && (err.kind === "truncated" || err.kind === "timeout")) || split >= 2 || fulls.length < 2) throw err;
+        const moved = new Set(fulls.slice(Math.ceil(fulls.length / 2)).map((i) => i.id));
+        const away = finalImages!.filter((i) => moved.has(i.zoomOf ?? i.id));
+        finalImages = finalImages!.filter((i) => !moved.has(i.zoomOf ?? i.id));
+        log.warn("ai final request too large, splitting", { runId: run.id, kind: err.kind, moved: away.length });
+        await observeAll([away]);
+      }
     }
-    const earlier = observationBatches.flat().filter((i) => !i.zoomOf);
-    const finalText = observationBatches.length ? buildAnalysisText(context, finalImages!, { skipped, earlierImages: earlier, observations }) : finalText0;
-    const finalReq = { ...common, userText: finalText, images: toProvider(finalImages!), schemaName: "item_analysis", schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown> };
-    let result = await ctx.call(`${prefix}final`, finalReq, analysisResultZ);
     // everything a reviewer reads must be Hebrew: an answer that explains in English is asked for once more
     if (englishExplanations(result).length) {
       log.info("ai answer in english, asking again in hebrew", { runId: run.id, texts: englishExplanations(result).length });
-      result = await ctx.call(`${prefix}final-hebrew`, { ...finalReq, userText: finalText + HEBREW_AGAIN }, analysisResultZ);
+      const again = { ...finalReq, userText: finalText + HEBREW_AGAIN };
+      result = await ctx.stage(`${prefix}final-hebrew`, hashOf([inputHash, again.userText]), () => ctx.call(`${prefix}final-hebrew`, again, analysisResultZ, { outputCeiling: budgets.outputCeiling }));
     }
     mark(finalImages!, `${prefix}final`);
+    // no photo is ever left out silently
+    const unsent = prepared.images.filter((i) => !sentIn.has(i.id));
+    if (unsent.length) throw new AppError("INTERNAL", `תמונות לא נשלחו לניתוח (${unsent.map((i) => i.id).join(", ")})`);
+    for (const k of skipped) result.warnings.push(`תמונה לא נשלחה לניתוח: ${k.label} (${k.reason})`);
     inputRecord.images = inputRecord.images.map((i) => ({ ...i, sentIn: i.imageId ? sentIn.get(i.imageId) : undefined }));
     return { prepared, result, observations, inputRecord };
   };
@@ -716,23 +718,51 @@ async function analyse(ctx: RunContext, startedAt: Date, settings: ResolvedAiSet
     try {
       out = await pass(true, "ms-");
     } catch (err) {
-      if (!(err instanceof ProviderError || err instanceof InvalidAnswerError || err instanceof AppError)) throw err;
+      if (err instanceof JobDeferred || err instanceof LeaseLost || !(err instanceof ProviderError || err instanceof InvalidAnswerError || err instanceof AppError)) throw err;
       log.warn("ai manuscript pass failed, keeping the first answer", { runId: run.id, err });
       out.result.warnings.push("סבב הקריאה המוגדלת של כתב היד נכשל. התוצאה מבוססת על הסבב הראשון, וייתכן שחלקים בכתב היד לא נקראו.");
     }
   }
   const { prepared, observations, inputRecord } = out;
-  // stages B-D: focused queries, external research (when enabled and available), then the writing step that uses it.
-  // A research problem never stops the analysis: it is recorded and the photo-based result stands.
-  const result = await researchStage(ctx, settings, { context, instructions, common, result: out.result });
+  // the steps after the photos: external research, past sales, then one composition of text, categories, estimate,
+  // gallery, close-ups and cover brief. A research problem never stops the analysis.
+  let result = out.result;
+  let outputs: PipelineOutputs | null = null;
+  if (pipeline) {
+    const composed = await composeStep({
+      ctx,
+      settings,
+      context,
+      instructions,
+      cacheKey: common.cacheKey,
+      result,
+      sent: prepared.images.map((i) => ({ id: i.id, assetId: i.assetId, zoomOf: i.zoomOf, zoomBox: i.zoomBox })),
+      categoryOfAsset: new Map(prepared.images.map((i) => [i.assetId, he.category[i.category]])),
+    });
+    result = composed.result;
+    outputs = composed.outputs;
+  } else {
+    result = await researchStage(ctx, settings, { context, instructions, common, result });
+  }
   (inputRecord as Record<string, unknown>).research = { enabled: settings.research.enabled, status: ctx.research?.status ?? null, settings: settings.research };
+  const sources = Object.fromEntries(prepared.images.filter((i) => !i.zoomOf).map((i) => [i.id, { assetId: i.assetId, sourceKind: i.source as SourceKind }]));
+  (inputRecord as Record<string, unknown>).sources = sources;
 
+  await ctx.progress("save");
   const extra = { base, inputRecord, imagesFingerprint: prepared.fingerprint, imageIds: new Set(prepared.images.map((i) => i.id)), startedAt, observations };
+  if (outputs) await db.inventoryAnalysis.update({ where: { id: run.id }, data: { outputs: asJson(outputs) } });
   if (run.isReanalysis && compareOnly) {
     await completeWithoutApplying(ctx, item.id, result, extra);
     return null;
   }
-  return applyResult(ctx, item.id, result, extra);
+  const applied = await applyResult(ctx, item.id, result, extra);
+  if (outputs) {
+    // the book is already complete and usable here: the catalog preparation is added to it, part by part
+    const done = await applyOutputs({ organizationId: run.organizationId, itemId: item.id, runId: run.id, outputs, sources, settings: settings.pipeline, imagesFingerprint: prepared.fingerprint, userId: run.createdById });
+    const partial = [...outputs.partial, ...done.problems];
+    await db.inventoryAnalysis.update({ where: { id: run.id }, data: { progress: asJson({ stage: partial.length ? "partial" : "done", detail: partial.join(" · ").slice(0, 600) || null, at: new Date().toISOString() }) } });
+  }
+  return applied;
 }
 
 /** The user text of the writing step after a research: the photo-based identification, the draft and the (untrusted) sources. */
@@ -761,14 +791,11 @@ function researchWriteText(context: ItemContext, result: AnalysisResult, record:
   return lines.join("\n");
 }
 
+/** The earlier flow (pipeline switched off): research, then rewriting the text with it. */
 async function researchStage(ctx: RunContext, settings: ResolvedAiSettings, a: { context: ItemContext; instructions: string; common: { cacheKey: string; maxOutputTokens: number; timeoutMs: number }; result: AnalysisResult }): Promise<AnalysisResult> {
   const { result } = a;
   await ctx.heartbeat();
-  const run = await runResearch({ cfg: settings.cfg, settings: settings.research, identification: identificationFrom(result) });
-  const record = run.record;
-  ctx.research = record;
-  ctx.researchCostUsd += record.costUsd ?? 0;
-  if (record.searches > 0 || record.status === "failed") ctx.calls.push({ stage: "research", images: [], attempt: 1, ok: record.status !== "failed", ms: record.durationMs, error: record.status === "failed" ? (record.reason ?? undefined) : undefined, model: record.model ?? undefined, usage: run.usage ?? undefined });
+  const record = await researchStep(ctx, settings, result);
   if (record.sources.length) {
     try {
       const req = {
@@ -791,7 +818,7 @@ async function researchStage(ctx: RunContext, settings: ResolvedAiSettings, a: {
       for (const c of w.contradictions) if (c.trim() && !record.contradictions.includes(c.trim())) record.contradictions.push(c.trim().slice(0, 500));
       result.requiresReview.push(...w.requiresReview.slice(0, 6));
     } catch (err) {
-      if (!(err instanceof ProviderError || err instanceof InvalidAnswerError || err instanceof AppError)) throw err;
+      if (err instanceof JobDeferred || err instanceof LeaseLost || !(err instanceof ProviderError || err instanceof InvalidAnswerError || err instanceof AppError)) throw err;
       log.warn("ai writing after research failed, keeping the photo-based text", { runId: ctx.run.id, err });
       record.status = "partial";
       record.reason = `כתיבת התיאור לאחר המחקר נכשלה (${err.message.slice(0, 160)}). נשמר התיאור שנכתב מהתמונות.`;
@@ -825,8 +852,8 @@ async function completeWithoutApplying(
   const { run } = ctx;
   const usage = ctx.usageColumns();
   await db.$transaction(async (tx) => {
-    const mine = await tx.$queryRaw<{ status: string; startedAt: Date | null }[]>`SELECT status, "startedAt" FROM "InventoryAnalysis" WHERE id = ${run.id}::uuid FOR UPDATE`;
-    if (mine[0]?.status !== "RUNNING" || mine[0].startedAt?.getTime() !== extra.startedAt.getTime()) throw new AppError("CONFLICT", "הניתוח נלקח על ידי תהליך אחר");
+    const mine = await tx.$queryRaw<{ status: string; lockToken: string | null }[]>`SELECT status, "lockToken" FROM "InventoryAnalysis" WHERE id = ${run.id}::uuid FOR UPDATE`;
+    if (mine[0]?.status !== "RUNNING" || mine[0].lockToken !== ctx.run.lockToken) throw new AppError("CONFLICT", "הניתוח נלקח על ידי תהליך אחר");
     const finishedAt = new Date();
     await tx.inventoryAnalysis.update({
       where: { id: run.id },
@@ -872,8 +899,8 @@ async function applyResult(
   return db.$transaction(
     async (tx) => {
       // still our run? (a worker that was presumed dead may come back: only the claimant that started last may write)
-      const mine = await tx.$queryRaw<{ status: string; startedAt: Date | null }[]>`SELECT status, "startedAt" FROM "InventoryAnalysis" WHERE id = ${run.id}::uuid FOR UPDATE`;
-      if (mine[0]?.status !== "RUNNING" || mine[0].startedAt?.getTime() !== extra.startedAt.getTime()) throw new AppError("CONFLICT", "הניתוח נלקח על ידי תהליך אחר");
+    const mine = await tx.$queryRaw<{ status: string; lockToken: string | null }[]>`SELECT status, "lockToken" FROM "InventoryAnalysis" WHERE id = ${run.id}::uuid FOR UPDATE`;
+    if (mine[0]?.status !== "RUNNING" || mine[0].lockToken !== ctx.run.lockToken) throw new AppError("CONFLICT", "הניתוח נלקח על ידי תהליך אחר");
       await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
       const item = await tx.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
       const current = aiValuesOf(item);
@@ -1053,10 +1080,14 @@ export async function restoreRun(user: UserPrincipal, runId: string) {
 
 /** Runs whose job is gone or finished without them (deleted job, worker bug) are marked FAILED so the button never spins forever. */
 export async function recoverOrphanRuns() {
-  const open = await db.inventoryAnalysis.findMany({ where: { kind: { in: [AI_KIND, REWRITE_KIND] }, status: { in: ["QUEUED", "RUNNING"] }, updatedAt: { lt: new Date(Date.now() - RUN_STALE_MS) } }, take: 50 });
+  // only runs whose job is gone or finished: runs waiting in the queue (quota, photos) never crowd out the lost ones
+  const lost = await db.$queryRaw<{ id: string }[]>`
+    SELECT a.id FROM "InventoryAnalysis" a LEFT JOIN "Job" j ON j.id = a."jobId"
+    WHERE a.kind IN (${AI_KIND}, ${REWRITE_KIND}) AND a.status IN ('QUEUED', 'RUNNING')
+      AND a."updatedAt" < ${new Date(Date.now() - RUN_STALE_MS)} AND (j.id IS NULL OR j.status NOT IN ('QUEUED', 'RUNNING'))
+    ORDER BY a."updatedAt" LIMIT 100`;
+  const open = await db.inventoryAnalysis.findMany({ where: { id: { in: lost.map((l) => l.id) } } });
   for (const r of open) {
-    const job = r.jobId ? await db.job.findUnique({ where: { id: r.jobId }, select: { status: true } }) : null;
-    if (job && (job.status === "QUEUED" || job.status === "RUNNING")) continue;
     await markFailed(r, r.kind === REWRITE_KIND ? "הוספת המידע לא הסתיימה (המשימה ברקע אבדה). אפשר לנסות שוב." : "הניתוח לא הסתיים (המשימה ברקע אבדה). אפשר לנסות שוב.", r.startedAt ?? r.createdAt, null);
   }
 }
@@ -1152,7 +1183,7 @@ export async function applyRun(user: UserPrincipal, runId: string, input: z.infe
   await assertBookCatalogEditable(user, run.inventoryItemId);
   const result = run.result as unknown as AnalysisResult;
   const proposed = proposedValues(result);
-  return db.$transaction(async (tx) => {
+  const done = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${run.inventoryItemId}::uuid FOR UPDATE`;
     const item = await tx.inventoryItem.findUniqueOrThrow({ where: { id: run.inventoryItemId } });
     if (item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING") throw new AppError("CONFLICT", "ניתוח AI פעיל על הפריט. אפשר להחיל אחרי שיסתיים.");
@@ -1188,6 +1219,14 @@ export async function applyRun(user: UserPrincipal, runId: string, input: z.infe
     await audit(user, { action: "ai.applied", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, lotId: lot?.lotId ?? null, data: asJson({ runId: run.id, model: run.model, fields: written, replacedValues: Object.fromEntries(written.map((f) => [f, current[f]])), lotVersion: lot?.descriptionVersion ?? null }) }, tx);
     return { fields: written, lotVersion: lot?.descriptionVersion ?? null };
   });
+  // the same run's categories, estimate, gallery, close-ups and cover proposal come with it (a person's edits are kept)
+  const outputs = run.outputs as unknown as PipelineOutputs | null;
+  if (outputs?.composed) {
+    const input = (run.input ?? {}) as { sources?: Record<string, { assetId: string; sourceKind: SourceKind }>; imagesFingerprint?: string };
+    const settings = await getAiSettings(user.organizationId, run.settingsVersion ?? null);
+    await applyOutputs({ organizationId: user.organizationId, itemId: run.inventoryItemId, runId: run.id, outputs, sources: input.sources ?? {}, settings: settings.pipeline, imagesFingerprint: input.imagesFingerprint ?? null, userId: user.userId });
+  }
+  return done;
 }
 
 /* ───────────────────────── compare two runs ───────────────────────── */
@@ -1337,7 +1376,7 @@ export async function getAiLite(user: UserPrincipal, itemId: string) {
   });
   if (!item) throw notFound("הספר");
   const active = item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING";
-  const run = active && item.aiRunId ? await db.inventoryAnalysis.findUnique({ where: { id: item.aiRunId }, select: { id: true, kind: true, status: true, isReanalysis: true, createdById: true, createdAt: true, startedAt: true } }) : null;
+  const run = active && item.aiRunId ? await db.inventoryAnalysis.findUnique({ where: { id: item.aiRunId }, select: { id: true, kind: true, status: true, isReanalysis: true, createdById: true, createdAt: true, startedAt: true, progress: true } }) : null;
   const by = run?.createdById ? await db.user.findFirst({ where: { id: run.createdById, organizationId: user.organizationId }, select: { name: true } }) : null;
   return {
     aiStatus: item.aiStatus,
@@ -1347,7 +1386,7 @@ export async function getAiLite(user: UserPrincipal, itemId: string) {
     reviewStatus: item.reviewStatus,
     photoStatus: item.photoStatus,
     activity: run
-      ? { runId: run.id, kind: (run.kind === REWRITE_KIND ? "rewrite" : run.isReanalysis ? "reanalysis" : "analysis") as "rewrite" | "reanalysis" | "analysis", status: run.status, requestedBy: by?.name ?? null, requestedById: run.createdById, since: (run.startedAt ?? run.createdAt).toISOString() }
+      ? { runId: run.id, kind: (run.kind === REWRITE_KIND ? "rewrite" : run.isReanalysis ? "reanalysis" : "analysis") as "rewrite" | "reanalysis" | "analysis", status: run.status, requestedBy: by?.name ?? null, requestedById: run.createdById, since: (run.startedAt ?? run.createdAt).toISOString(), progress: (run.progress as unknown as ProgressInfo | null) ?? null }
       : null,
   };
 }

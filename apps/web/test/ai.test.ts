@@ -363,7 +363,7 @@ describe("provider configuration", () => {
 
   it("numeric limits are read from the environment", () => {
     expect(aiConfig({ BOOK_AI_MAX_IMAGES_PER_REQUEST: "4" }).BOOK_AI_MAX_IMAGES_PER_REQUEST).toBe(4);
-    expect(aiConfig({ BOOK_AI_MAX_IMAGES_PER_REQUEST: "" }).BOOK_AI_MAX_IMAGES_PER_REQUEST).toBe(16);
+    expect(aiConfig({ BOOK_AI_MAX_IMAGES_PER_REQUEST: "" }).BOOK_AI_MAX_IMAGES_PER_REQUEST).toBeNull(); // unset = the model's own limit
     expect(() => aiConfig({ BOOK_AI_MAX_IMAGES_PER_REQUEST: "0" })).toThrow();
   });
 });

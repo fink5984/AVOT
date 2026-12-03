@@ -38,6 +38,10 @@ export interface PreparedImage {
   height: number;
   /** OpenAI image detail level */
   detail: "high" | "auto";
+  /** the storage object this version was made from (close-ups are cut from the same file) */
+  sourceKey: string;
+  /** where a zoom sits inside its full image (relative 0..1); null for a full image */
+  zoomBox: { x: number; y: number; w: number; h: number } | null;
 }
 
 export interface ImageReportEntry {
@@ -95,7 +99,7 @@ export async function prepareShot(buffer: Buffer, o: { rotation: number; detail:
   const oriented = await sharp(buffer, { failOn: "error" }).rotate().toBuffer();
   const rotated = o.rotation ? await sharp(oriented).rotate(o.rotation).toBuffer() : oriented;
   const full = await encode(sharp(rotated), o.detail ? cfg.BOOK_AI_DETAIL_MAX_EDGE : cfg.BOOK_AI_IMAGE_MAX_EDGE, cfg.BOOK_AI_JPEG_QUALITY);
-  const zooms: { suffix: "top" | "bottom"; name: string; data: Buffer; width: number; height: number }[] = [];
+  const zooms: { suffix: "top" | "bottom"; name: string; data: Buffer; width: number; height: number; box: { x: number; y: number; w: number; h: number } }[] = [];
   if (o.zoom) {
     const meta = await sharp(rotated).metadata();
     const w = meta.width ?? 0;
@@ -103,7 +107,7 @@ export async function prepareShot(buffer: Buffer, o: { rotation: number; detail:
     if (w >= 600 && h >= 600) {
       const half = Math.round(h * 0.55);
       for (const [suffix, top, name] of [["top", 0, "חלק עליון"], ["bottom", h - half, "חלק תחתון"]] as const) {
-        zooms.push({ suffix, name, ...(await encode(sharp(rotated).extract({ left: 0, top, width: w, height: half }), cfg.BOOK_AI_DETAIL_MAX_EDGE, cfg.BOOK_AI_JPEG_QUALITY)) });
+        zooms.push({ suffix, name, box: { x: 0, y: top / h, w: 1, h: half / h }, ...(await encode(sharp(rotated).extract({ left: 0, top, width: w, height: half }), cfg.BOOK_AI_DETAIL_MAX_EDGE, cfg.BOOK_AI_JPEG_QUALITY)) });
       }
     }
   }
@@ -170,12 +174,12 @@ export async function prepareImages(orgId: string, itemId: string, cfg: AiConfig
         const id = `img-${String(++n).padStart(2, "0")}`;
         const label = `${id} · ${he.category[a.category]} · ${index}/${totals.get(a.category)}`;
         const { full } = shot;
-        images.push({ id, assetId: a.id, category: a.category, label, zoomOf: null, source: c.source, data: full.data, mime: "image/jpeg", width: full.width, height: full.height, detail: detail ? "high" : "auto" });
+        images.push({ id, assetId: a.id, category: a.category, label, zoomOf: null, source: c.source, data: full.data, mime: "image/jpeg", width: full.width, height: full.height, detail: detail ? "high" : "auto", sourceKey: c.key, zoomBox: null });
         const zooms: string[] = [];
         for (const z of shot.zooms) {
           const zid = `${id}-${z.suffix}`;
           zooms.push(zid);
-          images.push({ id: zid, assetId: a.id, category: a.category, label: `${zid} · הגדלה של ${id} (${z.name})`, zoomOf: id, source: c.source, data: z.data, mime: "image/jpeg", width: z.width, height: z.height, detail: "high" });
+          images.push({ id: zid, assetId: a.id, category: a.category, label: `${zid} · הגדלה של ${id} (${z.name})`, zoomOf: id, source: c.source, data: z.data, mime: "image/jpeg", width: z.width, height: z.height, detail: "high", sourceKey: c.key, zoomBox: z.box });
         }
         report.push({ ...base, imageId: id, status: "prepared", source: c.source, zooms: zooms.length ? zooms : undefined, bytes: full.data.length, width: full.width, height: full.height });
         done = true;
@@ -189,8 +193,11 @@ export async function prepareImages(orgId: string, itemId: string, cfg: AiConfig
   return { images, report, fingerprint: fingerprintOf(assets) };
 }
 
-/** Splits images into requests within the image-count and byte limits; a zoom always travels with its full image. */
-export function batchImages(images: PreparedImage[], maxImages: number, maxBytes: number): PreparedImage[][] {
+/**
+ * Splits images into requests within the image-count, byte and token limits; a zoom always travels with its full image.
+ * With limits large enough (the normal case) everything is ONE batch.
+ */
+export function batchImages(images: PreparedImage[], maxImages: number, maxBytes: number, tokens?: { max: number; of: (img: PreparedImage) => number }): PreparedImage[][] {
   const groups: PreparedImage[][] = [];
   for (const img of images) {
     if (img.zoomOf && groups.length && groups[groups.length - 1]!.some((g) => g.id === img.zoomOf)) groups[groups.length - 1]!.push(img);
@@ -199,15 +206,19 @@ export function batchImages(images: PreparedImage[], maxImages: number, maxBytes
   const batches: PreparedImage[][] = [];
   let cur: PreparedImage[] = [];
   let bytes = 0;
+  let used = 0;
   for (const g of groups) {
     const gb = g.reduce((s, i) => s + i.data.length, 0);
-    if (cur.length && (cur.length + g.length > maxImages || bytes + gb > maxBytes)) {
+    const gt = tokens ? g.reduce((s, i) => s + tokens.of(i), 0) : 0;
+    if (cur.length && (cur.length + g.length > maxImages || bytes + gb > maxBytes || (tokens && used + gt > tokens.max))) {
       batches.push(cur);
       cur = [];
       bytes = 0;
+      used = 0;
     }
     cur.push(...g);
     bytes += gb;
+    used += gt;
   }
   if (cur.length) batches.push(cur);
   return batches;

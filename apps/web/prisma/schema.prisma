@@ -242,6 +242,10 @@ enum JobType {
   AI_ANALYZE
   /// "הוספת מידע ותיקון ממוקד ב-AI": a targeted rewrite of the catalog text, applied on the server (see services/ai-analysis.ts)
   AI_REWRITE
+  /// after an approval: match the gallery / crops / design to the APPROVED catalog text (see services/finalizer.ts)
+  CATALOG_FINALIZE
+  /// render one designed cover (preview or final) with the design engine
+  DESIGN_RENDER
 }
 
 enum PrintJobKind {
@@ -485,6 +489,12 @@ model InventoryItem {
   shipmentItems           ShipmentItem[]
   purchases               Purchase[]
   consignorChangeRequests ConsignorChangeRequest[]
+  aiState                 ItemAiState?
+  categories              ItemCategory[]
+  valuations              ItemValuation[]
+  crops                   ItemCrop[]
+  galleryEntries          ItemGalleryEntry[]
+  designs                 ItemDesign[]
 
   @@unique([organizationId, serial])
   @@unique([organizationId, inventoryNumber])
@@ -621,6 +631,17 @@ model InventoryAnalysis {
   research           Json?
   /// the item's detailsVersion when the run was requested (a rewrite is applied only if it is still current)
   baseDetailsVersion Int?
+  /// 2 = the full pipeline (understanding, research, composition, gallery, crops, design); null = the earlier flow
+  pipelineVersion    Int?
+  /// fencing: the claim token of the worker that may write this run
+  lockToken          String?          @db.Uuid
+  /// finished stages (validated provider answers) keyed by stage + input hash: a retry never pays for them again
+  checkpoint         Json?
+  /// the real current stage for the UI { stage, detail, done, total, waitingUntil }
+  progress           Json?
+  /// the AI's own recommendations of this run (highlights, categories, valuation, gallery, crops, design brief).
+  /// Never edited afterwards: what a person changed lives in the item tables
+  outputs            Json?
   createdById        String?          @db.Uuid
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @default(now()) @updatedAt
@@ -987,6 +1008,9 @@ model Lot {
   compositionEvents   LotCompositionEvent[]
   priceEvents         LotPriceEvent[]
   purchases           Purchase[]
+  displayCrops        LotDisplayCrop[]
+  designs             ItemDesign[]
+  valuations          ItemValuation[]
 
   @@unique([catalogId, lotNumber])
   @@index([organizationId])
@@ -1200,6 +1224,8 @@ model PhotoAsset {
   captureSession CaptureSession?   @relation(fields: [captureSessionId], references: [id], onDelete: SetNull)
   files          PhotoFile[]
   lotDisplay     LotDisplayAsset[]
+  crops          ItemCrop[]
+  galleryEntries ItemGalleryEntry[]
 
   @@unique([organizationId, captureId])
   @@index([inventoryItemId, category, deletedAt, sortOrder])
@@ -1348,6 +1374,20 @@ model Job {
   attempts       Int       @default(0)
   runAfter       DateTime  @default(now())
   lockedAt       DateTime?
+  /// scheduling priority (higher first); null = the default of the job type (see jobs/lanes.ts)
+  priority       Int?
+  /// fencing token of the current claim: only its holder may heartbeat or finish the job
+  lockToken      String?   @db.Uuid
+  /// which worker process holds the claim (host:pid:random), for diagnostics
+  lockedBy       String?
+  /// the claim is abandoned when this passes without a heartbeat
+  leaseExpiresAt DateTime?
+  /// start of the latest claim (queue wait and processing time are measured from it)
+  startedAt      DateTime?
+  /// times the job was put back to wait (rate limit, photos not ready) without counting as a failed attempt
+  deferrals      Int       @default(0)
+  /// why a QUEUED job waits (shown in the UI and the monitoring screen)
+  waitReason     String?
   createdById    String?   @db.Uuid
   expiresAt      DateTime?
   createdAt      DateTime  @default(now())
@@ -1831,6 +1871,8 @@ model AiSettings {
   researchMaxCostUsd     Decimal? @db.Decimal(8, 4)
   /// auto = the analysis provider's own web search; openai | gemini = that provider's
   researchProvider       String?
+  /// AI 2.0 settings: limits, concurrency, image policy, market research, gallery and design policy (ai/pipeline-settings.ts)
+  pipeline               Json?
   updatedById            String?  @db.Uuid
   updatedAt              DateTime @default(now()) @updatedAt
 }
@@ -1856,6 +1898,7 @@ model AiSettingsVersion {
   researchMaxCostUsd     Decimal? @db.Decimal(8, 4)
   /// auto = the analysis provider's own web search; openai | gemini = that provider's
   researchProvider       String?
+  pipeline               Json?
   note                   String?
   createdById            String?  @db.Uuid
   createdAt              DateTime @default(now())
@@ -2273,4 +2316,298 @@ model SaleImportTemplate {
   createdAt      DateTime @default(now())
 
   @@unique([organizationId, kind, name])
+}
+
+/**
+ * ─────────────────────────── AI 2.0 ───────────────────────────
+ */
+
+/// Ledger of every provider call (also failed ones): shared rate limiting across instances and the local scripts,
+/// cost caps and the monitoring screen.
+model AiCall {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @db.Uuid
+  /// provider:model:keyfingerprint - one quota
+  limitKey        String
+  provider        String
+  model           String
+  /// stage: observe, final, research, market, compose, patch, finalize, locate ...
+  purpose         String
+  /// interactive | analysis | backfill
+  category        String
+  runId           String?   @db.Uuid
+  jobId           String?   @db.Uuid
+  inventoryItemId String?   @db.Uuid
+  startedAt       DateTime  @default(now())
+  finishedAt      DateTime?
+  /// an unfinished call counts against concurrency only until this
+  leaseUntil      DateTime
+  ok              Boolean?
+  errorKind       String?
+  attempt         Int       @default(1)
+  estimatedTokens Int       @default(0)
+  inputTokens     Int?
+  outputTokens    Int?
+  costUsd         Decimal?  @db.Decimal(12, 6)
+
+  @@index([limitKey, startedAt])
+  @@index([organizationId, startedAt])
+}
+
+/// A quota that asked us to wait (429 / quota exhausted): no new call to it starts before `until`.
+model AiCooldown {
+  limitKey  String   @id
+  until     DateTime
+  reason    String?
+  updatedAt DateTime @default(now()) @updatedAt
+}
+
+/// Content categories (kind CONTENT) and special attributes (kind ATTRIBUTE), managed by an admin. The AI picks only from them.
+model Category {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  kind           String
+  /// stable code of a built-in category (null for one an admin added)
+  code           String?
+  name           String
+  sortOrder      Int      @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  items ItemCategory[]
+
+  @@unique([organizationId, kind, name])
+  @@index([organizationId, kind, sortOrder])
+}
+
+/// A book's categories. At most one primary (partial unique index), so statistics by primary category never count twice.
+model ItemCategory {
+  inventoryItemId String   @db.Uuid
+  categoryId      String   @db.Uuid
+  organizationId  String   @db.Uuid
+  isPrimary       Boolean  @default(false)
+  /// AI | AUTO | MANUAL
+  source          String
+  confidence      String?
+  runId           String?  @db.Uuid
+  createdAt       DateTime @default(now())
+
+  item     InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  category Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([inventoryItemId, categoryId])
+  @@index([organizationId, categoryId])
+}
+
+/// The current AI-prepared catalog state of a book and what a person already decided by hand.
+model ItemAiState {
+  inventoryItemId     String    @id @db.Uuid
+  organizationId      String    @db.Uuid
+  /// the run the recommendations come from
+  runId               String?   @db.Uuid
+  highlight           Json?
+  /// short texts of the designed cover, each anchored to a quote of the catalog text
+  designCopy          Json?
+  /// set when a person edited: the AI never overwrites that part afterwards (until "reset to AI")
+  categoriesTouchedAt DateTime?
+  galleryTouchedAt    DateTime?
+  cropsTouchedAt      DateTime?
+  /// hash of the catalog text the recommendations are based on
+  contentHash         String?
+  imagesFingerprint   String?
+  valuationStale      String?
+  galleryStale        String?
+  designStale         String?
+  /// Catalog Finalizer: PENDING | DONE | NEEDS_ATTENTION | FAILED, for the approved content hash
+  finalizeStatus      String?
+  finalizeHash        String?
+  finalizeNotes       Json?
+  finalizedAt         DateTime?
+  updatedAt           DateTime  @default(now()) @updatedAt
+
+  item InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+}
+
+/// A price estimate (history: a new row per estimate). A recommendation only: the starting price stays the lot's own.
+model ItemValuation {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  inventoryItemId String?  @db.Uuid
+  /// set for the focused estimate of a combined lot
+  lotId           String?  @db.Uuid
+  runId           String?  @db.Uuid
+  /// AI | BACKFILL | LOT
+  source          String
+  /// OK | INSUFFICIENT
+  status          String
+  currency        String   @default("USD")
+  low             Decimal? @db.Decimal(12, 2)
+  high            Decimal? @db.Decimal(12, 2)
+  mid             Decimal? @db.Decimal(12, 2)
+  opening         Decimal? @db.Decimal(12, 2)
+  confidence      String?
+  rationale       String?
+  warning         String?
+  factorsUp       Json?
+  factorsDown     Json?
+  /// comparable sales with their sources and verification state (ai/valuation.ts)
+  comparables     Json?
+  contentHash     String?
+  createdById     String?  @db.Uuid
+  createdAt       DateTime @default(now())
+
+  item InventoryItem? @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  lot  Lot?           @relation(fields: [lotId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryItemId, createdAt])
+  @@index([lotId, createdAt])
+  @@index([organizationId])
+}
+
+/// A close-up cut by the server from a source photo (the source is never modified).
+model ItemCrop {
+  id                String    @id @default(uuid()) @db.Uuid
+  organizationId    String    @db.Uuid
+  inventoryItemId   String    @db.Uuid
+  sourceAssetId     String    @db.Uuid
+  /// which file of the photo the box refers to: processed | original | preview
+  sourceKind        String
+  /// version of that file when the box was made: a changed photo marks the crop stale
+  sourceFingerprint String
+  findingKey        String?
+  kind              String
+  /// {x,y,w,h} relative 0..1, origin top-left of the source AFTER EXIF orientation and the photo's view rotation
+  box               Json
+  aiBox             Json?
+  caption           String?
+  reason            String?
+  confidence        String?
+  forGallery        Boolean   @default(true)
+  forDesign         Boolean   @default(false)
+  storageKey        String
+  thumbKey          String
+  width             Int
+  height            Int
+  lowResolution     Boolean   @default(false)
+  /// AI | MANUAL
+  source            String
+  runId             String?   @db.Uuid
+  removedAt         DateTime?
+  createdById       String?   @db.Uuid
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now()) @updatedAt
+
+  item           InventoryItem      @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  sourceAsset    PhotoAsset         @relation(fields: [sourceAssetId], references: [id], onDelete: Cascade)
+  galleryEntries ItemGalleryEntry[]
+  lotDisplay     LotDisplayCrop[]
+
+  @@index([inventoryItemId, removedAt])
+  @@index([sourceAssetId])
+}
+
+/// The catalog gallery recommendation / choice of a book: one row per photo or crop it considered.
+model ItemGalleryEntry {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  inventoryItemId String   @db.Uuid
+  assetId         String?  @db.Uuid
+  cropId          String?  @db.Uuid
+  selected        Boolean  @default(false)
+  sortOrder       Int      @default(0)
+  isMain          Boolean  @default(false)
+  aiSelected      Boolean  @default(false)
+  aiSortOrder     Int?
+  aiMain          Boolean  @default(false)
+  reason          String?
+  /// findings / claims this picture proves: [{key,label}]
+  evidenceFor     Json?
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  item  InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  asset PhotoAsset?   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  crop  ItemCrop?     @relation(fields: [cropId], references: [id], onDelete: Cascade)
+
+  @@unique([inventoryItemId, assetId])
+  @@unique([inventoryItemId, cropId])
+}
+
+/// Per-catalog presentation of a close-up (order / hidden), like LotDisplayAsset for photos.
+model LotDisplayCrop {
+  lotId     String  @db.Uuid
+  cropId    String  @db.Uuid
+  sortOrder Int?
+  hidden    Boolean @default(false)
+
+  lot  Lot      @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  crop ItemCrop @relation(fields: [cropId], references: [id], onDelete: Cascade)
+
+  @@id([lotId, cropId])
+}
+
+/// The designed cover of a book (lotId null) or of its lot in a catalog (partial unique indexes in the migration).
+model ItemDesign {
+  id                     String    @id @default(uuid()) @db.Uuid
+  organizationId         String    @db.Uuid
+  inventoryItemId        String    @db.Uuid
+  lotId                  String?   @db.Uuid
+  /// validated layout plan (design/plan-schema.ts): placement only, never the texts
+  plan                   Json
+  aiPlan                 Json?
+  /// AI | AUTO | MANUAL
+  planSource             String
+  /// texts the plan shows (verified against the catalog text before every render)
+  copy                   Json?
+  /// PREVIEW | PENDING | READY | STALE | BLOCKED | FAILED
+  status                 String
+  /// hash of the approved catalog text the final image was made from
+  contentHash            String?
+  inputHash              String?
+  assetVersions          Json?
+  engineVersion          String?
+  profile                String?
+  previewKey             String?
+  finalKey               String?
+  width                  Int?
+  height                 Int?
+  renderedAt             DateTime?
+  error                  String?
+  warnings               Json?
+  lotCompositionVersion  Int?
+  /// chosen "use the plain main photo" instead of a designed cover
+  plainChosen            Boolean   @default(false)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @default(now()) @updatedAt
+
+  item    InventoryItem      @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  lot     Lot?               @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  renders ItemDesignRender[]
+
+  @@index([inventoryItemId])
+  @@index([lotId])
+  @@index([organizationId, status])
+}
+
+/// History of final images: never overwritten.
+model ItemDesignRender {
+  id            String   @id @default(uuid()) @db.Uuid
+  designId      String   @db.Uuid
+  plan          Json
+  copy          Json?
+  contentHash   String?
+  assetVersions Json?
+  engineVersion String?
+  profile       String?
+  storageKey    String
+  width         Int
+  height        Int
+  createdById   String?  @db.Uuid
+  createdAt     DateTime @default(now())
+
+  design ItemDesign @relation(fields: [designId], references: [id], onDelete: Cascade)
+
+  @@index([designId, createdAt])
 }

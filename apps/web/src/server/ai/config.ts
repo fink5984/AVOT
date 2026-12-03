@@ -16,6 +16,14 @@ const int = (def: number, min: number, max: number) =>
     .transform((v) => (v === undefined || v.trim() === "" ? def : Number(v)))
     .pipe(z.number().int().min(min).max(max));
 
+/** unset = decided by the model's capabilities (ai/capabilities.ts); set = an explicit override */
+const optInt = (min: number, max: number) =>
+  z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? null : Number(v)))
+    .pipe(z.number().int().min(min).max(max).nullable());
+
 const schema = z.object({
   BOOK_AI_PROVIDER: z.enum(["openai", "gemini"]).default("openai"),
   OPENAI_API_KEY: z.string().optional(),
@@ -39,10 +47,10 @@ const schema = z.object({
   /** Gemini 3 thinking level (minimal | low | medium | high); empty = the model's default */
   BOOK_AI_GEMINI_THINKING: z.string().trim().optional(),
   BOOK_AI_GEMINI_BASE_URL: z.string().url().default("https://generativelanguage.googleapis.com/v1beta"),
-  /** images in one provider request; more images are analysed in stages (see services/ai-analysis.ts) */
-  BOOK_AI_MAX_IMAGES_PER_REQUEST: int(16, 1, 100),
-  /** total image bytes (after preparation) in one request */
-  BOOK_AI_MAX_REQUEST_MB: int(14, 1, 45),
+  /** images in one provider request (default: the model's limit); more images are analysed in stages */
+  BOOK_AI_MAX_IMAGES_PER_REQUEST: optInt(1, 3000),
+  /** total image bytes (after preparation) in one request (default: the model's limit) */
+  BOOK_AI_MAX_REQUEST_MB: optInt(1, 512),
   /** long edge of an ordinary image sent to the model */
   BOOK_AI_IMAGE_MAX_EDGE: int(1600, 512, 4096),
   /** long edge of title pages and their zoomed halves (small text, signatures) */
@@ -52,10 +60,11 @@ const schema = z.object({
   /** manuscripts / handwritten letters / documents: how many photos get the detail size and zoomed halves (0 disables) */
   BOOK_AI_MANUSCRIPT_ZOOM_PAGES: int(6, 0, 20),
   BOOK_AI_JPEG_QUALITY: int(82, 50, 95),
-  BOOK_AI_MAX_OUTPUT_TOKENS: int(16000, 1000, 64000),
+  /** default: 64,000 where the model supports it */
+  BOOK_AI_MAX_OUTPUT_TOKENS: optInt(1000, 128000),
   BOOK_AI_TIMEOUT_SECONDS: int(240, 20, 900),
-  /** whole-request token budget (instructions + examples + item + images, estimated before sending) */
-  BOOK_AI_MAX_INPUT_TOKENS: int(200000, 8000, 2000000),
+  /** whole-request token budget (instructions + examples + item + images, estimated before sending); default: from the model */
+  BOOK_AI_MAX_INPUT_TOKENS: optInt(8000, 2000000),
   /**
    * Price overrides, USD per 1M tokens, JSON: {"gpt-5.4-mini":{"input":0.75,"cachedInput":0.075,"output":4.5}}.
    * Merged over the built-in table in pricing.ts.

@@ -1,0 +1,256 @@
+/*
+ * The approved catalog headline and description are the ONLY source of truth for the texts on a designed cover. The
+ * bibliographic fields are not: editors often correct a year or a name only inside the catalog text.
+ *
+ * Every text a design shows is checked here against that catalog text, deterministically; what cannot be confirmed is
+ * left out (never shown), and flagged so a focused AI check can offer a new, again verified, value.
+ * Pure: unit tested.
+ */
+import { createHash } from "node:crypto";
+import { BADGE_CODES, designCopySchema, emptyCopy, type BadgeCode, type DesignCopy } from "./types";
+
+/** Same text for comparison: no niqqud / cantillation, quote marks unified away, punctuation to spaces. */
+export function normalizeHebrew(s: string | null | undefined): string {
+  return String(s ?? "")
+    .normalize("NFC")
+    .replace(/[֑-ֽֿ-ׇ]/g, "")
+    .replace(/["'`״׳“”‘’„]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+export const contentHashOf = (headline: string | null | undefined, description: string | null | undefined) =>
+  createHash("sha256").update(`${(headline ?? "").trim()}\u0000${(description ?? "").replace(/\r\n?/g, "\n").trim()}`).digest("hex").slice(0, 24);
+
+/** one-letter prefixes a Hebrew word may carry (ו, ה, ב, ל, מ, ש, כ, ד - up to three) */
+const PREFIX = "[והבלמשכד]{0,3}";
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The value appears in the text as a phrase (its first word may carry a prefix: "בזולקווא"). */
+export function containsPhrase(text: string, value: string): boolean {
+  const v = normalizeHebrew(value);
+  if (!v) return false;
+  const t = normalizeHebrew(text);
+  return new RegExp(`(?<![\\p{L}\\p{N}])${PREFIX}${escapeRe(v)}(?![\\p{L}\\p{N}])`, "u").test(t);
+}
+
+const STOP = new Set(["של", "עם", "על", "את", "מאת", "או", "גם", "כל", "זה", "the", "of", "and", "with"]);
+const stem = (w: string) => (w.length > 3 ? w.replace(/(ות|ים|ה|ת)$/, "") : w);
+
+/** Every content word of the value appears somewhere in the text (prefixes and simple endings ignored). */
+export function wordsSupported(text: string, value: string): boolean {
+  const have = normalizeHebrew(text).split(" ");
+  const stems = new Set<string>();
+  for (const w of have) {
+    stems.add(stem(w));
+    for (let i = 1; i <= 3 && i < w.length - 1; i++) if (new RegExp(`^${PREFIX}$`).test(w.slice(0, i))) stems.add(stem(w.slice(i)));
+  }
+  const want = normalizeHebrew(value).split(" ").filter((w) => w && !STOP.has(w));
+  return want.length > 0 && want.every((w) => stems.has(stem(w)) || stems.has(stem(w.replace(/^[והבל]/, ""))));
+}
+
+/* ───────────── years ───────────── */
+
+const GEMATRIA: Record<string, number> = { א: 1, ב: 2, ג: 3, ד: 4, ה: 5, ו: 6, ז: 7, ח: 8, ט: 9, י: 10, כ: 20, ך: 20, ל: 30, מ: 40, ם: 40, נ: 50, ן: 50, ס: 60, ע: 70, פ: 80, ף: 80, צ: 90, ץ: 90, ק: 100, ר: 200, ש: 300, ת: 400 };
+
+export interface YearMention {
+  /** the text as written */
+  raw: string;
+  /** civil years it may stand for */
+  civil: number[];
+  hebrew: boolean;
+  index: number;
+}
+
+/** Year mentions of a text: civil (1400-2099) and Hebrew written with gershayim (תקע"ב, ה'תר"ח). */
+export function yearsIn(text: string): YearMention[] {
+  const out: YearMention[] = [];
+  for (const m of text.matchAll(/(?<![\d.,])(1[4-9]\d\d|20\d\d)(?![\d]|[.,]\d)/g)) out.push({ raw: m[0], civil: [Number(m[0])], hebrew: false, index: m.index });
+  for (const m of text.matchAll(/(?<![א-ת])(?:ה['׳])?([ת][א-ת]{0,4}["״][א-ת])(?![א-ת])/g)) {
+    const value = [...m[1]!.replace(/["״]/g, "")].reduce((s, c) => s + (GEMATRIA[c] ?? 0), 0);
+    // 5400-5799 = 1640-2039; a Hebrew year starts in the autumn of the civil year before
+    if (value >= 400 && value <= 800) out.push({ raw: m[0], civil: [value + 5000 - 3761, value + 5000 - 3760], hebrew: true, index: m.index });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+export const sameYear = (a: YearMention, b: YearMention) => a.civil.some((y) => b.civil.includes(y));
+
+/** The headline states a year that the description contradicts: no year can be shown until a person resolves it. */
+export function yearConflict(headline: string, description: string): boolean {
+  const h = yearsIn(headline);
+  const d = yearsIn(description);
+  return h.length > 0 && d.length > 0 && h.every((x) => !d.some((y) => sameYear(x, y)));
+}
+
+/* ───────────── badges ───────────── */
+
+const BADGE_TRIGGERS: Record<BadgeCode, RegExp> = {
+  FIRST_EDITION: /(מהדורה ראשונה|דפוס ראשון|מהדורת? בכורה|הדפסה ראשונה)/,
+  SIGNATURE: /(?<![א-ת])[והבלמשכד]{0,3}(חתימת|חתימה|חתום|חתימות)(?![א-ת])/,
+  DEDICATION: /(?<![א-ת])[והבלמשכד]{0,3}(הקדשה|הקדשת|הקדשות)(?![א-ת])/,
+  GLOSSES: /(?<![א-ת])[והבלמשכד]{0,3}(הגהות|הגהה) (בכתב יד|בכתי"ק|בכתי|בכתב-יד)/,
+  STAMP: /(?<![א-ת])[והבלמשכד]{0,3}(חותמת|חותמות)(?![א-ת])/,
+  MANUSCRIPT: /(?<![א-ת])[והבלמשכד]{0,3}(כתב יד|כתב-יד)(?![א-ת])/,
+  RARE: /(?<![א-ת])[והבלמשכד]{0,3}(נדיר|נדירה|נדירים)(?![א-ת])/,
+  ERETZ_ISRAEL: /(דפוסי? ארץ ישראל|נדפס (בירושלים|בצפת|בטבריה|ביפו)|דפוס (ירושלים|צפת))/,
+  TWO_WORKS: /(שני (חיבורים|ספרים)|2 (חיבורים|ספרים))/,
+  SET: /(?<![א-ת])[הב]?(סט|סדרה שלמה)(?![א-ת])/,
+};
+const NEGATION = /(?<![א-ת])(אין|ללא|בלי|לא|אינו|אינה|חסר|חסרה|ספק|אולי|כנראה|ייתכן|מיוחסת? ל)(?![א-ת])[^.\n]{0,24}$/;
+
+/** The catalog text states the badge as a fact (not negated, not hedged). */
+export function badgeSupported(badge: BadgeCode, text: string): boolean {
+  const re = new RegExp(BADGE_TRIGGERS[badge].source, "g");
+  for (const m of text.matchAll(re)) {
+    // "מכתב יד ..." is a letter, not a manuscript
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    if (!NEGATION.test(before)) return true;
+  }
+  return false;
+}
+
+/* ───────────── verification ───────────── */
+
+export interface CopyIssue {
+  field: string;
+  value: string;
+  reason: string;
+  action: "removed" | "replaced";
+}
+
+export interface VerifiedCopy {
+  copy: DesignCopy;
+  issues: CopyIssue[];
+  /** a material text had to be removed: a focused AI check of the approved text may offer a new one */
+  needsRefresh: boolean;
+}
+
+const firstWords = (s: string, n: number) => s.split(/[,.:;|]| - | – /)[0]!.trim().split(/\s+/).slice(0, n).join(" ");
+
+export interface CatalogText {
+  headline: string;
+  description: string;
+  /** the book's name (a fallback for the title only when the catalog text contains it) */
+  bookTitle?: string | null;
+}
+
+export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
+  const parsed = designCopySchema.safeParse(raw);
+  const source = parsed.success ? parsed.data : emptyCopy("");
+  const headline = text.headline ?? "";
+  const full = `${headline}\n${text.description ?? ""}`;
+  const quoteOk = (field: string) => {
+    const q = source.quotes[field];
+    return !!q && normalizeHebrew(q).length >= 2 && normalizeHebrew(full).includes(normalizeHebrew(q));
+  };
+  const issues: CopyIssue[] = [];
+  let needsRefresh = false;
+  const drop = (field: string, value: string, reason: string, material = true) => {
+    issues.push({ field, value, reason, action: "removed" });
+    if (material) needsRefresh = true;
+    return null;
+  };
+  const copy: DesignCopy = { ...source, captions: {}, badges: [], quotes: {} };
+
+  // title: a phrase of the approved text; else the book's name if the text has it; else the headline's opening words
+  if (source.titleHe && containsPhrase(full, source.titleHe)) copy.titleHe = source.titleHe;
+  else {
+    const fallback = text.bookTitle && containsPhrase(full, text.bookTitle) ? text.bookTitle : firstWords(headline || text.description, 5);
+    if (source.titleHe) {
+      issues.push({ field: "titleHe", value: source.titleHe, reason: "השם אינו מופיע בכותרת ובתיאור המאושרים", action: "replaced" });
+      needsRefresh = true;
+    }
+    copy.titleHe = fallback;
+  }
+  const titleKept = copy.titleHe === source.titleHe;
+  copy.titleEn = titleKept ? source.titleEn : null;
+  if (!titleKept && source.titleEn) drop("titleEn", source.titleEn, "תעתיק של שם שהוחלף", false);
+
+  const anchored = (field: "authorHe" | "placeHe" | "subtitleHe", value: string | null) => {
+    if (!value) return null;
+    if (!containsPhrase(full, value)) return drop(field, value, "אינו מופיע בכותרת ובתיאור המאושרים");
+    // the sentence it was read from changed and the headline does not state it: it may no longer be meant this way
+    if (!quoteOk(field) && !containsPhrase(headline, value)) return drop(field, value, "המשפט שעליו התבסס השתנה");
+    copy.quotes[field] = source.quotes[field] ?? value;
+    return value;
+  };
+  copy.authorHe = anchored("authorHe", source.authorHe);
+  copy.placeHe = anchored("placeHe", source.placeHe);
+  copy.subtitleHe = anchored("subtitleHe", source.subtitleHe);
+  copy.subtitleEn = copy.subtitleHe === source.subtitleHe && source.subtitleHe ? source.subtitleEn : null;
+  copy.placeEn = copy.placeHe && copy.placeHe === source.placeHe ? source.placeEn : null;
+
+  // years: the same year must still be stated, unambiguously
+  const conflict = yearConflict(headline, text.description ?? "");
+  const stated = yearsIn(full);
+  const yearValue = (field: "yearHe" | "yearEn", value: string | null) => {
+    if (!value) return null;
+    if (conflict) return drop(field, value, "בכותרת ובתיאור מופיעות שנים סותרות");
+    const mine = yearsIn(value);
+    const found = mine.length ? stated.some((s) => mine.some((m) => sameYear(s, m))) : containsPhrase(full, value);
+    if (!found) return drop(field, value, "השנה אינה מופיעה בכותרת ובתיאור המאושרים");
+    const inHeadline = mine.length ? yearsIn(headline).some((s) => mine.some((m) => sameYear(s, m))) : containsPhrase(headline, value);
+    const others = stated.filter((s) => mine.length && !mine.some((m) => sameYear(s, m)));
+    if (!inHeadline && others.length && !quoteOk("yearHe")) return drop(field, value, "בתיאור מופיעות כמה שנים והמשפט שעליו התבסס השתנה");
+    return value;
+  };
+  copy.yearHe = yearValue("yearHe", source.yearHe);
+  // the civil year must agree with the Hebrew one shown
+  copy.yearEn = yearValue("yearEn", source.yearEn);
+  if (source.yearHe && !copy.yearHe && copy.yearEn) {
+    const he = yearsIn(source.yearHe);
+    if (he.length && yearsIn(copy.yearEn).some((y) => he.some((h) => sameYear(h, y)))) copy.yearEn = drop("yearEn", copy.yearEn, "שייכת לשנה העברית שהוסרה");
+  }
+  if (copy.yearHe) copy.quotes.yearHe = source.quotes.yearHe ?? copy.yearHe;
+
+  if (source.hookHe) {
+    const years = yearsIn(source.hookHe);
+    const yearsFine = years.every((y) => !conflict && stated.some((s) => sameYear(s, y)));
+    // the words themselves must be in the catalog text: a quote alone could be left over from an earlier line
+    if (yearsFine && wordsSupported(full, source.hookHe)) {
+      copy.hookHe = source.hookHe;
+      if (source.quotes.hookHe) copy.quotes.hookHe = source.quotes.hookHe;
+    } else {
+      copy.hookHe = drop("hookHe", source.hookHe, "אינו נתמך בתיאור המאושר");
+    }
+  }
+  copy.hookEn = copy.hookHe && copy.hookHe === source.hookHe ? source.hookEn : null;
+  if (copy.titleHe === source.titleHe && source.quotes.titleHe) copy.quotes.titleHe = source.quotes.titleHe;
+
+  for (const b of source.badges) {
+    if (badgeSupported(b, full)) copy.badges.push(b);
+    else drop("badge", b, "התיאור המאושר אינו קובע זאת");
+  }
+  for (const [key, c] of Object.entries(source.captions)) {
+    const quoteStill = !c.quote || normalizeHebrew(full).includes(normalizeHebrew(c.quote));
+    if (wordsSupported(full, c.he) && quoteStill) copy.captions[key] = c;
+    else if (wordsSupported(headline, c.he)) copy.captions[key] = { ...c, quote: null };
+    else drop(`caption:${key}`, c.he, "הכיתוב אינו נתמך בתיאור המאושר");
+  }
+  return { copy, issues, needsRefresh };
+}
+
+/** A copy made from the catalog text alone (no AI): the name, the year and place when clearly stated, the badges. */
+export function autoCopy(text: CatalogText, fields: { title?: string | null; author?: string | null; printPlace?: string | null } = {}): DesignCopy {
+  const full = `${text.headline}\n${text.description}`;
+  const title = fields.title && containsPhrase(full, fields.title) ? fields.title : firstWords(text.headline || text.description || fields.title || "", 5);
+  const years = yearsIn(full);
+  const year = yearConflict(text.headline, text.description) ? undefined : (yearsIn(text.headline)[0] ?? years[0]);
+  const copy = emptyCopy(title);
+  if (fields.author && containsPhrase(full, fields.author)) copy.authorHe = fields.author;
+  if (fields.printPlace && containsPhrase(full, fields.printPlace)) copy.placeHe = fields.printPlace;
+  if (year) {
+    if (year.hebrew) copy.yearHe = year.raw;
+    else copy.yearEn = year.raw;
+  }
+  copy.badges = BADGE_CODES.filter((b) => badgeSupported(b, full)).slice(0, 2);
+  const sentence = (v: string | null) => (v ? (full.split(/(?<=[.!?])\s+|\n/).find((s) => containsPhrase(s, v) || s.includes(v)) ?? v).slice(0, 300) : null);
+  for (const [k, v] of [["authorHe", copy.authorHe], ["placeHe", copy.placeHe], ["yearHe", copy.yearHe]] as const) {
+    const q = sentence(v);
+    if (q) copy.quotes[k] = q;
+  }
+  return copy;
+}

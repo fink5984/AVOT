@@ -34,4 +34,8 @@ export const keys = {
   /** full-resolution processed image (rotated / background removed / cropped); never overwrites the original */
   processed: (orgId: string, assetId: string, ext: string) => `orgs/${orgId}/processed/${assetId}/book.${ext}`,
   export: (orgId: string, jobId: string) => `orgs/${orgId}/exports/${jobId}.zip`,
+  /** a server-made close-up of a photo (the source is never modified) */
+  crop: (orgId: string, cropId: string, version: number) => `orgs/${orgId}/crops/${cropId}/crop-${version}.jpg`,
+  cropThumb: (orgId: string, cropId: string, version: number) => `orgs/${orgId}/crops/${cropId}/thumb-${version}.webp`,
+  design: (orgId: string, designId: string, name: string) => `orgs/${orgId}/designs/${designId}/${name}.png`,
 };

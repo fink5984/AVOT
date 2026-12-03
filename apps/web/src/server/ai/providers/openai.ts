@@ -68,9 +68,19 @@ export class OpenAiProvider implements AiProvider {
     } catch {
       throw new ProviderError("server", "OpenAI: תשובה שאינה JSON", { requestId });
     }
+    const u = j.usage;
+    const usage = u
+      ? {
+          inputTokens: u.input_tokens ?? 0,
+          cachedInputTokens: u.input_tokens_details?.cached_tokens ?? 0,
+          outputTokens: u.output_tokens ?? 0,
+          reasoningTokens: u.output_tokens_details?.reasoning_tokens ?? 0,
+          extraReasoningTokens: 0,
+        }
+      : null;
     if (j.status === "incomplete") {
       const reason = j.incomplete_details?.reason ?? "unknown";
-      throw new ProviderError(reason === "max_output_tokens" ? "truncated" : "refused", `OpenAI: התשובה נקטעה (${reason})`, { requestId });
+      throw new ProviderError(reason === "max_output_tokens" ? "truncated" : "refused", `OpenAI: התשובה נקטעה (${reason})`, { requestId, usage });
     }
     if (j.status && j.status !== "completed") throw new ProviderError("server", `OpenAI: מצב תשובה ${j.status} ${j.error?.message ?? ""}`, { requestId });
     const parts = (j.output ?? []).filter((o) => o.type === "message").flatMap((o) => o.content ?? []);
@@ -81,18 +91,9 @@ export class OpenAiProvider implements AiProvider {
       .map((p) => p.text ?? "")
       .join("");
     if (!text.trim()) throw new ProviderError("server", "OpenAI: תשובה ריקה", { requestId });
-    const u = j.usage;
     return {
       text,
-      usage: u
-        ? {
-            inputTokens: u.input_tokens ?? 0,
-            cachedInputTokens: u.input_tokens_details?.cached_tokens ?? 0,
-            outputTokens: u.output_tokens ?? 0,
-            reasoningTokens: u.output_tokens_details?.reasoning_tokens ?? 0,
-            extraReasoningTokens: 0,
-          }
-        : null,
+      usage,
       model: j.model ?? this.model,
       requestId,
       finish: j.status ?? "completed",

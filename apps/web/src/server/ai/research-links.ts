@@ -144,6 +144,16 @@ async function check(s: ResearchSource): Promise<ResearchSource> {
   }
 }
 
+/** One safe look at a public page (same rules as the source check); null = not checked (switched off, unsafe, failed). */
+export async function probePage(url: string): Promise<LinkProbe | null> {
+  if (!probeOverride && process.env.BOOK_AI_LINK_CHECK === "off") return null;
+  try {
+    return await (probeOverride ?? realProbe)(url);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Checks the sources (concurrency 3) and returns them updated. A source that was not checked keeps its fields.
  * `citations` is accepted for symmetry with vetting (a later improvement may use the titles); unused today.
