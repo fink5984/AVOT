@@ -1,0 +1,405 @@
+{
+  "provider": "gemini",
+  "model": "gemini-3-flash-preview",
+  "images": {
+    "photos": 8,
+    "sent": 10,
+    "bytes": 1598110
+  },
+  "understanding": {
+    "findings": [
+      {
+        "key": "f1",
+        "kind": "stamp",
+        "transcription": "Fisch Maximilian MEDIAS; מרדכי פיש מעדיאש",
+        "reading": "certain",
+        "attribution": "מרדכי (מקסימיליאן) פיש",
+        "significance": "חותמת בעלים מהעיר מדיאש (Medias) שבטרנסילבניה, רומניה.",
+        "importance": "secondary",
+        "imageIds": [
+          "img-04",
+          "img-06"
+        ]
+      },
+      {
+        "key": "f2",
+        "kind": "handwritten_note",
+        "transcription": "118",
+        "reading": "certain",
+        "attribution": null,
+        "significance": null,
+        "importance": "minor",
+        "imageIds": [
+          "img-03",
+          "img-04",
+          "img-07"
+        ]
+      }
+    ],
+    "regions": [
+      {
+        "key": "c1",
+        "imageId": "img-04",
+        "kind": "stamp",
+        "box": {
+          "x": 0.21,
+          "y": 0.83,
+          "w": 0.25,
+          "h": 0.09
+        }
+      },
+      {
+        "key": "c2",
+        "imageId": "img-04",
+        "kind": "gloss",
+        "box": {
+          "x": 0.16,
+          "y": 0.08,
+          "w": 0.05,
+          "h": 0.04
+        }
+      },
+      {
+        "key": "c3",
+        "imageId": "img-03",
+        "kind": "title_page",
+        "box": {
+          "x": 0.05,
+          "y": 0.05,
+          "w": 0.9,
+          "h": 0.9
+        }
+      },
+      {
+        "key": "c4",
+        "imageId": "img-02",
+        "kind": "title_page",
+        "box": {
+          "x": 0.05,
+          "y": 0.05,
+          "w": 0.9,
+          "h": 0.9
+        }
+      }
+    ],
+    "droppedRegions": [],
+    "images": [
+      {
+        "id": "img-01",
+        "role": "cover",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-02",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-03",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-04",
+        "role": "inner_page",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-05",
+        "role": "inner_page",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-06",
+        "role": "inner_page",
+        "quality": "good",
+        "duplicateOf": "img-04"
+      },
+      {
+        "id": "img-07",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": "img-03"
+      },
+      {
+        "id": "img-08",
+        "role": "inner_page",
+        "quality": "poor",
+        "duplicateOf": null
+      }
+    ]
+  },
+  "market": {
+    "searches": 16,
+    "searched": [
+      "ספר אמונת חכמים שער ההכנה זאלקווא תר\"ח 1848 מכירה פומבית",
+      "\"אמונת חכמים\" \"שער ההכנה\" זולקווא 1848",
+      "\"Amunat Chachamim\" \"Shaar HaHakana\" Zolkiew 1848 sale price",
+      "site:bidspirit.com \"אמונת חכמים\" זאלקווא 1848",
+      "site:bidspirit.com \"אמונת חכמים\" \"שער ההכנה\" 1848",
+      "site:bidspirit.com \"אמונת חכמים\" זאלקווא 1848 מחיר",
+      "site:kedem-auctions.com \"אמונת חכמים\" 1848",
+      "\"שער ההכנה\" זאלקווא 1848 מכירה פומבית",
+      "site:bidspirit.com \"אמונת חכמים\" \"שער ההכנה\" 1848 85",
+      "site:bidspirit.com \"מקורות\" \"אמונת חכמים\" 1848",
+      "site:bidspirit.com \"Mekorot\" \"Amunat Chachamim\" 1848",
+      "\"אמונת חכמים\" \"שער ההכנה\" זולקווא 1848 מחיר מכירה",
+      "site:bidspirit.com \"Mekorot\" \"Amunat Chachamim\" 1848 price",
+      "\"Mekorot Auction 8\" \"Amunat Chachamim\" 1848 price",
+      "\"Mekorot\" \"85\" 1848 \"Shaar HaHakana\"",
+      "\"מקורות\" \"מכירה 8\" \"אמונת חכמים\" 1848"
+    ],
+    "citations": 1,
+    "hostOnly": true,
+    "kept": 1,
+    "dropped": 3,
+    "comparables": [
+      {
+        "id": "c1",
+        "house": "Winner's",
+        "saleName": "מכירה פומבית 132",
+        "lot": "368",
+        "url": "https://winners-auctions.com/he/items/%D7%90%D7%9E%D7%95%D7%A0%D7%AA-%D7%97%D7%9B%D7%9E%D7%99%D7%9D-%D7%90%D7%A8%D7%A6%D7%95%D7%AA-%D7%94%D7%A9%D7%9C%D7%95%D7%9D-%D7%95%D7%A8%D7%99%D7%90%D7%A0%D7%98-%D7%96%D7%90%D7%9C%D7%A7%D7%95%D7%95/",
+        "saleDate": "2021-11-23",
+        "description": "כרך הכולל 'אמונת חכמים' ו'ארצות השלום' למלבי\"ם.",
+        "printYear": "תר\"ח-תרכ\"א",
+        "edition": "[זאלקווא], אחרי תר\"ח",
+        "condition": "מצב טוב, הדבקות במספר דפים, כתמי זמן.",
+        "features": "עותק מיוחס (חתימות הגר\"מ ליפשיץ והגרי\"מ טיקוצ'ינסקי), חסר שער ראשון.",
+        "openingPrice": 10,
+        "hammerPrice": 45,
+        "totalPrice": 56,
+        "currency": "USD",
+        "sold": "sold",
+        "match": "similar_edition",
+        "differences": "כרוך עם ספר אחר (ארצות השלום) וכולל ייחוס רבני משמעותי.",
+        "priceSource": "Auction description",
+        "verification": "site_returned",
+        "verifiedAt": "2026-12-03T11:54:00.907Z"
+      }
+    ]
+  },
+  "composition": {
+    "headline": "אמונת חכמים ושער ההכנה - זאלקווא, תר\"ח [1848]",
+    "description": "כרך המאגד שני חיבורים חשובים שנדפסו יחדיו: ספר אמונת חכמים מאת רבי אביעד שר שלום באזילה, וספר שער ההכנה מאת רבי נפתלי הכהן. זאלקווא, תר\"ח [1848]. דפוס שאול דוב מאיר האפער.\n\nספר אמונת חכמים הוא חיבור הגותי וקבלי משמעותי שחיבר רבי אביעד שר שלום באזילה (ת\"ל בקירוב - תק\"ג), רבה של מנטובה ומגדולי חכמי איטליה. הספר נכתב במטרה להוכיח את קדמות ספר הזוהר וכן להגן על אמיתות חכמת הקבלה מול המפקפקים בה. מהדורה זו נדפסה בעקבות המהדורה הראשונה (מנטובה ת\"ץ), והחיבור נחשב לאחד מספרי היסוד בספרות ההגנה על הקבלה.\n\nספר שער ההכנה כולל צוואות נפלאות המיוחסות לגאון רבי נפתלי הכהן (ת\"ט-תע\"ט), בעל סמיכת חכמים, שכיהן כרב בקהילות פוזנא ופרנקפורט. הספר כולל דברי מוסר והדרכות בעבודת השם.\n\nבראש הספר נדפסה הקדמה ארוכה מאת המביא לבית הדפוס, שמואל פינחס שטיגלער.\n\nבדפי הספר מופיעות חותמות בעלים של מרדכי פיש מעדיאש (Fisch Maximilian Medias), מהעיר מדיאש שבחבל טרנסילבניה, רומניה.\n\nמצב טוב-בינוני. כתמים. בלאי. קרעים קלים בשולי מספר דפים ללא פגיעה בטקסט. כריכה חדשה נאה.",
+    "highlight": {
+      "main": "שני חיבורים קלאסיים בקבלה ומוסר בכרך אחד",
+      "reason": "כרך המאגד את ספר 'אמונת חכמים' להגנת הקבלה ואת 'שער ההכנה' (צוואות רבי נפתלי הכהן), שנדפסו יחדיו בזאלקווא.",
+      "verified": true,
+      "secondary": [
+        "חותמות בעלים מהעיר מדיאש (Medias), טרנסילבניה",
+        "הקדמה ארוכה מאת המביא לבית הדפוס"
+      ],
+      "imageIds": [
+        "img-02",
+        "img-03",
+        "img-04"
+      ]
+    },
+    "categories": {
+      "primary": "קבלה",
+      "secondary": [
+        "מוסר"
+      ],
+      "attributes": [
+        "חותמת בעלות"
+      ],
+      "confidence": "high"
+    },
+    "estimate": {
+      "status": "OK",
+      "currency": "USD",
+      "usableSales": 1,
+      "low": 40,
+      "high": 80,
+      "mid": 60,
+      "opening": 30,
+      "confidence": "low",
+      "rationale": "מבוסס על מכירות קודמות של מהדורות דומות של חיבורים אלו מדפוסי זאלקווא מאמצע המאה ה-19. הימצאות שני חיבורים בכרך אחד מוסיפה לערך, אך מדובר במהדורה נפוצה יחסית.",
+      "warning": "ההערכה נשענת על מכירה מאומתת אחת בלבד.",
+      "factorsUp": [
+        "שני חיבורים קלאסיים בכרך אחד",
+        "חותמות בעלים מזוהות מטרנסילבניה",
+        "כריכה חדשה נאה"
+      ],
+      "factorsDown": [
+        "מצב בינוני הכולל כתמים ובלאי",
+        "מהדורה לא ראשונה"
+      ]
+    },
+    "gallery": {
+      "items": [
+        {
+          "ref": "img-03",
+          "reason": "שער ראשי - אמונת חכמים",
+          "evidenceFor": [
+            "ספר אמונת חכמים",
+            "זאלקווא, תר\"ח [1848]"
+          ]
+        },
+        {
+          "ref": "img-02",
+          "reason": "שער שני - שער ההכנה",
+          "evidenceFor": [
+            "ספר שער ההכנה"
+          ]
+        },
+        {
+          "ref": "img-01",
+          "reason": "כריכה חדשה נאה",
+          "evidenceFor": [
+            "כריכה חדשה נאה"
+          ]
+        },
+        {
+          "ref": "img-04",
+          "reason": "חותמות בעלים והקדמה",
+          "evidenceFor": [
+            "f1",
+            "מרדכי פיש מעדיאש"
+          ]
+        },
+        {
+          "ref": "c1",
+          "reason": "תקריב של חותמת הבעלים",
+          "evidenceFor": [
+            "f1"
+          ]
+        }
+      ],
+      "main": "img-03",
+      "missingEvidence": []
+    },
+    "crops": [
+      {
+        "key": "c1",
+        "forGallery": true,
+        "forDesign": true,
+        "caption": "חותמת מרדכי פיש מעדיאש"
+      },
+      {
+        "key": "c3",
+        "forGallery": false,
+        "forDesign": true,
+        "caption": "שער אמונת חכמים"
+      },
+      {
+        "key": "c4",
+        "forGallery": false,
+        "forDesign": true,
+        "caption": "שער שער ההכנה"
+      }
+    ],
+    "design": {
+      "needed": true,
+      "family": "split",
+      "reason": "הפריט מכיל שני ספרים וחותמת בעלים מעניינת, עיצוב ה-split יאפשר להציג את שני השערים והחותמת בצורה מאוזנת.",
+      "mainImages": [
+        "img-03",
+        "img-02",
+        "img-01"
+      ],
+      "magnify": [
+        {
+          "key": "c1",
+          "shape": "rect",
+          "captionHe": "חותמת בעלים",
+          "captionEn": "Ownership Stamp",
+          "quote": "חותמות בעלים של מרדכי פיש מעדיאש"
+        }
+      ],
+      "copy": {
+        "titleHe": "אמונת חכמים ושער ההכנה",
+        "subtitleHe": "וצוואות נפלאות",
+        "titleEn": "Emunat Chachamim & Sha'ar HaHachana",
+        "subtitleEn": "With Ethical Wills",
+        "authorHe": "רבי אביעד שר שלום באזילה; רבי נפתלי הכהן",
+        "placeHe": "זאלקווא",
+        "placeEn": "Zolkiew",
+        "yearHe": "תר\"ח",
+        "yearEn": "1848",
+        "hookHe": "שני חיבורים קלאסיים בכרך אחד",
+        "hookEn": "Two classic works in one volume",
+        "badges": [
+          "STAMP",
+          "TWO_WORKS"
+        ],
+        "quotes": {
+          "titleHe": "אמונת חכמים ושער ההכנה",
+          "authorHe": "רבי אביעד שר שלום באזילה, וספר שער ההכנה מאת רבי נפתלי הכהן",
+          "placeHe": "זאלקווא",
+          "yearHe": "תר\"ח [1848]",
+          "subtitleHe": "צוואות נפלאות",
+          "hookHe": "כרך המאגד שני חיבורים חשובים שנדפסו יחדיו"
+        }
+      }
+    }
+  },
+  "cover": {
+    "family": "split",
+    "arrangement": "heroPair",
+    "renderMs": 1856,
+    "warnings": [],
+    "droppedTexts": [
+      {
+        "field": "authorHe",
+        "value": "רבי אביעד שר שלום באזילה; רבי נפתלי הכהן",
+        "reason": "אינו מופיע בכותרת ובתיאור המאושרים",
+        "action": "removed"
+      },
+      {
+        "field": "subtitleHe",
+        "value": "וצוואות נפלאות",
+        "reason": "אינו מופיע בכותרת ובתיאור המאושרים",
+        "action": "removed"
+      },
+      {
+        "field": "hookHe",
+        "value": "שני חיבורים קלאסיים בכרך אחד",
+        "reason": "אינו נתמך בתיאור המאושר",
+        "action": "removed"
+      }
+    ]
+  },
+  "calls": [
+    {
+      "stage": "analysis",
+      "ms": 34545,
+      "input": 31872,
+      "output": 4461,
+      "reasoning": 2041,
+      "costUsd": 0.01719
+    },
+    {
+      "stage": "market",
+      "ms": 12336,
+      "input": 798,
+      "output": 1610,
+      "reasoning": 0,
+      "costUsd": 0.229141
+    },
+    {
+      "stage": "composition",
+      "ms": 18840,
+      "input": 23544,
+      "output": 3979,
+      "reasoning": 1623,
+      "costUsd": 0.01559
+    },
+    {
+      "stage": "finalize",
+      "ms": 8678,
+      "input": 1071,
+      "output": 2062,
+      "reasoning": 1715,
+      "costUsd": 0.006722
+    }
+  ],
+  "totalCostUsd": 0.2686,
+  "totalMs": 74399
+}

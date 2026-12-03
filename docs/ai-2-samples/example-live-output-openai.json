@@ -1,0 +1,555 @@
+{
+  "provider": "openai",
+  "model": "gpt-5.4-mini",
+  "images": {
+    "photos": 8,
+    "sent": 10,
+    "bytes": 1598110
+  },
+  "understanding": {
+    "findings": [
+      {
+        "key": "f1",
+        "kind": "other",
+        "transcription": "אמונת החכמים\nשער הכנה",
+        "reading": "certain",
+        "attribution": null,
+        "significance": "הכריכה הקדמית נושאת כיתוב עברי של שם החיבור.",
+        "importance": "main",
+        "imageIds": [
+          "img-01"
+        ]
+      },
+      {
+        "key": "f2",
+        "kind": "other",
+        "transcription": "ספר\nשער הכנה\nוצוואות נפלאות\n... \nSchaar Habachana.\nZolkiew bei Saal Meyerhoffer 1848.",
+        "reading": "certain",
+        "attribution": null,
+        "significance": "שער מודפס עם מקום ושנת דפוס.",
+        "importance": "main",
+        "imageIds": [
+          "img-02"
+        ]
+      },
+      {
+        "key": "f3",
+        "kind": "other",
+        "transcription": "ספר\nאמונת החכמים\nחברו ...\n... Zolkiew bei Saal Meyerhoffer 1848.",
+        "reading": "probable",
+        "attribution": null,
+        "significance": "נראה כשער נוסף לחיבור אחר או למהדורה אחרת באותו כרך.",
+        "importance": "main",
+        "imageIds": [
+          "img-03"
+        ]
+      },
+      {
+        "key": "f4",
+        "kind": "other",
+        "transcription": "שער הכנה\n... Zolkiew bei Saal Meyerhoffer 1848.",
+        "reading": "certain",
+        "attribution": null,
+        "significance": "שכפול של השער הראשון באיכות טובה יותר בחלקו התחתון.",
+        "importance": "secondary",
+        "imageIds": [
+          "img-05"
+        ]
+      }
+    ],
+    "regions": [
+      {
+        "key": "c1",
+        "imageId": "img-01",
+        "kind": "other",
+        "box": {
+          "x": 0.3,
+          "y": 0.18,
+          "w": 0.42,
+          "h": 0.28
+        }
+      },
+      {
+        "key": "c2",
+        "imageId": "img-02",
+        "kind": "other",
+        "box": {
+          "x": 0.14,
+          "y": 0.08,
+          "w": 0.74,
+          "h": 0.84
+        }
+      },
+      {
+        "key": "c3",
+        "imageId": "img-03",
+        "kind": "other",
+        "box": {
+          "x": 0.12,
+          "y": 0.05,
+          "w": 0.78,
+          "h": 0.88
+        }
+      },
+      {
+        "key": "c4",
+        "imageId": "img-05",
+        "kind": "other",
+        "box": {
+          "x": 0.1,
+          "y": 0.05,
+          "w": 0.45,
+          "h": 0.85
+        }
+      },
+      {
+        "key": "c5",
+        "imageId": "img-04",
+        "kind": "damage",
+        "box": {
+          "x": 0.58,
+          "y": 0.2,
+          "w": 0.22,
+          "h": 0.7
+        }
+      }
+    ],
+    "droppedRegions": [],
+    "images": [
+      {
+        "id": "img-01",
+        "role": "cover",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-02",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-03",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-04",
+        "role": "spread",
+        "quality": "good",
+        "duplicateOf": null
+      },
+      {
+        "id": "img-05",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": "img-02"
+      },
+      {
+        "id": "img-06",
+        "role": "spread",
+        "quality": "good",
+        "duplicateOf": "img-04"
+      },
+      {
+        "id": "img-07",
+        "role": "title_page",
+        "quality": "good",
+        "duplicateOf": "img-05"
+      },
+      {
+        "id": "img-08",
+        "role": "inner_page",
+        "quality": "poor",
+        "duplicateOf": null
+      }
+    ]
+  },
+  "citations": [
+    "https://portal.bidspirit.com/ui/catalog/auction/atik-yomin/69902/9?lang=he",
+    "https://il.bidspirit.com/ui/catalog/auction/atik-yomin/69902?lang=ro",
+    "https://il.bidspirit.com/ui/catalog/auction/atik-yomin/69902/9?lang=ro",
+    "https://il.bidspirit.com/ui/catalog/auction/atik-yomin/69902?lang=fr",
+    "https://il.bidspirit.com/ui/lotPage/ateretauctions/source/catalog/auction/79443/lot/18480/view",
+    "https://il.bidspirit.com/ui/catalog/auction/altnoy/67080/11?lang=he",
+    "https://il.bidspirit.com/ui/catalog/auction/masoret/75032?lang=he",
+    "https://il.bidspirit.com/ui/lotPage/refaeli/source/catalog/auction/63362/lot/140600/view",
+    "https://il.bidspirit.com/ui/catalog/auction/taglit2/40848?lang=ar",
+    "https://il.bidspirit.com/ui/lotPage/atik-yomin/source/catalog/auction/69902/lot/20036/canonical?lang=he",
+    "https://bo-kedem.s3.eu-central-1.amazonaws.com/files/PDF/catalog-OL-25.pdf#page=50",
+    "https://il.bidspirit.com/ui/catalog/auction/atik-yomin/69902?lang=fr",
+    "https://abcdocz.com/doc/2607601/catalog-pdf---kedem-auction",
+    "https://doczz.net/doc/6869597/catalog-pdf---kedem-auction",
+    "https://www.halachabrura.org/library/library6.htm",
+    "https://abcdocz.com/doc/2595914/jerusalem---baranovich.org",
+    "https://abcdocz.com/doc/2632444/catalog-pdf---kedem-auction",
+    "https://il.bidspirit.com/ui/catalog/auction/kingdavid/19487/11?lang=en",
+    "https://il.bidspirit.com/ui/catalog/auction/kingdavid/19487/17?lang=en",
+    "https://abcdocz.com/doc/2604135/catalog-pdf---kedem-auction",
+    "https://cars.bidspirit.com/ui/catalog/auction/kedem/4181/4?lang=he",
+    "https://il.bidspirit.com/ui/catalog/auction/tzolmans/38217/2?lang=en",
+    "https://judaica.bidspirit.com/ui/lotPage/atik-yomin/source/catalog/auction/69902/lot/19902/%D7%94%D7%92%D7%94%D7%95%D7%AA-%D7%A2%D7%AA%D7%99",
+    "https://il.bidspirit.com/ui/catalog/auction/qumran/39730/2?lang=he",
+    "https://portal.bidspirit.com/ui/catalog/auction/atik-yomin/69902/9?lang=he",
+    "https://il.bidspirit.com/ui/catalog/auction/atik-yomin/69902?lang=ro",
+    "https://us.bidspirit.com/ui/catalog/auction/prime/9090/4?lang=he",
+    "https://judaica.bidspirit.com/ui/lotPage/kedem/source/catalog/auction/54576/lot/172539/canonical?lang=he",
+    "https://il.bidspirit.com/ui/catalog/auction/atik-yomin/69902?lang=fr",
+    "https://bidspirit-images.global.ssl.fastly.net/taj-art/auctionDocs/218/catalog/taj_catalog1.pdf#page=45",
+    "https://winners-auctions.com/items/%D7%90%D7%9E%D7%95%D7%A0%D7%AA-%D7%97%D7%9B%D7%9E%D7%99%D7%9D-%D7%90%D7%A8%D7%A6%D7%95%D7%AA-%D7%94%D7%A9",
+    "https://www.greenfieldjudaica.com/itemImagesLarge/Zicron%20Aaron%20sale%20catalog%202025-compressed%20%281%29.pdf?srsltid=AfmBOopuL6Ay3P1vQK",
+    "https://judaica.bidspirit.com/ui/lotPage/atik-yomin/source/catalog/auction/69902/lot/19902/%D7%94%D7%92%D7%94%D7%95%D7%AA-%D7%A2%D7%AA%D7%99",
+    "https://www.otzar.org/internetsite/catalogue.pdf#page=89",
+    "https://uk.bidspirit.com/ui/lotPage/meahbemeah/source/catalog/auction/77337/lot/17379/canonical?lang=en",
+    "https://bidspirit-images.global.ssl.fastly.net/moreshetauctionDocs/106/catalog/Catalog_13.pdf#page=130",
+    "https://us.bidspirit.com/ui/lotPage/matmonim/source/catalog/auction/42342/lot/18388/canonical?lang=en",
+    "https://winners-auctions.com/items/%D7%AA%D7%A4%D7%AA%D7%94-%D7%A2%D7%A8%D7%95%D7%9A-%D7%95%D7%A0%D7%A6%D7%99%D7%94-%D7%AA%D7%A2%D7%94-1715-"
+  ],
+  "market": {
+    "searches": 5,
+    "searched": [
+      "site:bidspirit.com \"שער הכנה\" זולקב תרט\"ו",
+      "site:kedem-auctions.com \"שער הכנה\"",
+      "site:genazym.com \"שער הכנה\"",
+      "site:il.bidspirit.com \"שער הכנה\" \"אביעד שר שלום באזילה\"",
+      "\"שער הכנה\" \"זולקווא\" auction",
+      "\"שער הכנה\" \"שער ההכנה\" auction \"1848\"",
+      "site:bidspirit.com \"שער הכנה\" \"אביעד שר שלום באזילה\"",
+      "site:kedem-auctions.com \"אמונת חכמים\" \"זולקווא\"",
+      "site:bidspirit.com \"שער הכנה\" \"Lot\"",
+      "site:kedem-auctions.com \"שער הכנה\" \"lot\"",
+      "site:genazym.com \"שער הכנה\" \"lot\"",
+      "site:bidspirit.com \"אמונת חכמים\" \"זולקווא תר\"",
+      "\"אמונת חכמים\" \"sold\" auction price \"זולקווא\"",
+      "\"אמונת חכמים\" \"Kedem\" price",
+      "\"אמונת חכמים\" \"Bidspirit\" \"$\"",
+      "\"אביעד שר שלום באזילה\" auction price",
+      "\"ספר אמונת חכמים\" \"נמכר\" \"זולקווא\"",
+      "\"אמונת חכמים\" \"מכירה\" \"זולקווא תר\"ח\"",
+      "site:winners-auctions.com \"אמונת חכמים\" \"זולקווא\"",
+      "site:bidspirit.com \"אמונת חכמים\" \"זולקווא תר\"ח\""
+    ],
+    "citations": 38,
+    "hostOnly": false,
+    "kept": 3,
+    "dropped": 0,
+    "comparables": [
+      {
+        "id": "c1",
+        "house": "Bidspirit / עתיק יומין",
+        "saleName": "מכירה 27/4/2026",
+        "lot": "61",
+        "url": "https://judaica.bidspirit.com/ui/lotPage/atik-yomin/source/catalog/auction/69902/lot/19902/%D7%94%D7%92%D7%94%D7%95%D7%AA-%D7%A2%D7%AA%D7%99%D7%A7%D7%95%D7%AA-%D7%A1%D7%A4%D7%A8-%D7%90%D7%9E%D7%95%D7%A0%D7%AA-%D7%97%D7%9B%D7%9E%D7%99%D7%9D?lang=ru",
+        "saleDate": "2026-04-27",
+        "description": "ספר אמונת חכמים מאת רבי אביעד שר שלום באזילה, דפוס זולקווא תר\"ח, עם הגהות עתיקות.",
+        "printYear": "1848",
+        "edition": "זולקווא תר\"ח",
+        "condition": "לא צוין בפירוט הנגיש כאן",
+        "features": "הגהות עתיקות",
+        "openingPrice": null,
+        "hammerPrice": null,
+        "totalPrice": null,
+        "currency": "USD",
+        "sold": "unknown",
+        "match": "same_edition",
+        "differences": "המקור הנגיש אינו מציג מחיר או תוצאת מכירה; ייתכן שמדובר בעותק שונה מהעותק שלנו, ובפרט עם הגהות עתיקות.",
+        "priceSource": "בדף הפריט עצמו מופיע התיאור בלבד; אין מחיר גלוי בקטע הנגיש.",
+        "verification": "link_returned",
+        "verifiedAt": "2026-12-03T11:59:11.416Z"
+      },
+      {
+        "id": "c2",
+        "house": "ווינרס",
+        "saleName": "מכירה פומבית 132, פריט 368",
+        "lot": "368",
+        "url": "https://winners-auctions.com/items/%D7%90%D7%9E%D7%95%D7%A0%D7%AA-%D7%97%D7%9B%D7%9E%D7%99%D7%9D-%D7%90%D7%A8%D7%A6%D7%95%D7%AA-%D7%94%D7%A9%D7%9C%D7%95%D7%9D-%D7%95%D7%A8%D7%99%D7%90%D7%A0%D7%98-%D7%96%D7%90%D7%9C%D7%A7%D7%95/",
+        "saleDate": null,
+        "description": "כרך הכולל את אמונת חכמים עם ספר נוסף, במהדורה/וריאנט מגליציה, כנראה זולקווא-ווארשא, עם ייחוס.",
+        "printYear": "1848-1861",
+        "edition": "זאלקווא-ווארשא?",
+        "condition": "לא צוין בפירוט הנגיש כאן",
+        "features": "עותק מיוחס; כרך משולב עם ספר נוסף",
+        "openingPrice": 10,
+        "hammerPrice": 56,
+        "totalPrice": 56,
+        "currency": "USD",
+        "sold": "sold",
+        "match": "similar_edition",
+        "differences": "לא מדובר בעותק עצמאי של שער הכנה/אמונת חכמים מזולקווא תר\"ח בלבד, אלא בכרך משולב עם ספר נוסף ובו גם ייחוס מיוחד.",
+        "priceSource": "בדף הפריט: מחיר פתיחה, עמלה, ונמכר $56 כולל עמלה.",
+        "verification": "link_returned",
+        "verifiedAt": "2026-12-03T11:59:11.416Z"
+      },
+      {
+        "id": "c3",
+        "house": "Taj Art",
+        "saleName": "קטלוג מכירה (פריט 63)",
+        "lot": "63",
+        "url": "https://bidspirit-images.global.ssl.fastly.net/taj-art/auctionDocs/218/catalog/taj_catalog1.pdf#page=45",
+        "saleDate": null,
+        "description": "אמונת חכמים, מהדורה מוקדמת ממנטובה, עם הדפים הנדירים האחרונים.",
+        "printYear": "1730",
+        "edition": "מנטובה ת\"ץ",
+        "condition": "מצב מצוין; מעט הדבקות בשוליים התחתונות",
+        "features": "כולל שני הדפים האחרונים הנדירים",
+        "openingPrice": null,
+        "hammerPrice": 350,
+        "totalPrice": null,
+        "currency": "USD",
+        "sold": "sold",
+        "match": "similar_item",
+        "differences": "מהדורה קדומה בהרבה ממנטובה ולא דפוס זולקווא תר\"ח; מתאימה להשוואת שוק של אותו חיבור, אך לא של אותה מהדורה.",
+        "priceSource": "בתיאור הקטלוג מופיע מחיר $350.",
+        "verification": "link_returned",
+        "verifiedAt": "2026-12-03T11:59:11.416Z"
+      }
+    ]
+  },
+  "composition": {
+    "headline": "שער הכנה - זולקב, תרט\"ו [1848]",
+    "description": "ספר שער הכנה, עם צוואות נפלאות, מאת רבי אביעד שר שלום באזילה. זולקב, דפוס Saul Meyerhoffer, תרט\"ו [1848].\n\nבכרך שלפנינו נראים שני שערים מודפסים: שער הספר שער הכנה, ובשער נוסף הכותרת אמונת החכמים. בשניהם נדפסה מסגרת דפוס נאה, וכן ציון המקום והשנה בזולקב 1848.\n\nהעותק מצולם בכריכה שחורה מאוחרת יחסית, ועליה כיתוב עברי מוזהב.\n\nמצב בינוני. כתמים ובלאי. קרעים וחסרים בשוליים ובפינות של מספר דפים, כולל קרע אלכסוני ושיקום קרע בדף השער. קמטים וסימני קיפול. כריכה פגומה אך שלמה.",
+    "highlight": {
+      "main": null,
+      "reason": "לא זוהה בפריט מאפיין ייחודי מבוסס מעבר לזיהוי הביבליוגרפי של החיבור והדפוס.",
+      "verified": true,
+      "secondary": [
+        "שני שערים מצולמים",
+        "זולקב תרט\"ו [1848]",
+        "דפוס Saul Meyerhoffer"
+      ],
+      "imageIds": [
+        "img-02",
+        "img-03",
+        "img-05"
+      ]
+    },
+    "categories": {
+      "primary": "מוסר",
+      "secondary": [
+        "קבלה"
+      ],
+      "attributes": [],
+      "confidence": "high"
+    },
+    "estimate": {
+      "status": "INSUFFICIENT",
+      "currency": "USD",
+      "usableSales": 2,
+      "low": null,
+      "high": null,
+      "mid": null,
+      "opening": null,
+      "confidence": null,
+      "rationale": "אין די נתוני שוק מהימנים להשוואה ישירה לעותק זה, ובפרט לא אותרו מכירות מאומתות של אותו כרך באותה מהדורה ובאותו מצב.",
+      "warning": "הנתונים שנמסרו על מכירות קודמות אינם מאומתים דיים ואינם מאפשרים הערכת מחיר מבוססת.",
+      "factorsUp": [
+        "כרך עם שני שערים מצולמים",
+        "דפוס זולקב 1848"
+      ],
+      "factorsDown": [
+        "מצב בינוני עם קרעים וחסרים",
+        "כריכה פגומה"
+      ]
+    },
+    "gallery": {
+      "items": [
+        {
+          "ref": "img-01",
+          "reason": "הכריכה הקדמית עם כיתוב מוזהב; מוכיחה את תיאור הכריכה.",
+          "evidenceFor": [
+            "כריכה שחורה מאוחרת יחסית",
+            "כיתוב עברי מוזהב",
+            "f1"
+          ]
+        },
+        {
+          "ref": "img-02",
+          "reason": "שער הספר שער הכנה עם מקום ושנת הדפוס; הראיה המרכזית לזיהוי הביבליוגרפי.",
+          "evidenceFor": [
+            "שער הכנה",
+            "זולקב",
+            "1848",
+            "f2"
+          ]
+        },
+        {
+          "ref": "img-03",
+          "reason": "שער נוסף עם הכותרת אמונת החכמים; מוכיח את נוכחות החיבור הנוסף בכרך.",
+          "evidenceFor": [
+            "אמונת החכמים",
+            "f3"
+          ]
+        },
+        {
+          "ref": "img-04",
+          "reason": "דף פתוח עם קרע אלכסוני; מוכיח את מצב הפריט.",
+          "evidenceFor": [
+            "קרע אלכסוני בדף"
+          ]
+        },
+        {
+          "ref": "img-07",
+          "reason": "השער לצד דף סמוך ובו שיקום/חיזוק בשוליים; מוכיח את מצב הדפים סביב השער.",
+          "evidenceFor": [
+            "שיקום/חיזוק בשוליים"
+          ]
+        },
+        {
+          "ref": "img-05",
+          "reason": "נוספה כראיה לממצא f4",
+          "evidenceFor": [
+            "f4"
+          ]
+        }
+      ],
+      "main": "img-02",
+      "missingEvidence": [
+        "אין צילום ברור של כל חלקי הכרך או של הקולופון, ולכן לא ניתן לאשר אם אמונת החכמים הוא חיבור נפרד בכרך או חלק פנימי.",
+        "אין תקריב ברור של הכיתוב המוזהב בכריכה."
+      ]
+    },
+    "crops": [
+      {
+        "key": "c1",
+        "forGallery": true,
+        "forDesign": true,
+        "caption": "הכריכה עם כיתוב מוזהב"
+      },
+      {
+        "key": "c2",
+        "forGallery": true,
+        "forDesign": true,
+        "caption": "שער שער הכנה"
+      },
+      {
+        "key": "c3",
+        "forGallery": true,
+        "forDesign": false,
+        "caption": "השער אמונת החכמים"
+      },
+      {
+        "key": "c4",
+        "forGallery": true,
+        "forDesign": false,
+        "caption": "שער עם שוליים משוקמים"
+      },
+      {
+        "key": "c5",
+        "forGallery": true,
+        "forDesign": false,
+        "caption": "קרע אלכסוני בדף"
+      }
+    ],
+    "design": {
+      "needed": true,
+      "family": "dark",
+      "reason": "הכריכה השחורה והניגוד בין שער בהיר לטקסט מודפס מתאימים לעיצוב כהה ומכובד, עם דגש על השער והכריכה.",
+      "mainImages": [
+        "img-02",
+        "img-01"
+      ],
+      "magnify": [
+        {
+          "key": "c2",
+          "shape": "rect",
+          "captionHe": "שער הספר",
+          "captionEn": "Title page",
+          "quote": "שער הכנה"
+        },
+        {
+          "key": "c1",
+          "shape": "rect",
+          "captionHe": "הכריכה המוזהבת",
+          "captionEn": "Gilded cover",
+          "quote": "כריכה שחורה מאוחרת יחסית"
+        },
+        {
+          "key": "c5",
+          "shape": "oval",
+          "captionHe": "קרע בדף",
+          "captionEn": "Tear in page",
+          "quote": "קרע אלכסוני ושיקום קרע בדף השער"
+        }
+      ],
+      "copy": {
+        "titleHe": "שער הכנה",
+        "subtitleHe": "וצוואות נפלאות",
+        "titleEn": "Shaar Hahachana",
+        "subtitleEn": "U-Tzava'ot Nifla'ot",
+        "authorHe": "רבי אביעד שר שלום באזילה",
+        "placeHe": "זולקב",
+        "placeEn": "Zolkiew",
+        "yearHe": "תרט\"ו",
+        "yearEn": "1848",
+        "hookHe": "שני שערים בכרך אחד",
+        "hookEn": "Two title pages in one volume",
+        "badges": [],
+        "quotes": {
+          "titleHe": "שער הכנה",
+          "authorHe": "מאת רבי אביעד שר שלום באזילה",
+          "placeHe": "זולקב, דפוס Saul Meyerhoffer, תרט\"ו [1848]",
+          "yearHe": "תרט\"ו [1848]",
+          "subtitleHe": "עם צוואות נפלאות",
+          "hookHe": "שני שערים בכרך אחד"
+        }
+      }
+    }
+  },
+  "cover": {
+    "family": "dark",
+    "arrangement": "bigsmall",
+    "renderMs": 1782,
+    "warnings": [],
+    "droppedTexts": [
+      {
+        "field": "subtitleHe",
+        "value": "וצוואות נפלאות",
+        "reason": "אינו מופיע בכותרת ובתיאור המאושרים",
+        "action": "removed"
+      },
+      {
+        "field": "hookHe",
+        "value": "שני שערים בכרך אחד",
+        "reason": "אינו נתמך בתיאור המאושר",
+        "action": "removed"
+      }
+    ]
+  },
+  "calls": [
+    {
+      "stage": "analysis",
+      "ms": 21379,
+      "input": 32264,
+      "output": 3888,
+      "reasoning": 1034,
+      "costUsd": 0.02018
+    },
+    {
+      "stage": "market",
+      "ms": 19868,
+      "input": 21520,
+      "output": 1777,
+      "reasoning": 1102,
+      "costUsd": 0.07413700000000001
+    },
+    {
+      "stage": "composition",
+      "ms": 12207,
+      "input": 22574,
+      "output": 2077,
+      "reasoning": 285,
+      "costUsd": 0.012971
+    },
+    {
+      "stage": "finalize",
+      "ms": 5515,
+      "input": 1042,
+      "output": 764,
+      "reasoning": 358,
+      "costUsd": 0.00422
+    }
+  ],
+  "totalCostUsd": 0.1115,
+  "totalMs": 58969
+}

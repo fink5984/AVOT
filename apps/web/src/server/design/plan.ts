@@ -207,11 +207,12 @@ export function makePlan(pictures: PlanPicture[], brief: PlanBrief | null, copy:
   const hasHook = !!copy.hookHe && family !== "plain";
   // a ribbon holds a few words only
   const ribbonWanted = hasHook && copy.hookHe!.length <= 28 && panelSide === "start" && (copy.badges.includes("TWO_WORKS") || copy.badges.includes("SET") || R.chance(0.35));
-  const corners = (ribbonWanted ? ["bottom-outer", "bottom-inner", "top-inner"] : ["bottom-outer", "bottom-inner", "top-outer"]) as (typeof CORNERS)[number][];
-  const start = Math.floor(R.next() * corners.length);
+  // the top of a title page carries the name: close-ups sit at the bottom, a second or third one takes another corner
+  const bottom = R.chance(0.5) ? (["bottom-outer", "bottom-inner"] as const) : (["bottom-inner", "bottom-outer"] as const);
+  const corners: (typeof CORNERS)[number][] = [...bottom, ribbonWanted ? "top-inner" : "top-outer"];
   const mags = family === "plain" ? [] : magnifiers.map((m, i) => {
     const long = m.shape === "rect";
-    return { ref: m.ref, shape: m.shape, corner: corners[(start + i) % corners.length]!, size: Number((long ? R.range(0.3, 0.36) : R.range(0.27, 0.34)).toFixed(3)), caption: !!copy.captions[m.ref.slice(2)], connector: magnifiers.length === 1 && R.chance(0.35), x: null, y: null };
+    return { ref: m.ref, shape: m.shape, corner: corners[i % corners.length]!, size: Number((long ? R.range(0.3, 0.36) : R.range(0.27, 0.34)).toFixed(3)), caption: !!copy.captions[m.ref.slice(2)], connector: magnifiers.length === 1 && R.chance(0.35), x: null, y: null };
   });
   const hook: DesignPlan["hook"] = !hasHook ? "none" : ribbonWanted ? "ribbon" : mags.some((m) => m.caption) ? "kicker" : R.chance(0.5) ? "strip" : "kicker";
   return planSchema.parse({

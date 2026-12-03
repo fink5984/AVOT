@@ -127,6 +127,13 @@ export function ellipsePad(box: Box): Box | null {
   return x >= 0 && y >= 0 && x + w <= 1 && y + h <= 1 ? { x, y, w, h } : null;
 }
 
+/** A box with a little room on every side (kept inside the image), so a letter at the edge is not cut. */
+export function roomyBox(box: Box, margin = 0.16): Box {
+  const x = Math.max(0, box.x - box.w * margin);
+  const y = Math.max(0, box.y - box.h * margin);
+  return { x, y, w: Math.min(1 - x, box.w * (1 + 2 * margin)), h: Math.min(1 - y, box.h * (1 + 2 * margin)) };
+}
+
 /** Loads exactly the referenced pictures of the plan from the organization's storage. Unknown references are refused. */
 export async function loadPictures(organizationId: string, itemIds: string[], plan: DesignPlan): Promise<{ pictures: Map<string, EmbeddedPicture>; versions: Record<string, string> }> {
   const refs = planRefs(plan);
@@ -149,18 +156,19 @@ export async function loadPictures(organizationId: string, itemIds: string[], pl
     pictures.set(`a:${a.id}`, await embed(buffer, false));
     versions[`a:${a.id}`] = sourceFingerprint(a, file.kind);
   }
-  const magnified = new Set(plan.magnifiers.map((m) => m.ref));
+  const magnified = new Map(plan.magnifiers.map((m) => [m.ref, m.shape]));
   for (const c of crops) {
     const ref = `c:${c.id}`;
     let picture: EmbeddedPicture | null = null;
     const box = c.box as unknown as Box;
     if (magnified.has(ref)) {
       // a close-up for a magnifier is cut with room around it, from the source, so the shape never cuts the area itself
-      const grown = ellipsePad(box);
+      const grown = magnified.get(ref) === "rect" ? null : ellipsePad(box);
       const file = sourceFileOf(c.sourceAsset, c.sourceKind as SourceKind);
-      if (grown && file && !c.sourceAsset.deletedAt) {
-        const cut = await cutCrop(await store.getBuffer(file.key), c.sourceAsset.rotation, grown);
-        picture = { ...(await embed(cut.data, true)), padded: true };
+      if (file && !c.sourceAsset.deletedAt) {
+        // no room for the ellipse (or a rectangle): the whole area with a small margin around it
+        const cut = await cutCrop(await store.getBuffer(file.key), c.sourceAsset.rotation, grown ?? roomyBox(box));
+        picture = { ...(await embed(cut.data, true)), padded: !!grown };
       }
     }
     picture ??= await embed(await store.getBuffer(c.storageKey), true);

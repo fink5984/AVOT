@@ -4,6 +4,7 @@
  * book photos. Run explicitly:
  *   $env:BOOK_AI_LIVE="1"; $env:AI2_LIVE_IMAGES="<folder with the photos>"; npx vitest run -c vitest.live.config.ts ai2-live
  *   $env:AI2_LIVE_SEARCH="1"  also runs the real market search      $env:AI2_LIVE_FILES="1"  forces the Gemini Files API
+ *   $env:AI2_LIVE_REPLAY="1"  no provider call: the saved answers of the last run are processed again (free)
  * Results go to .data/ai-live/ai2-<provider>/ (git-ignored).
  */
 import fs from "node:fs";
@@ -46,7 +47,9 @@ describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR)("AI 2.0 live check", () => {
     const budgets = budgetsFor(capabilitiesFor(provider.name, provider.model));
     const log: Record<string, unknown> = { provider: provider.name, model: provider.model };
     const calls: { stage: string; ms: number; input: number; output: number; reasoning: number; costUsd: number | null }[] = [];
+    const replay = !!process.env.AI2_LIVE_REPLAY;
     const run = async (stage: string, req: ProviderRequest): Promise<ProviderResponse> => {
+      if (replay) return { text: fs.readFileSync(path.join(out, `${stage}.raw.json`), "utf8"), usage: null, model: provider.model, requestId: null, finish: "replay" };
       const started = Date.now();
       const res = await provider.generate(req);
       const u = res.usage!;
@@ -90,7 +93,7 @@ describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR)("AI 2.0 live check", () => {
 
     /* real market search (optional) */
     let comparables: Comparable[] = [];
-    if (process.env.AI2_LIVE_SEARCH) {
+    if (process.env.AI2_LIVE_SEARCH && !replay) {
       const p = activeProvider(cfg);
       const started = Date.now();
       const f = result.fields;
@@ -192,7 +195,7 @@ describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR)("AI 2.0 live check", () => {
     log.calls = calls;
     log.totalCostUsd = Number(calls.reduce((s, c) => s + (c.costUsd ?? 0), 0).toFixed(4));
     log.totalMs = calls.reduce((s, c) => s + c.ms, 0);
-    fs.writeFileSync(path.join(out, "report.json"), JSON.stringify(log, null, 2));
+    fs.writeFileSync(path.join(out, replay ? "report-replay.json" : "report.json"), JSON.stringify(log, null, 2));
     process.stdout.write(`LIVE ${provider.name} ${provider.model}: ${calls.map((c) => `${c.stage} ${c.ms}ms ${c.input}/${c.output}tok $${c.costUsd?.toFixed(4)}`).join(" | ")} | total $${log.totalCostUsd}\n`);
     expect(composed.headline).toBeTruthy();
   });
