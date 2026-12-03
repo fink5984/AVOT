@@ -1,0 +1,26 @@
+[
+  {
+    "name": "all-at-once",
+    "photos": 18,
+    "requests": 1,
+    "ms": 30866,
+    "input": 40550,
+    "output": 5436,
+    "costUsd": 0.0366,
+    "findings": 1,
+    "fieldsFound": 9,
+    "imagesDescribed": 18
+  },
+  {
+    "name": "earlier-16-images",
+    "photos": 18,
+    "requests": 2,
+    "ms": 47496,
+    "input": 62314,
+    "output": 8036,
+    "costUsd": 0.037,
+    "findings": 1,
+    "fieldsFound": 8,
+    "imagesDescribed": 7
+  }
+]

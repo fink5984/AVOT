@@ -14,10 +14,10 @@ import { describe, expect, it } from "vitest";
 import { activeProvider, aiConfig } from "@/server/ai/config";
 import { createProvider } from "@/server/ai/providers";
 import type { ProviderRequest, ProviderResponse } from "@/server/ai/providers/types";
-import { buildAnalysisText, buildInstructions, cacheKeyFor, type ItemContext } from "@/server/ai/prompt-builder";
+import { buildAnalysisText, buildInstructions, buildObservationText, cacheKeyFor, type ItemContext } from "@/server/ai/prompt-builder";
 import { loadStyleLibrary } from "@/server/ai/style-examples";
-import { ANALYSIS_JSON_SCHEMA, analysisResultZ, parseAnswer } from "@/server/ai/schema";
-import { prepareShot } from "@/server/ai/images";
+import { ANALYSIS_JSON_SCHEMA, analysisResultZ, OBSERVATION_JSON_SCHEMA, observationResultZ, parseAnswer } from "@/server/ai/schema";
+import { batchImages, prepareShot, type PreparedImage } from "@/server/ai/images";
 import { budgetsFor, capabilitiesFor } from "@/server/ai/capabilities";
 import { cleanComposition, COMPOSITION_RULES, compositionSchema, compositionUserText, compositionZ, designMagnifiers, guardCategories, guardGallery, visualFacts, type CompositionContext, type SentImage } from "@/server/ai/composition";
 import { coerceMarketAnswer, MARKET_JSON_HINT, MARKET_JSON_SCHEMA, MARKET_RULES, comparablesBlock, guardEstimate, marketAnswerZ, vetComparables, type Comparable } from "@/server/ai/valuation";
@@ -198,5 +198,51 @@ describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR)("AI 2.0 live check", () => {
     fs.writeFileSync(path.join(out, replay ? "report-replay.json" : "report.json"), JSON.stringify(log, null, 2));
     process.stdout.write(`LIVE ${provider.name} ${provider.model}: ${calls.map((c) => `${c.stage} ${c.ms}ms ${c.input}/${c.output}tok $${c.costUsd?.toFixed(4)}`).join(" | ")} | total $${log.totalCostUsd}\n`);
     expect(composed.headline).toBeTruthy();
+  });
+});
+
+/*
+ * The same photos in ONE request versus the earlier limits (16 images / 14 MB per request, observations then a final
+ * request). One run of each: an indication, not a statistic.  $env:AI2_LIVE_COMPARE="1"
+ */
+describe.skipIf(!process.env.BOOK_AI_LIVE || !DIR || !process.env.AI2_LIVE_COMPARE)("all photos together vs the earlier split", () => {
+  it("measures requests, tokens, time, cost and what was found", async () => {
+    const cfg = aiConfig();
+    const provider = createProvider(cfg);
+    const budgets = budgetsFor(capabilitiesFor(provider.name, provider.model));
+    const lib = loadStyleLibrary();
+    const instructions = buildInstructions(lib);
+    const context: ItemContext = { itemType: null, title: "ספר ישן", subtitle: null, author: null, printPlace: null, printYear: null, publisher: null, edition: null, extent: null, bibliographicNotes: null, conditionNotes: null, dimensionsMm: null, photographerNotes: null, categoryNotes: [] };
+    const images: PreparedImage[] = [];
+    for (const [i, file] of fs.readdirSync(DIR).filter((f) => /\.(jpe?g|png)$/i.test(f)).sort().entries()) {
+      const isTitle = /title|shaar/i.test(file);
+      const shot = await prepareShot(fs.readFileSync(path.join(DIR, file)), { rotation: 0, detail: isTitle, zoom: false }, cfg);
+      const id = `img-${String(i + 1).padStart(2, "0")}`;
+      images.push({ id, assetId: id, category: isTitle ? "TITLE_PAGE" : "INTERIOR", label: id, zoomOf: null, zoomBox: null, source: "original", sourceKey: file, data: shot.full.data, mime: "image/jpeg", width: shot.full.width, height: shot.full.height, detail: isTitle ? "high" : "auto" });
+    }
+    const common = { instructions, cacheKey: cacheKeyFor(lib, "compare"), maxOutputTokens: budgets.maxOutputTokens, timeoutMs: 300_000, inlineBytes: budgets.inlineBytes };
+    const summary: Record<string, unknown>[] = [];
+    for (const [name, maxImages, maxBytes] of [["all-at-once", budgets.maxImages, budgets.maxRequestBytes], ["earlier-16-images", 16, 14 * 1024 * 1024]] as const) {
+      const [finalImages, ...others] = batchImages(images, maxImages, maxBytes);
+      const started = Date.now();
+      let input = 0;
+      let output = 0;
+      let cost = 0;
+      const call = async (req: ProviderRequest) => {
+        const r = await provider.generate(req);
+        input += r.usage!.inputTokens;
+        output += r.usage!.outputTokens + r.usage!.extraReasoningTokens;
+        cost += computeCost(r.model, r.usage, { usageReported: true }).costUsd ?? 0;
+        return r.text;
+      };
+      const observations = await Promise.all(others.map(async (b, i) => parseAnswer(await call({ ...common, userText: buildObservationText(context, b, { index: i + 1, total: others.length }), images: b, schemaName: "item_observations", schema: OBSERVATION_JSON_SCHEMA as unknown as Record<string, unknown> }), observationResultZ)));
+      const text = others.length ? buildAnalysisText(context, finalImages!, { skipped: [], earlierImages: others.flat(), observations }) : buildAnalysisText(context, finalImages!, { skipped: [] });
+      const result = parseAnswer(await call({ ...common, userText: text, images: finalImages!, schemaName: "item_analysis", schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown> }), analysisResultZ);
+      const row = { name, photos: images.length, requests: 1 + others.length, ms: Date.now() - started, input, output, costUsd: Number(cost.toFixed(4)), findings: result.findings.length, fieldsFound: Object.values(result.fields).filter((f) => f.status === "found").length, imagesDescribed: result.imagesReviewed.length };
+      summary.push(row);
+      process.stdout.write(`COMPARE ${JSON.stringify(row)}\n`);
+    }
+    fs.mkdirSync(path.resolve(process.cwd(), ".data/ai-live"), { recursive: true });
+    fs.writeFileSync(path.resolve(process.cwd(), `.data/ai-live/compare-${provider.name}.json`), JSON.stringify(summary, null, 2));
   });
 });

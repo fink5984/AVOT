@@ -21,6 +21,8 @@ import type { AiConfig } from "./config";
  */
 
 const DISPLAYABLE = new Set(["image/jpeg", "image/png", "image/webp", "image/tiff"]);
+/** photos prepared at once (memory: a 12 MP photo decodes to ~36 MB) */
+const PREPARE_CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.BOOK_AI_PREPARE_CONCURRENCY) || 4));
 
 export interface PreparedImage {
   /** stable id inside the run: img-01, img-01-top … */
@@ -136,25 +138,36 @@ export async function prepareImages(orgId: string, itemId: string, cfg: AiConfig
   let titleZooms = 0;
   let manuscriptZooms = 0;
 
-  for (const a of assets) {
+  // first, in order: which file each photo is read from and what resolution it needs (this must not depend on timing)
+  let firstUsable = true;
+  const plan = assets.map((a) => {
     const index = (perCategory.get(a.category) ?? 0) + 1;
     perCategory.set(a.category, index);
-    const base = { assetId: a.id, category: a.category, sequence: a.sequence };
     const primary = a.files.find((f) => f.role === "PRIMARY" && f.uploadStatus === "VERIFIED" && DISPLAYABLE.has(f.mimeType));
     const candidates: { source: PreparedImage["source"]; key: string }[] = [];
     if ((a.imageState === "DONE" || a.imageState === "NEEDS_REVIEW") && a.processedKey) candidates.push({ source: "processed", key: a.processedKey });
     if (primary) candidates.push({ source: "original", key: primary.storageKey });
     if (a.previewKey) candidates.push({ source: "preview", key: a.previewKey });
-    if (!candidates.length) {
-      const pending = a.files.some((f) => f.role === "PRIMARY" && f.uploadStatus !== "VERIFIED");
-      report.push({ ...base, imageId: null, status: "skipped", reason: pending ? "הקובץ עדיין לא הועלה ואומת" : "אין קובץ תמונה שניתן להציג (למשל RAW בלבד)" });
-      continue;
+    let detail = false;
+    let zoom = false;
+    if (candidates.length) {
+      // without a title-page photo (a poster, letter, document) the first photo is the main page: same detail and zoom
+      const isTitle = hasTitlePage ? a.category === "TITLE_PAGE" : firstUsable;
+      firstUsable = false;
+      const msPage = !!opts.manuscript && manuscriptZooms < cfg.BOOK_AI_MANUSCRIPT_ZOOM_PAGES;
+      detail = isTitle || msPage;
+      zoom = (isTitle && titleZooms < cfg.BOOK_AI_TITLE_ZOOM_PAGES) || msPage;
+      if (isTitle && zoom) titleZooms++;
+      if (msPage) manuscriptZooms++;
     }
+    return { a, index, candidates, detail, zoom };
+  });
 
-    let done = false;
+  // then the heavy part, a few photos at a time (50 large photos one by one take half a minute)
+  const prepareOne = async (p: (typeof plan)[number]) => {
     let lastProblem = "";
     // a missing or unreadable file falls back to the next source of the SAME shot (never to a second copy)
-    for (const c of candidates) {
+    for (const c of p.candidates) {
       let buffer: Buffer;
       try {
         buffer = await store.getBuffer(c.key);
@@ -163,33 +176,47 @@ export async function prepareImages(orgId: string, itemId: string, cfg: AiConfig
         continue;
       }
       try {
-        // without a title-page photo (a poster, letter, document) the first photo is the main page: same detail and zoom
-        const isTitle = hasTitlePage ? a.category === "TITLE_PAGE" : n === 0;
-        const msPage = !!opts.manuscript && manuscriptZooms < cfg.BOOK_AI_MANUSCRIPT_ZOOM_PAGES;
-        const detail = isTitle || msPage;
-        const zoom = (isTitle && titleZooms < cfg.BOOK_AI_TITLE_ZOOM_PAGES) || msPage;
-        const shot = await prepareShot(buffer, { rotation: a.rotation, detail, zoom }, cfg);
-        if (isTitle && zoom) titleZooms++;
-        if (msPage) manuscriptZooms++;
-        const id = `img-${String(++n).padStart(2, "0")}`;
-        const label = `${id} · ${he.category[a.category]} · ${index}/${totals.get(a.category)}`;
-        const { full } = shot;
-        images.push({ id, assetId: a.id, category: a.category, label, zoomOf: null, source: c.source, data: full.data, mime: "image/jpeg", width: full.width, height: full.height, detail: detail ? "high" : "auto", sourceKey: c.key, zoomBox: null });
-        const zooms: string[] = [];
-        for (const z of shot.zooms) {
-          const zid = `${id}-${z.suffix}`;
-          zooms.push(zid);
-          images.push({ id: zid, assetId: a.id, category: a.category, label: `${zid} · הגדלה של ${id} (${z.name})`, zoomOf: id, source: c.source, data: z.data, mime: "image/jpeg", width: z.width, height: z.height, detail: "high", sourceKey: c.key, zoomBox: z.box });
-        }
-        report.push({ ...base, imageId: id, status: "prepared", source: c.source, zooms: zooms.length ? zooms : undefined, bytes: full.data.length, width: full.width, height: full.height });
-        done = true;
-        break;
+        return { shot: await prepareShot(buffer, { rotation: p.a.rotation, detail: p.detail, zoom: p.zoom }, cfg), source: c, problem: "" };
       } catch {
         lastProblem = "קובץ התמונה פגום או בפורמט שאינו נתמך";
       }
     }
-    if (!done) report.push({ ...base, imageId: null, status: "skipped", reason: lastProblem || "לא ניתן להכין את התמונה" });
-  }
+    return { shot: null, source: null, problem: lastProblem || "לא ניתן להכין את התמונה" };
+  };
+  const prepared: Awaited<ReturnType<typeof prepareOne>>[] = new Array(plan.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(PREPARE_CONCURRENCY, plan.length) }, async () => {
+      for (let i = next++; i < plan.length; i = next++) prepared[i] = await prepareOne(plan[i]!);
+    }),
+  );
+
+  // and finally, in order again: ids, labels and the report
+  plan.forEach((p, i) => {
+    const { a, index } = p;
+    const base = { assetId: a.id, category: a.category, sequence: a.sequence };
+    if (!p.candidates.length) {
+      const pending = a.files.some((f) => f.role === "PRIMARY" && f.uploadStatus !== "VERIFIED");
+      report.push({ ...base, imageId: null, status: "skipped", reason: pending ? "הקובץ עדיין לא הועלה ואומת" : "אין קובץ תמונה שניתן להציג (למשל RAW בלבד)" });
+      return;
+    }
+    const { shot, source: c, problem } = prepared[i]!;
+    if (!shot || !c) {
+      report.push({ ...base, imageId: null, status: "skipped", reason: problem });
+      return;
+    }
+    const id = `img-${String(++n).padStart(2, "0")}`;
+    const label = `${id} · ${he.category[a.category]} · ${index}/${totals.get(a.category)}`;
+    const { full } = shot;
+    images.push({ id, assetId: a.id, category: a.category, label, zoomOf: null, source: c.source, data: full.data, mime: "image/jpeg", width: full.width, height: full.height, detail: p.detail ? "high" : "auto", sourceKey: c.key, zoomBox: null });
+    const zooms: string[] = [];
+    for (const z of shot.zooms) {
+      const zid = `${id}-${z.suffix}`;
+      zooms.push(zid);
+      images.push({ id: zid, assetId: a.id, category: a.category, label: `${zid} · הגדלה של ${id} (${z.name})`, zoomOf: id, source: c.source, data: z.data, mime: "image/jpeg", width: z.width, height: z.height, detail: "high", sourceKey: c.key, zoomBox: z.box });
+    }
+    report.push({ ...base, imageId: id, status: "prepared", source: c.source, zooms: zooms.length ? zooms : undefined, bytes: full.data.length, width: full.width, height: full.height });
+  });
   return { images, report, fingerprint: fingerprintOf(assets) };
 }
 
