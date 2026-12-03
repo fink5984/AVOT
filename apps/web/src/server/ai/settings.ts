@@ -331,6 +331,13 @@ export async function saveAiSettings(user: UserPrincipal, raw: unknown, opts: { 
   });
 }
 
+/** Saves only the AI 2.0 settings (pipeline column) as a new version; everything else stays as it is. */
+export async function savePipelineSettings(user: UserPrincipal, pipeline: unknown) {
+  const parsed = pipelineSettingsSchema.parse(pipeline);
+  const row = await db.aiSettings.findUnique({ where: { organizationId: user.organizationId } });
+  return saveAiSettings(user, { ...fromRow(row), pipeline: parsed }, { note: "הגדרות מנוע AI 2.0" });
+}
+
 /** Puts an earlier version back as a NEW version (history is never rewritten). */
 export async function restoreAiSettingsVersion(user: UserPrincipal, version: number) {
   const v = await db.aiSettingsVersion.findUnique({ where: { organizationId_version: { organizationId: user.organizationId, version } } });

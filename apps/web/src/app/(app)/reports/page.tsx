@@ -4,6 +4,7 @@ import { db } from "@/server/db";
 import { isOnline } from "@/server/services/devices";
 import { PageBody, PageHeader, Panel, Progress } from "@/components/ui/misc";
 import { fmt } from "@/i18n";
+import { categoryReport } from "@/server/services/categories";
 
 export const metadata = { title: "דוחות" };
 
@@ -33,6 +34,7 @@ export default async function ReportsPage() {
     }),
     db.device.findMany({ where: { organizationId: org, revokedAt: null } }),
   ]);
+  const categories = await categoryReport(org);
   const users = await db.user.findMany({ where: { id: { in: byUser.map((u) => u.createdById).filter((x): x is string => !!x) } }, select: { id: true, name: true } });
   const count = (catalogId: string, status?: string) => lotStats.filter((s) => s.catalogId === catalogId && (!status || s.status === status)).reduce((a, s) => a + s._count._all, 0);
   const deviceIssues = devices.filter((d) => d.failedUploads > 0 || d.lastError || (!isOnline(d.lastSeenAt) && d.pendingUploads > 0) || (d.freeDiskBytes !== null && Number(d.freeDiskBytes) < 10 * 1024 ** 3));
@@ -81,6 +83,36 @@ export default async function ReportsPage() {
                     </td>
                     <td className="num px-3 py-2">{count(c.id, "NOT_STARTED")}</td>
                     <td className="num px-3 py-2">{fmt.num(photoStats.find((p) => p.catalogId === c.id)?._count._all ?? 0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+
+        {/* every book counts once: by its primary category (a combined lot's sale is split between its books) */}
+        <Panel title="לפי קטגוריה ראשית">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-[13.5px]" data-testid="category-report">
+              <thead>
+                <tr className="border-b border-rule text-[12.5px] text-muted">
+                  {["קטגוריה", "ספרים", "הוצעו למכירה", "נמכרו", "שיעור מכירה", "שווי מכירות ($)", "מחיר ממוצע ($)"].map((h) => (
+                    <th key={h} className="px-4 py-2.5 text-start font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-rule">
+                {categories.map((c) => (
+                  <tr key={c.category}>
+                    <td className="px-4 py-2 font-medium">{c.category}</td>
+                    <td className="num px-4 py-2">{fmt.num(c.items)}</td>
+                    <td className="num px-4 py-2">{fmt.num(c.offered)}</td>
+                    <td className="num px-4 py-2">{fmt.num(c.sold)}</td>
+                    <td className="num px-4 py-2">{c.sellThrough === null ? "-" : `${c.sellThrough}%`}</td>
+                    <td className="num px-4 py-2">{c.salesValue.toLocaleString("en-US")}</td>
+                    <td className="num px-4 py-2">{c.averagePrice === null ? "-" : c.averagePrice.toLocaleString("en-US")}</td>
                   </tr>
                 ))}
               </tbody>

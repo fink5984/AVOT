@@ -369,6 +369,8 @@ export interface InventoryFilters {
   commercialStatuses?: string[];
   physicalStatuses?: string[];
   itemTypes?: string[];
+  /** content categories / special attributes (any of them) */
+  categoryIds?: string[];
   houseIds?: string[];
   catalogIds?: string[];
   /** true = in an active catalog / lot, false = in none */
@@ -493,6 +495,7 @@ function filterClauses(f: InventoryFilters): Prisma.InventoryItemWhereInput[] {
   if (has(f.commercialStatuses)) and.push({ commercialStatus: { in: f.commercialStatuses as never[] } });
   if (has(f.physicalStatuses)) and.push({ physicalStatus: { in: f.physicalStatuses as never[] } });
   if (has(f.itemTypes)) and.push({ itemType: { in: f.itemTypes as never[] } });
+  if (has(f.categoryIds)) and.push({ categories: { some: { categoryId: { in: f.categoryIds as string[] } } } });
   if (has(f.consignorIds)) and.push({ consignorId: { in: f.consignorIds as string[] } });
   if (has(f.houseIds)) and.push({ lotMemberships: { some: { ...activeMembership, lot: { catalog: { auctionHouseId: { in: f.houseIds as string[] } } } } } });
   if (has(f.catalogIds)) and.push({ lotMemberships: { some: { ...activeMembership, lot: { catalogId: { in: f.catalogIds as string[] } } } } });

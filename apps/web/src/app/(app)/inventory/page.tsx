@@ -51,6 +51,7 @@ interface Search {
   col?: string;
   noloc?: string;
   consignors?: string;
+  cats?: string;
   photos?: string;
   notes?: string;
   author?: string;
@@ -86,6 +87,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const canCatalogs = can(user.role, "catalog.view");
   const canConsignors = can(user.role, "consignor.view");
   // what the filter window offers: only things this user may see (catalogs of their houses, consignors if they may open them)
+  const categoryRows = await db.category.findMany({ where: { organizationId: user.organizationId, active: true }, orderBy: [{ kind: "asc" }, { sortOrder: "asc" }], select: { id: true, name: true, kind: true } });
   const [catalogRows, consignorRows, warehouseRows] = await Promise.all([
     canCatalogs ? db.catalog.findMany({ where: { organizationId: user.organizationId, ...catalogScope(user) }, select: { id: true, number: true, name: true, auctionHouse: { select: { name: true } } }, orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }], take: 300 }) : [],
     canConsignors ? db.consignor.findMany({ where: { organizationId: user.organizationId, archivedAt: null }, select: { id: true, name: true }, orderBy: { name: "asc" }, take: 1000 }) : [],
@@ -105,6 +107,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     zoneIds: parseIdList(sp.col),
     noLocation: sp.noloc === "1",
     consignorIds: canConsignors ? parseIdList(sp.consignors) : [],
+    categoryIds: parseIdList(sp.cats),
     hasPhotos: sp.photos === "yes" ? true : sp.photos === "no" ? false : undefined,
     reviewNotes: sp.notes === "open" ? "open" : sp.notes === "none" ? "none" : undefined,
     author: sp.author,
@@ -137,6 +140,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         ] satisfies FilterGroup[])
       : []),
     { kind: "multi", key: "type", label: "סוג פריט", section: "נתוני ספר", options: OPTS(ITEM_TYPES, t.itemType) },
+    ...(categoryRows.length ? ([{ kind: "multi", key: "cats", label: "קטגוריה / מאפיין", section: "נתוני ספר", searchable: true, options: categoryRows.map((c) => ({ value: c.id, label: c.kind === "ATTRIBUTE" ? `מאפיין: ${c.name}` : c.name })) }] satisfies FilterGroup[]) : []),
     { kind: "text", key: "author", label: "מחבר", section: "נתוני ספר", placeholder: "חלק מהשם" },
     { kind: "text", key: "place", label: "מקום הדפסה", section: "נתוני ספר" },
     { kind: "text", key: "year", label: "שנת הדפסה", section: "נתוני ספר", placeholder: "כפי שנרשמה, למשל תר״ח או 1848" },
