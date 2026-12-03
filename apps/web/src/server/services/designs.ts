@@ -417,6 +417,20 @@ export async function markDesignsStale(itemId: string, reason: string) {
   await db.itemDesign.updateMany({ where: { OR: [{ inventoryItemId: itemId }, { lot: { members: { some: { inventoryItemId: itemId, removedAt: null } } } }], status: { in: ["READY", "PENDING"] } }, data: { status: "STALE", error: reason } });
 }
 
+/** A close-up changed: the previews that show it are made again (queued), so nobody looks at an old picture. */
+export async function refreshPreviewsOfCrop(organizationId: string, itemId: string, cropId: string, userId: string | null) {
+  const designs = await db.itemDesign.findMany({ where: { organizationId, OR: [{ inventoryItemId: itemId }, { lot: { members: { some: { inventoryItemId: itemId, removedAt: null } } } }] }, select: { id: true, plan: true } });
+  for (const d of designs) {
+    if (!JSON.stringify(d.plan).includes(`c:${cropId}`)) continue;
+    try {
+      await renderPreview(d.id);
+    } catch (err) {
+      log.warn("preview refresh failed", { designId: d.id, err });
+      await enqueueJob({ organizationId, type: "DESIGN_RENDER", payload: { designId: d.id, mode: "preview" }, createdById: userId });
+    }
+  }
+}
+
 /* ───────────── editing ───────────── */
 
 export async function designView(user: UserPrincipal, itemId: string, lotId: string | null) {
