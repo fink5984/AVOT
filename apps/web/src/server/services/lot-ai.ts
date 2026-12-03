@@ -13,6 +13,9 @@ import { he } from "@/i18n/he";
 import { activeProvider } from "../ai/config";
 import { getAiSettings } from "../ai/settings";
 import { providerForRun } from "../ai/providers";
+import { acquireSlot, coolDown, limitKeyOf, releaseSlot } from "../ai/limiter";
+import { estimateRequestTokens } from "../ai/run-context";
+import type { PipelineSettings } from "../ai/pipeline-settings";
 import { ProviderError, type ProviderRequest } from "../ai/providers/types";
 import { CODE_RULES } from "../ai/catalog-prompt";
 import { HEBREW_AGAIN } from "../ai/prompt-builder";
@@ -161,7 +164,15 @@ class Totals {
   calls: { attempt: number; ok: boolean; ms: number; error?: string; requestId?: string | null }[] = [];
 }
 
-async function ask(t: Totals, provider: ReturnType<typeof providerForRun>, req: ProviderRequest): Promise<LotAiResult> {
+/** A person is waiting at the screen: the shared quota's "interactive" share, recorded like every provider call. */
+interface Quota {
+  organizationId: string;
+  limitKey: string;
+  limits: PipelineSettings["limits"];
+  runId: string;
+}
+
+async function ask(t: Totals, provider: ReturnType<typeof providerForRun>, req: ProviderRequest, quota: Quota): Promise<LotAiResult> {
   let invalidRepeats = 0;
   for (let attempt = 1; ; attempt++) {
     const started = Date.now();
@@ -169,7 +180,17 @@ async function ask(t: Totals, provider: ReturnType<typeof providerForRun>, req: 
     t.calls.push(rec);
     t.requests++;
     try {
-      const res = await provider.generate(req);
+      const slot = await acquireSlot({ organizationId: quota.organizationId, limitKey: quota.limitKey, provider: provider.name, model: provider.model, purpose: "lot-description", category: "interactive", estimatedTokens: estimateRequestTokens(provider.name, req), timeoutMs: req.timeoutMs, limits: quota.limits, runId: quota.runId, attempt }, { canDefer: false, maxWaitMs: 60_000 });
+      let res;
+      try {
+        res = await provider.generate(req);
+      } catch (err) {
+        await releaseSlot(slot, { ok: false, errorKind: err instanceof ProviderError ? err.kind : "error" });
+        if (err instanceof ProviderError && err.kind === "rate_limit") await coolDown(quota.limitKey, err.opts.retryAfterMs ?? 20_000, "הספק ביקש להאט (429)");
+        throw err;
+      }
+      const u = res.usage;
+      await releaseSlot(slot, { ok: true, inputTokens: u?.inputTokens, outputTokens: u ? u.outputTokens + u.extraReasoningTokens : null, costUsd: u ? computeCost(res.model, u, { usageReported: true }).costUsd : null });
       rec.ms = Date.now() - started;
       rec.requestId = res.requestId;
       if (res.usage) {
@@ -271,9 +292,10 @@ export async function generateLotDescription(user: UserPrincipal, lotId: string)
   };
   try {
     const sp = providerForRun(settings.cfg);
-    let result = await ask(t, sp, req);
+    const quota: Quota = { organizationId: user.organizationId, limitKey: limitKeyOf(provider.provider, provider.model, provider.apiKey), limits: settings.pipeline.limits, runId: run.id };
+    let result = await ask(t, sp, req, quota);
     const englishy = (r: LotAiResult) => [r.title, r.description, r.shortDescription, ...r.warnings, r.sharedSignificance.note].some((x) => isEnglishProse(x));
-    if (englishy(result)) result = await ask(t, sp, { ...req, userText: userText + HEBREW_AGAIN });
+    if (englishy(result)) result = await ask(t, sp, { ...req, userText: userText + HEBREW_AGAIN }, quota);
     const title = cleanAiText(result.title, LOT_AI_MAX_LENGTH.title);
     const description = cleanAiText(result.description, LOT_AI_MAX_LENGTH.description);
     if (!title || !description) throw new InvalidAnswerError("תשובת המודל חסרה כותרת או תיאור");
