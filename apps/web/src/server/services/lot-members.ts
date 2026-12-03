@@ -12,7 +12,7 @@ import { money, recordPriceEvent } from "./lot-pricing";
 import { assertAllPhotosReady, photoReadinessMany } from "./photo-readiness";
 import { assertConsignorCatalogEditable } from "./catalog-ownership";
 import { parseUsd } from "@/lib/money";
-import { Prisma as PrismaNs } from "@prisma/client";
+import { Prisma as PrismaNs } from "@prisma/client";
 import { requestLotFinalize } from "./finalize-request";
 
 /*
