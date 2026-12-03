@@ -9,16 +9,19 @@ import { focusedCall } from "../ai/focused-call";
 import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { badgeSupported, contentHashOf, verifyCopy, wordsSupported, yearsIn, sameYear, type VerifiedCopy } from "../design/content";
 import { BADGE_CODES, designCopySchema, emptyCopy, type DesignCopy } from "../design/types";
-import { designSubject, enqueueRender, findDesign, lotDesignFromBook, upsertDesign, wantsDesign } from "./designs";
+import { designSubject, enqueueRender, findDesign, lotDesignFromBook, renderPreview, wantsDesign } from "./designs";
+import { composeApprovedCover } from "./art-direction";
 import { redactPersonal } from "../ai/prompt-builder";
 
 /*
  * Catalog Finalizer: after an approval (and when a lot is created / changed for an approved book) the prepared
  * material is matched to the APPROVED catalog headline and description.
  *
+ *  0. The first approval after an analysis COMPOSES the cover (services/art-direction.ts): there is none before it.
+ *     Later approvals never choose pictures again; they only keep the texts true to what is now approved.
  *  1. Deterministic comparison with what the analysis was based on: what the design shows, the highlight, years,
  *     signature / ownership / edition claims, new findings.
- *  2. Only when a design text no longer holds: one focused text-only AI check (the approved text, the previous design
+ *  2. Later approvals, only when the approved text changed and a design text no longer holds: one focused text-only AI check (the approved text, the previous design
  *     texts, the findings) - no photos, no new research. Its answer is verified by the same deterministic rules.
  *  3. The final cover is rendered (book, and the book's open lot). Approval never depends on this: a failure only
  *     leaves the design waiting, with the plain photo published instead.
@@ -184,12 +187,16 @@ export async function finalizeItem(organizationId: string, itemId: string, userI
   let valuationAffected = changes.imprint || changes.attribution || changes.newFindings.length > 0;
   let aiUsed = false;
 
-  // the focused check only when something the design shows no longer holds, or the highlight moved
-  const needsAi = (changedSinceAnalysis || !state.contentHash) && !!copy && (verified!.needsRefresh || changes.highlight || changes.newFindings.length > 0);
+  // the first approval since the analysis composes the cover; a person's own design is never composed over
+  const composes = settings.pipeline.design.enabled && book?.planSource !== "MANUAL" && (!book || !state.finalizedAt);
+  // composing: the texts are written from what was approved when it differs from what was analysed. Afterwards a
+  // (paid) check runs only when the approved text changed AND something the cover shows no longer holds
+  const changed = changedSinceAnalysis || !state.contentHash;
+  const needsAi = composes ? changed || !copy : state.finalizeHash !== hash && !!copy && !!verified?.needsRefresh;
   if (needsAi && book?.planSource !== "MANUAL") {
     try {
       const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null, forDesign: true }, select: { id: true, kind: true } });
-      const answer = await focusedCheck(organizationId, itemId, settings, job, { headline, description, previous: copy!, cropCaptions: crops.map((c) => ({ key: c.id, kind: c.kind })) });
+      const answer = await focusedCheck(organizationId, itemId, settings, job, { headline, description, previous: copy ?? emptyCopy(item.title), cropCaptions: crops.map((c) => ({ key: c.id, kind: c.kind })) });
       aiUsed = true;
       copy = copyFromAnswer(answer, crops.map((c) => c.id));
       // verified again by the same rules: the model's answer is not trusted either
@@ -211,8 +218,13 @@ export async function finalizeItem(organizationId: string, itemId: string, userI
     const subject = await designSubject(organizationId, itemId, null);
     let design = book;
     const valuation = await db.itemValuation.findFirst({ where: { inventoryItemId: itemId, lotId: null }, orderBy: { createdAt: "desc" }, select: { mid: true, low: true } });
-    if (!design && wantsDesign(settings.pipeline.design, { houseId: null, aiNeeded: true, special: !!highlight, estimate: Number(valuation?.mid ?? valuation?.low ?? 0) || null })) {
-      design = await upsertDesign(subject, { brief: null, copy: safeCopy, source: "AUTO" }, settings.pipeline.design);
+    let composed = false;
+    if (composes && wantsDesign(settings.pipeline.design, { houseId: null, aiNeeded: true, special: !!highlight, estimate: Number(valuation?.mid ?? valuation?.low ?? 0) || null })) {
+      design = await composeApprovedCover(organizationId, itemId, safeCopy, job);
+      composed = !!design;
+      aiUsed = true;
+      // something to look at while the final picture is rendered (and if it cannot be)
+      if (design) await renderPreview(design.id).catch((err) => log.warn("cover preview failed", { itemId, err }));
     } else if (design && safeCopy) {
       await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(safeCopy), updatedAt: new Date() } });
     }
@@ -226,6 +238,12 @@ export async function finalizeItem(organizationId: string, itemId: string, userI
       let lotDesign = await findDesign(organizationId, m.lot.inventoryItemId, m.lotId);
       if (!lotDesign && wantsDesign(settings.pipeline.design, { houseId: m.lot.catalog.auctionHouseId, aiNeeded: true, special: !!highlight, estimate: Number(valuation?.mid ?? 0) || null })) {
         lotDesign = await lotDesignFromBook(organizationId, m.lot.inventoryItemId, m.lotId);
+      }
+      // the lot of this one book follows its newly composed cover, with its own number and house
+      else if (composed && design && lotDesign && lotDesign.planSource !== "MANUAL" && (await db.lotMember.count({ where: { lotId: m.lotId, removedAt: null } })) <= 1) {
+        const plan = design.plan as { branding?: unknown };
+        const own = lotDesign.plan as { branding?: unknown };
+        await db.itemDesign.update({ where: { id: lotDesign.id }, data: { plan: asJson({ ...plan, branding: own.branding ?? plan.branding }), copy: design.copy ?? undefined, status: "PREVIEW", updatedAt: new Date() } });
       }
       if (lotDesign) await enqueueRender(organizationId, lotDesign.id, userId);
     }

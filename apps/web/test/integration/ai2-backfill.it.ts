@@ -7,6 +7,8 @@ import { storage } from "@/server/storage";
 import { requestAnalysis, runAnalysis } from "@/server/services/ai-analysis";
 import { approveReview } from "@/server/services/item-review";
 import { backfillItem, LimitReached, planItem, selectItems, type Meter } from "@/server/services/ai-backfill";
+import { runCompletionJob } from "@/server/services/approval-completion";
+import { requestFinalize } from "@/server/services/finalize-request";
 import { effectiveLotGallery, getItemGallery } from "@/server/services/gallery";
 import { itemCategories } from "@/server/services/categories";
 import { itemCrops } from "@/server/services/crops";
@@ -81,9 +83,10 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     process.env = saved;
   });
 
-  it("an old approved book gets no automatic processing; the plan (dry run) writes and sends nothing", async () => {
-    expect(await db.job.count({ where: { type: "CATALOG_FINALIZE", payload: { path: ["itemId"], equals: itemId } } })).toBe(0);
-    expect(await selectItems(ctx.org.id, { status: "approved" })).toEqual([itemId]);
+  it("approving an old book asks for its completion once; the plan (dry run) writes and sends nothing", async () => {
+    const asked = await db.job.findMany({ where: { type: "CATALOG_FINALIZE", payload: { path: ["itemId"], equals: itemId } } });
+    expect(asked.map((j) => (j.payload as { mode?: string }).mode)).toEqual(["complete"]);
+    expect(await selectItems(ctx.org.id, { status: "approved" })).toContain(itemId);
     const before = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId } });
     const plan = await planItem(ctx.org.id, itemId);
     expect(Object.fromEntries(plan.capabilities.map((c) => [c.capability, `${c.state}/${c.method}`]))).toEqual({ categories: "missing/ai", valuation: "missing/ai", gallery: "missing/derived", crops: "missing/ai", design: "missing/ai", finalize: "impossible/none" });
@@ -91,6 +94,41 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     expect(await db.itemAiState.findUnique({ where: { inventoryItemId: itemId } })).toEqual(before);
     expect(await db.itemCategory.count({ where: { inventoryItemId: itemId } })).toBe(0);
   });
+
+  it("the completion at approval: everything newer books have, the text and fields untouched, and only once", async () => {
+    const { item } = await createPhotographedBook(ctx.editor, { title: "ספר ישן שני" });
+    await dropStandInPhoto(item.id);
+    for (const [i, category] of (["COVER", "TITLE_PAGE", "INTERIOR"] as const).entries()) {
+      const key = `orgs/${ctx.org.id}/it-backfill/${item.id}/${i}.jpg`;
+      const jpg = await sharp({ create: { width: 1000, height: 1400, channels: 3, background: { r: 215, g: 200, b: 170 } } }).jpeg().toBuffer();
+      await storage().putBuffer(key, jpg, "image/jpeg");
+      await db.photoAsset.create({ data: { organizationId: ctx.org.id, inventoryItemId: item.id, category, captureId: randomUUID(), source: "SIMULATOR", sequence: i + 1, sortOrder: i + 1, capturedAt: new Date(), files: { create: [{ role: "PRIMARY", originalFilename: "a.jpg", mimeType: "image/jpeg", extension: "jpg", sizeBytes: jpg.length, sha256: "0".repeat(64), storageKey: key, uploadStatus: "VERIFIED" }] } } });
+    }
+    process.env.BOOK_AI_PIPELINE = "1";
+    const r = await requestAnalysis(ctx.editor, item.id, { requestKey: randomUUID() });
+    await runAnalysis(r.runId);
+    delete process.env.BOOK_AI_PIPELINE;
+    const v = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    await approveReview(ctx.admin, item.id, { detailsVersion: v.detailsVersion });
+    const before = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    const job = await db.job.findFirstOrThrow({ where: { type: "CATALOG_FINALIZE", payload: { path: ["itemId"], equals: item.id } } });
+    await runCompletionJob(job);
+
+    expect((await itemCategories(item.id)).primary?.name).toBe("קבלה");
+    expect((await getItemGallery(ctx.org.id, item.id)).pictures.some((p) => p.selected)).toBe(true);
+    const design = (await findDesign(ctx.org.id, item.id, null))!;
+    expect(design).toMatchObject({ status: "PENDING" });
+    const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    for (const k of ["title", "author", "printYear", "catalogHeadline", "catalogDescription", "reviewStatus", "detailsVersion"] as const) expect(after[k]).toEqual(before[k]);
+    expect((await db.itemAiState.findUniqueOrThrow({ where: { inventoryItemId: item.id } })).finalizedAt).not.toBeNull();
+
+    // the next approval is an ordinary one: nothing is completed or chosen again
+    await db.job.updateMany({ where: { type: "CATALOG_FINALIZE", payload: { path: ["itemId"], equals: item.id } }, data: { status: "SUCCEEDED" } });
+    await requestFinalize(ctx.org.id, item.id, "re-approval", ctx.admin.userId);
+    const next = await db.job.findFirstOrThrow({ where: { type: "CATALOG_FINALIZE", status: "QUEUED", payload: { path: ["itemId"], equals: item.id } } });
+    expect((next.payload as { mode?: string }).mode).toBeUndefined();
+    fake.requests = [];
+  }, 180_000);
 
   it("a call limit stops before spending", async () => {
     const plan = await planItem(ctx.org.id, itemId, ["categories"]);

@@ -175,6 +175,14 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     return item;
   }
 
+  /** the approval and the step that follows it: only now is there a cover */
+  async function approve(itemId: string) {
+    const v = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
+    await approveReview(ctx.admin, itemId, { detailsVersion: v.detailsVersion });
+    await finalizeItem(ctx.org.id, itemId, ctx.admin.userId);
+  }
+  const directorCalls = () => fake.requests.filter((r) => r.schemaName === "cover_director");
+
   async function analyse(itemId: string) {
     const r = await requestAnalysis(ctx.editor, itemId, { requestKey: randomUUID() });
     await runAnalysis(r.runId).catch(() => undefined);
@@ -228,18 +236,24 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(chosen.some((p) => p.cropId === signature.id)).toBe(true);
     expect(gallery.inForce).toBe(true); // the AI's choice is the catalog gallery at once, without an approval step
 
+    // no cover before a person approved the details, and none can be made by hand
+    expect(await findDesign(ctx.org.id, item.id, null)).toBeNull();
+    await expect(editDesign(ctx.editor, item.id, null, { action: "create" })).rejects.toThrow(/אחרי אישור/);
+    const ledger = await db.aiCall.findMany({ where: { runId: run.id } });
+    expect(ledger.map((c) => c.purpose).sort()).toEqual(["compose", "final", "market", "research"]);
+
+    // the approval composes it: the director sees the photos again, with the approved text
+    await approve(item.id);
+    expect(directorCalls()).toHaveLength(2);
+    expect(directorCalls()[1]!.userText).toContain(HEADLINE);
     const design = (await findDesign(ctx.org.id, item.id, null))!;
-    expect(design.status).toBe("PREVIEW");
-    expect(design.finalKey).toBeNull(); // no final image before approval
     expect(design.previewKey).not.toBeNull();
     // its choice is the cover: how many pictures, which, how they lie; the other composition waits
     const plan = design.plan as unknown as DesignPlan;
     expect(plan.images).toHaveLength(2);
     expect(plan.images[0]!.ref).toBe(`a:${gallery.pictures.find((p) => p.category === "TITLE_PAGE")!.assetId}`);
     expect(plan.arrangement).toBe("behind");
-    expect(plan.alternatives.map((a) => [a.arrangement, a.images.length])).toEqual([["pile", 3]]);
-    const ledger = await db.aiCall.findMany({ where: { runId: run.id } });
-    expect(ledger.map((c) => c.purpose).sort()).toEqual(["compose", "final", "market", "research"]);
+    expect(plan.alternatives.map((x) => [x.arrangement, x.images.length])).toEqual([["pile", 3]]);
   }, 120_000);
 
   it("MANDATORY: the editor corrects the signature and the year only in the description; the final cover shows neither old value", async () => {
@@ -259,8 +273,10 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     fake.requests = [];
     const result = (await finalizeItem(ctx.org.id, item.id, ctx.admin.userId))!;
     expect(result.aiUsed).toBe(true);
-    expect(fake.requests.map((r) => r.schemaName)).toEqual(["catalog_finalize"]);
+    // the texts are written again from what was approved, then the cover is composed
+    expect(fake.requests.map((r) => r.schemaName)).toEqual(["catalog_finalize", "cover_director"]);
     expect(fake.requests[0]!.images).toHaveLength(0);
+    expect(fake.requests[1]!.userText).toContain("עקיבא איגר");
 
     const design = (await findDesign(ctx.org.id, item.id, null))!;
     await renderFinal(design.id);
@@ -280,6 +296,13 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const v3 = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
     await updateItem(ctx.editor, item.id, { catalogDescription: `${description}\n\nתוספת.` }, { expectedVersion: v3.detailsVersion });
     expect(await freshFinal((await findDesign(ctx.org.id, item.id, null))!)).toBe(false);
+
+    // approved again after a small correction: nothing is chosen anew
+    const plan = (await findDesign(ctx.org.id, item.id, null))!.plan;
+    fake.requests = [];
+    await approve(item.id);
+    expect(directorCalls()).toHaveLength(0);
+    expect((await findDesign(ctx.org.id, item.id, null))!.plan).toEqual(plan);
   }, 180_000);
 
   it("a person's choices survive another analysis; exports use the approved gallery and cover, never every source photo", async () => {
@@ -404,6 +427,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(moved.source).toBe("MANUAL");
     expect(moved.lowResolution).toBe(false);
     await expect(updateCrop(ctx.editor, crop.id, { box: { x: 300, y: 10, w: 200, h: 100 } })).rejects.toThrow(/יחסיים/);
+    await approve(item.id);
 
     const view = await designView(ctx.editor, item.id, null);
     const otherAsset = (await db.photoAsset.findFirstOrThrow({ where: { inventoryItemId: other.id } })).id;
@@ -422,7 +446,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(next.design!.plan!.images).toHaveLength(3);
     expect(next.design!.plan!.arrangement).toBe("pile");
     // no model call for any of this
-    expect(fake.requests.filter((r) => r.schemaName === "cover_director")).toHaveLength(1);
+    expect(directorCalls()).toHaveLength(2);
 
     // "choose the pictures again": in the background, one call, back to the recommended composition
     const queued = await editDesign(ctx.editor, item.id, null, { action: "direct" });
@@ -430,7 +454,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     await expect(editDesign(ctx.editor, item.id, null, { action: "direct" })).rejects.toThrow(/כבר בעבודה/);
     const job = await db.job.findFirstOrThrow({ where: { type: "DESIGN_RENDER", payload: { path: ["mode"], equals: "direct" } }, orderBy: { createdAt: "desc" } });
     await runDirectionJob(job);
-    expect(fake.requests.filter((r) => r.schemaName === "cover_director")).toHaveLength(2);
+    expect(directorCalls()).toHaveLength(3);
     const again = (await findDesign(ctx.org.id, item.id, null))!;
     expect(again.status).toBe("PREVIEW");
     expect(again.error).toBeNull();

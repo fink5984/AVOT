@@ -760,7 +760,7 @@ async function analyse(ctx: RunContext, startedAt: Date, settings: ResolvedAiSet
   if (outputs) {
     // the book is already complete and usable here: the catalog preparation is added to it, part by part
     await ctx.progress("design").catch(() => undefined);
-    const done = await applyOutputs({ organizationId: run.organizationId, itemId: item.id, runId: run.id, outputs, sources, settings: settings.pipeline, imagesFingerprint: prepared.fingerprint, userId: run.createdById, direct: (text, findings) => directCover(run.organizationId, item.id, settings, text, { category: "analysis", findings }) });
+    const done = await applyOutputs({ organizationId: run.organizationId, itemId: item.id, runId: run.id, outputs, sources, settings: settings.pipeline, imagesFingerprint: prepared.fingerprint, userId: run.createdById, direct: (text, findings) => directCover(run.organizationId, item.id, settings, text, { category: "analysis", findings, galleryOnly: true }) });
     const partial = [...outputs.partial, ...done.problems];
     await db.inventoryAnalysis.update({ where: { id: run.id }, data: { progress: asJson({ stage: partial.length ? "partial" : "done", detail: partial.join(" · ").slice(0, 600) || null, at: new Date().toISOString() }) } });
   }

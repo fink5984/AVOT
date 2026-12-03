@@ -528,6 +528,8 @@ export type DesignEdit = z.infer<typeof designEditSchema>;
 export async function editDesign(user: UserPrincipal, itemId: string, lotId: string | null, input: DesignEdit) {
   const subject = await designSubject(user.organizationId, itemId, lotId);
   if (subject.houseId) assertHouse(user, subject.houseId);
+  // the cover says what the item is: nothing is made or changed before a person approved that
+  if (!subject.approved) throw new AppError("CONFLICT", "תמונת השער נוצרת רק אחרי אישור פרטי הספר");
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   let design = await findDesign(user.organizationId, itemId, lotId);
   if (input.action === "create") {

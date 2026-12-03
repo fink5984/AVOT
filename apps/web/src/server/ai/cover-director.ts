@@ -279,7 +279,8 @@ export async function directCover(
   itemId: string,
   settings: ResolvedAiSettings,
   text: { headline: string; description: string },
-  opts: { category?: CallCategory; job?: Job | null; findings?: { text: string; assetIds: string[] }[] } = {},
+  /** galleryOnly: the cover is not composed now, so the title pages are not marked a second time */
+  opts: { category?: CallCategory; job?: Job | null; findings?: { text: string; assetIds: string[] }[]; galleryOnly?: boolean } = {},
 ): Promise<Direction> {
   const prepared = await prepareImages(organizationId, itemId, settings.cfg);
   const images = prepared.images;
@@ -339,7 +340,7 @@ export async function directCover(
   // only the pages a cover can show
   let costUsd = r.costUsd ?? 0;
   let placed: DirectedPage[] = pages.slice(0, 5).map(({ data: _data, ...p }) => p);
-  if (pages.length) {
+  if (pages.length && !opts.galleryOnly) {
     try {
       const second = await refinePages(organizationId, itemId, settings, pages.slice(0, 5), opts);
       placed = second.pages;

@@ -112,6 +112,7 @@ export async function planItem(organizationId: string, itemId: string, wanted: C
       const d = item.designs[0];
       if (d?.planSource === "MANUAL") return cap("design", "manual", "none", "נערך ידנית");
       if (d) return cap("design", "present", "none", "קיים");
+      if (!approved) return cap("design", "not_needed", "none", "תמונת השער נוצרת רק אחרי אישור הספר");
       if (!hasText || !photos) return cap("design", "impossible", "none", "אין תיאור קטלוגי או תמונות");
       return cap("design", "missing", "ai", `בחירת תמונות וחיתוכים מכל הצילומים, וטקסטי השער מהתוכן ${approved ? "המאושר" : "הנוכחי"}`);
     },

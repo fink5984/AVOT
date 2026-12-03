@@ -12,7 +12,14 @@ import { designCopySchema } from "../design/types";
 import { makePlan, planSchema } from "../design/plan";
 import { RendererUnavailable } from "../design/render";
 import { writeAiGallery, type AiGalleryItem, type EvidenceRef } from "./gallery";
-import { designPictures, designSubject, renderPreview } from "./designs";
+import { designPictures, designSubject, renderPreview, upsertDesign } from "./designs";
+import { JobDeferred } from "../jobs/queue";
+import type { DesignCopy } from "../design/types";
+import type { PlanBrief } from "../design/plan";
+import type { PipelineOutputs } from "./ai-outputs";
+
+/** what a close-up of a cover may show */
+const MAGNIFIED_KINDS = ["gloss", "dedication", "signature", "stamp", "illustration", "binding", "damage", "other"];
 
 /*
  * Putting the art director's decisions (ai/cover-director.ts) into the book: its catalog pictures, and - when a person
@@ -48,6 +55,37 @@ export async function writeDirectedGallery(organizationId: string, itemId: strin
     if (evidenceOf(e).length || (e.assetId && essential.some((a) => a.id === e.assetId))) picks.push({ assetId: e.assetId, cropId: e.cropId, reason: e.reason ?? "ראיה לממצא", evidenceFor: evidenceOf(e) });
   }
   await db.$transaction((tx) => writeAiGallery(tx, organizationId, itemId, picks, { assetId: chosen[0]!.assetId }), { timeout: 60_000 });
+}
+
+/**
+ * The book's cover, composed at its approval: the director sees the photos together with the APPROVED headline and
+ * description and decides the pictures, their number, cuts and arrangement. The texts come from the finalizer (checked
+ * against the same approved text); the close-ups are the ones the analysis captioned. Without an answer the cover is
+ * still made, from the default pictures. A person's own design is never replaced (upsertDesign).
+ */
+export async function composeApprovedCover(organizationId: string, itemId: string, copy: DesignCopy | null, job: Job | null) {
+  const subject = await designSubject(organizationId, itemId, null);
+  const settings = await getAiSettings(organizationId);
+  const pictures = await designPictures(organizationId, subject.itemIds);
+  let direction: Direction | null = null;
+  try {
+    direction = await directCover(organizationId, itemId, settings, { headline: subject.headline, description: subject.description }, { category: "interactive", job, findings: await analysisFindings(itemId) });
+  } catch (err) {
+    if (err instanceof JobDeferred) throw err;
+    log.warn("cover direction not available at approval, using the default pictures", { itemId, err });
+  }
+  const chosen = direction ? compositionsOf(direction, new Set(pictures.map((p) => p.ref))) : null;
+  const run = await db.inventoryAnalysis.findFirst({ where: { inventoryItemId: itemId, kind: "catalog_ai", status: "COMPLETED", pipelineVersion: 2, restoredAt: null }, orderBy: { finishedAt: "desc" }, select: { outputs: true } });
+  const proposed = (run?.outputs as unknown as PipelineOutputs | null)?.design ?? null;
+  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true, width: true, height: true, forDesign: true } });
+  const captioned = crops.filter((c) => copy?.captions[c.id] && MAGNIFIED_KINDS.includes(c.kind));
+  const magnify = (captioned.length ? captioned : crops.filter((c) => c.forDesign && MAGNIFIED_KINDS.includes(c.kind)))
+    .slice(0, 2)
+    .map((c) => ({ ref: `c:${c.id}`, shape: c.width / c.height > 2.2 ? ("rect" as const) : ("oval" as const) }));
+  // "no design needed" was said without seeing the photos: with several pictures worth showing there is one
+  const family = proposed?.needed === false ? ((chosen?.main.length ?? 0) > 1 ? null : ("plain" as const)) : ((proposed?.family as PlanBrief["family"]) ?? null);
+  const brief: PlanBrief | null = chosen ? { ...chosen, family, magnify, reason: chosen.why } : null;
+  return upsertDesign(subject, { brief, copy, source: "AI" }, settings.pipeline.design);
 }
 
 /**

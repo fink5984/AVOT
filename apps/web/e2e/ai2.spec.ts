@@ -80,16 +80,12 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(media.getByTestId("crop-card").filter({ hasText: "נקבע ידנית" })).toHaveCount(1);
 
+  // before the approval there is no cover and nothing to press
   await mediaTab("תמונת שער").click();
   const studio = media.getByTestId("design-studio");
-  const image = studio.getByTestId("design-image");
-  await expect(image).toBeVisible({ timeout: 60_000 });
-  await expect(image).toHaveJSProperty("complete", true);
-  await shot(page, "06-design-studio", "[data-testid=book-media]");
-  const before = await image.getAttribute("src");
-  await studio.getByRole("button", { name: "עריכת העיצוב" }).click();
-  await studio.getByLabel("משפחה").selectOption("dark");
-  await expect(image).not.toHaveAttribute("src", before!, { timeout: 60_000 });
+  await expect(studio).toHaveAttribute("data-status", "WAITING_APPROVAL");
+  await expect(studio).toContainText("אחרי אישור פרטי הספר");
+  await expect(studio.getByRole("button")).toHaveCount(0);
 
   // approval (the existing review flow) triggers the finalizer and the final render in the background
   const item = await page.request.get(`/api/inventory/${id}`).then((r) => r.json());
@@ -108,6 +104,18 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   expect(buf.readUInt32BE(16)).toBe(2000);
   expect(buf.readUInt32BE(20)).toBe(1200);
   await (await import("node:fs/promises")).writeFile(path.join(SHOTS, "07-final-cover.png"), buf);
+
+  // the cover composed at the approval is on the book's screen, and can be edited now
+  await page.goto(`/inventory/${id}`);
+  await mediaTab("תמונת שער").click();
+  const image = studio.getByTestId("design-image");
+  await expect(image).toBeVisible({ timeout: 60_000 });
+  await expect(image).toHaveJSProperty("complete", true);
+  await shot(page, "06-design-studio", "[data-testid=book-media]");
+  const before = await image.getAttribute("src");
+  await studio.getByRole("button", { name: "עריכת העיצוב" }).click();
+  await studio.getByLabel("משפחה").selectOption("dark");
+  await expect(image).not.toHaveAttribute("src", before!, { timeout: 60_000 });
 
   // into a catalog: the lot shows the recommendation beside the (empty) starting price; a person adopts it
   const catalogs = await page.request.get("/api/catalogs").then((r) => r.json());

@@ -8,15 +8,12 @@ import type { PipelineSettings } from "../ai/pipeline-settings";
 import type { Comparable, Estimate } from "../ai/valuation";
 import { contentHashOf } from "../design/content";
 import type { DesignCopy } from "../design/types";
-import type { PlanBrief } from "../design/plan";
 import { categoryIdsByName, writeItemCategories } from "./categories";
 import { tryMakeCrop, sourceFileOf, type SourceKind } from "./crops";
 import { writeAiGallery, type AiGalleryItem, type GalleryRef } from "./gallery";
 import { saveValuation } from "./valuations";
-import { designPictures, designSubject, enqueueRender, renderPreview, upsertDesign, wantsDesign } from "./designs";
-import { compositionsOf, type Direction } from "../ai/cover-director";
+import type { Direction } from "../ai/cover-director";
 import { writeDirectedGallery } from "./art-direction";
-import { RendererUnavailable } from "../design/render";
 
 /*
  * Writes what the pipeline recommended into the book's catalog preparation - after the item fields were applied. The
@@ -146,11 +143,11 @@ export async function applyOutputs(a: {
     await db.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { galleryStale: null } });
   });
 
-  /* the art director looks at the photos themselves. Without an answer, the composition's own choices stay. */
-  let direction: Direction | null = null;
+  /* the art director looks at the photos themselves and picks the catalog pictures. Without an answer, the
+     composition's own choice stays. The cover waits for the approval (services/finalizer.ts). */
   if (a.direct && a.settings.design.enabled) {
     try {
-      direction = await a.direct(
+      const direction = await a.direct(
         { headline: item.catalogHeadline ?? "", description: item.catalogDescription ?? "" },
         o.findings.map((f) => ({ text: findingLabel.get(f.key) ?? f.kind, assetIds: f.imageIds.map((id) => assetOfImage.get(id)).filter((x): x is string => !!x) })),
       );
@@ -160,14 +157,9 @@ export async function applyOutputs(a: {
     }
   }
 
-  /* the cover design: texts from the model, verified again against the catalog text at every render */
+  /* what the cover will start from: the texts and close-up captions (checked against the approved text later) */
   let copy: DesignCopy | null = null;
-  let brief: PlanBrief | null = null;
   if (o.design) {
-    const refString = (id: string) => {
-      const r = refOf(id);
-      return r ? (r.cropId ? `c:${r.cropId}` : `a:${r.assetId}`) : null;
-    };
     const captions: DesignCopy["captions"] = {};
     for (const m of o.design.magnify) {
       const cropId = cropIdByKey.get(m.key);
@@ -175,48 +167,14 @@ export async function applyOutputs(a: {
     }
     const quotes = Object.fromEntries(Object.entries(o.design.copy.quotes).filter((e): e is [string, string] => !!e[1]).map(([k, v]) => [k, v.slice(0, 400)]));
     copy = { ...o.design.copy, quotes, captions };
-    // a title page is shown without the page facing it, when the analysis marked where it is
-    const boxes: NonNullable<PlanBrief["boxes"]> = {};
-    for (const c of o.crops) if (c.kind === "title_page" && c.box.w * c.box.h < 0.75) boxes[`a:${c.assetId}`] ??= c.box;
-    brief = {
-      boxes,
-      family: o.design.needed ? (o.design.family as PlanBrief["family"]) : "plain",
-      main: o.design.mainImages.map(refString).filter((x): x is string => !!x),
-      magnify: o.design.magnify.map((m) => ({ ref: refString(m.key) ?? "", shape: m.shape })).filter((m) => m.ref.startsWith("c:")),
-      reason: o.design.reason,
-    };
   }
 
+  // a new analysis is new material: the next approval composes the cover again (a person's own design stays)
+  const fresh = { finalizedAt: null, finalizeStatus: null, finalizeHash: null, designStale: null };
   await db.itemAiState.upsert({
     where: { inventoryItemId: itemId },
     create: { inventoryItemId: itemId, organizationId, runId: a.runId, highlight: o.highlight ? asJson(o.highlight) : undefined, designCopy: copy ? asJson(copy) : undefined, contentHash, imagesFingerprint: a.imagesFingerprint },
-    update: { runId: a.runId, ...(o.highlight ? { highlight: asJson(o.highlight) } : {}), ...(copy ? { designCopy: asJson(copy) } : {}), contentHash, imagesFingerprint: a.imagesFingerprint },
-  });
-
-  await part("עיצוב", async () => {
-    if (!a.settings.design.enabled) return;
-    const subject = await designSubject(organizationId, itemId, null);
-    const special = !!o.highlight?.main && o.highlight.verified;
-    if (!wantsDesign(a.settings.design, { houseId: null, aiNeeded: o.design?.needed ?? true, special, estimate: o.estimate?.mid ?? o.estimate?.low ?? null })) return;
-    // what the director saw decides the pictures, their number, cuts and arrangement; the look and close-ups stay
-    const directed = direction ? compositionsOf(direction, new Set((await designPictures(organizationId, subject.itemIds)).map((p) => p.ref))) : null;
-    if (directed) {
-      // "no design needed" was said without seeing the photos: with several pictures worth showing there is one
-      const family = brief?.family === "plain" && directed.main.length > 1 ? null : (brief?.family ?? null);
-      brief = { ...directed, family, magnify: brief?.magnify ?? [], reason: directed.why ?? brief?.reason ?? null };
-    }
-    const design = await upsertDesign(subject, { brief, copy, source: "AI" }, a.settings.design);
-    if (!design) return;
-    await db.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { designStale: null } });
-    try {
-      await renderPreview(design.id);
-    } catch (err) {
-      // the design is saved; the picture is made again when the renderer is available
-      if (!(err instanceof RendererUnavailable)) throw err;
-      await db.itemDesign.update({ where: { id: design.id }, data: { error: err.message } });
-      problems.push(`עיצוב: ${err.message}`);
-    }
-    if (subject.approved) await enqueueRender(organizationId, design.id, a.userId);
+    update: { runId: a.runId, ...(o.highlight ? { highlight: asJson(o.highlight) } : {}), ...(copy ? { designCopy: asJson(copy) } : {}), contentHash, imagesFingerprint: a.imagesFingerprint, ...fresh },
   });
 
   return { problems };

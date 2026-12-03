@@ -5,19 +5,27 @@ import { PRIORITY } from "../jobs/lanes";
 
 /*
  * Asks the Catalog Finalizer (services/finalizer.ts) to look at a book again: after an approval, and when the book's
- * lot is created, changed or its catalog text edited. Only for books the AI 2.0 pipeline prepared (or that have a
- * design): older books are never processed automatically (see scripts/ai-backfill.ts).
+ * lot is created, changed or its catalog text edited. A book that was only analysed the old way is completed at its
+ * next approval (services/approval-completion.ts) - never by a lot change, and never without an approval.
  *
  * Kept apart from the finalizer so approval and lot services depend on nothing heavy.
  */
+const APPROVALS = ["approval", "re-approval", "consignor-approval"];
+
 export async function requestFinalize(organizationId: string, itemId: string, reason: string, userId: string | null, tx: Tx = db): Promise<boolean> {
   const [state, design] = await Promise.all([
     tx.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { runId: true, designCopy: true } }),
     tx.itemDesign.findFirst({ where: { inventoryItemId: itemId }, select: { id: true } }),
   ]);
-  if (!state?.runId && !state?.designCopy && !design) return false;
+  const prepared = !!(state?.runId || state?.designCopy || design);
+  if (!prepared) {
+    if (!APPROVALS.includes(reason)) return false;
+    const analysed = await tx.inventoryAnalysis.findFirst({ where: { inventoryItemId: itemId, kind: "catalog_ai", status: "COMPLETED", restoredAt: null }, select: { id: true } });
+    if (!analysed) return false;
+  }
   await tx.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId, finalizeStatus: "PENDING" }, update: { finalizeStatus: "PENDING" } });
-  await enqueueJob({ organizationId, type: "CATALOG_FINALIZE", payload: { itemId, reason }, priority: PRIORITY.interactive, createdById: userId, dedupe: "itemId" }, tx);
+  // completing an older book takes a minute or two of model calls: a person's quick fix goes first
+  await enqueueJob({ organizationId, type: "CATALOG_FINALIZE", payload: { itemId, reason, ...(prepared ? {} : { mode: "complete" }) }, priority: prepared ? PRIORITY.interactive : PRIORITY.autoAnalysis, createdById: userId, dedupe: "itemId" }, tx);
   return true;
 }
 

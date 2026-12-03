@@ -35,7 +35,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
 const PAGE_LAYOUT: Record<string, string> = { pagesPair: "שני דפי שער", pagesStack: "דפי שער בערימה" };
 const TEXT_FIELDS: [keyof DesignCopy, string][] = [["titleHe", "שם"], ["subtitleHe", "כותרת משנה"], ["authorHe", "מחבר"], ["placeHe", "מקום"], ["yearHe", "שנה עברית"], ["titleEn", "שם באנגלית"], ["placeEn", "מקום באנגלית"], ["yearEn", "שנה לועזית"], ["hookHe", "שורת הדגשה"], ["hookEn", "שורת הדגשה באנגלית"]];
 
-export function DesignStudio({ url, initial, canEdit, onChanged, label, preparing }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string; /** the AI is still preparing the book: its cover is on the way */ preparing?: boolean }) {
+export function DesignStudio({ url, initial, canEdit, onChanged, label, preparing }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string; /** the approval is being worked on: the cover is on the way */ preparing?: boolean }) {
   const toast = useToast();
   const [view, setView] = useState(initial);
   const [plan, setPlan] = useState<DesignPlan | null>(initial.design?.plan ?? null);
@@ -73,10 +73,22 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
 
   const d = view.design;
   if (!view.enabled && !d) return <p className="py-4 text-[13px] text-muted">יצירת עיצובים כבויה בהגדרות AI.</p>;
+  // before the approval there is no cover to make; one made earlier is only shown, until the next approval
+  if (!view.approved) {
+    return (
+      <div className="space-y-3 py-4 text-center" data-testid="design-studio" data-status="WAITING_APPROVAL">
+        <p className="text-[13px] text-muted">{d?.finalUrl ? "הפרטים השתנו: תמונת השער תתעדכן אחרי אישור פרטי הספר." : "תמונת השער תיווצר אחרי אישור פרטי הספר."}</p>
+        {d?.finalUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={d.finalUrl} alt="תמונת השער שאושרה קודם" className="mx-auto w-full max-w-2xl rounded-md border border-rule opacity-80" data-testid="design-image" />
+        )}
+      </div>
+    );
+  }
   if (!d && preparing) {
     return (
       <p className="py-6 text-center text-[13px] text-muted" data-testid="design-studio" data-status="PREPARING">
-        ה-AI מכין את תמונת השער: היא תופיע כאן מעצמה בעוד רגע.
+        ה-AI מכין את תמונת השער לפי התוכן המאושר: היא תופיע כאן מעצמה בעוד רגע.
       </p>
     );
   }
