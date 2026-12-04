@@ -11,7 +11,7 @@ import { asJson } from "../json";
 import type { UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
 import { keys, storage } from "../storage";
-import { saveDesignThumb } from "./design-thumbs";
+import { deleteDesignCopies, saveDesignCopies } from "./design-thumbs";
 import { enqueueJob } from "../jobs/queue";
 import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
@@ -343,7 +343,11 @@ export async function renderPreview(designId: string): Promise<RenderOutcome> {
   const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) }, { scale: 2 });
   const previewKey = keys.design(design.organizationId, design.id, `preview-${Date.now()}`);
   await storage().putBuffer(previewKey, r.png, "image/png");
-  if (design.previewKey) await storage().delete(design.previewKey).catch(() => undefined);
+  await saveDesignCopies(previewKey, r.png, ["screen"]);
+  if (design.previewKey) {
+    await storage().delete(design.previewKey).catch(() => undefined);
+    await deleteDesignCopies(design.previewKey);
+  }
   const warnings = [...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
   await db.itemDesign.update({ where: { id: design.id }, data: { previewKey, warnings: asJson(warnings), error: null, updatedAt: new Date() } });
   return { status: design.status as DesignStatus, warnings, issues: verified.issues };
@@ -384,11 +388,11 @@ export async function renderFinal(designId: string, userId: string | null = null
     const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) });
     const key = keys.design(design.organizationId, design.id, `final-${Date.now()}-${randomUUID().slice(0, 8)}`);
     await storage().putBuffer(key, r.png, "image/png");
-    await saveDesignThumb(key, r.png);
+    await saveDesignCopies(key, r.png, ["screen", "thumb"]);
     // the approved text changed while rendering: this image is not published
     if (subjectHash(await designSubject(design.organizationId, design.inventoryItemId, design.lotId)) !== hash) {
       await storage().delete(key).catch(() => undefined);
-      await storage().delete(keys.designThumb(key)).catch(() => undefined);
+      await deleteDesignCopies(key);
       await set("STALE", "התוכן השתנה בזמן הרינדור");
       return { status: "STALE", warnings: [], issues: verified.issues };
     }

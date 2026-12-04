@@ -125,6 +125,10 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await expect(image).toBeVisible({ timeout: 60_000 });
   await expect(image).toHaveJSProperty("complete", true);
   await shot(page, "06-design-studio", "[data-testid=book-media]");
+  // what the screen loads is a light copy; the download stays the full image
+  const light = await page.request.get((await image.getAttribute("src"))!);
+  expect(light.headers()["content-type"]).toBe("image/webp");
+  await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBe(1600);
   const before = await image.getAttribute("src");
   // both ways of getting another design are on the toolbar, each said in words
   await expect(studio.getByRole("button", { name: "עיצוב מחדש עם AI" })).toBeVisible();

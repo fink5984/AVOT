@@ -81,7 +81,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
         <p className="text-[13px] text-muted">{d?.finalUrl ? "הפרטים השתנו: תמונת השער תתעדכן אחרי אישור פרטי הספר." : "תמונת השער תיווצר אחרי אישור פרטי הספר."}</p>
         {d?.finalUrl && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={d.finalUrl} alt="תמונת השער שאושרה קודם" className="mx-auto w-full max-w-2xl rounded-md border border-rule opacity-80" data-testid="design-image" />
+          <img src={`${d.finalUrl}&size=screen`} alt="תמונת השער שאושרה קודם" className="mx-auto w-full max-w-2xl rounded-md border border-rule opacity-80" data-testid="design-image" />
         )}
       </div>
     );
@@ -164,7 +164,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
 
       {image && !d.plainChosen ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={image} alt="תצוגה מקדימה של תמונת השער" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
+        <img src={`${image}&size=screen`} alt="תצוגה מקדימה של תמונת השער" fetchPriority="high" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
       ) : (
         <div className="mx-auto flex aspect-[5/3] w-full max-w-[640px] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
           <ImageOff className="me-2 size-4" aria-hidden />

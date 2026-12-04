@@ -113,7 +113,7 @@ async function storageKeysOf(itemId: string) {
   for (const d of designs) for (const k of [d.previewKey, d.finalKey, ...d.renders.map((r) => r.storageKey)]) if (k) keys.add(k);
   // caches that may or may not exist: deleted with the book, not counted as its files
   const caches = assets.flatMap((a) => [storageKeys.cutout(a.organizationId, a.id), storageKeys.cutoutStamp(a.organizationId, a.id)]);
-  for (const d of designs) for (const k of [d.finalKey, ...d.renders.map((r) => r.storageKey)]) if (k) caches.push(storageKeys.designThumb(k));
+  for (const d of designs) for (const k of [d.previewKey, d.finalKey, ...d.renders.map((r) => r.storageKey)]) if (k) caches.push(storageKeys.designThumb(k), storageKeys.designScreen(k));
   return { keys: [...keys], caches, captureIds: assets.map((a) => a.captureId) };
 }
 

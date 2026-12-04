@@ -12,7 +12,7 @@ import { storage } from "@/server/storage";
 import { requestAnalysis, runAnalysis, getAiState } from "@/server/services/ai-analysis";
 import { approveReview } from "@/server/services/item-review";
 import { listInventory, updateItem } from "@/server/services/inventory";
-import { designThumbKey } from "@/server/services/design-thumbs";
+import { designCopyKey } from "@/server/services/design-thumbs";
 import { keys } from "@/server/storage";
 import { setProviderOverride } from "@/server/ai/providers";
 import { savePipelineSettings } from "@/server/ai/settings";
@@ -302,8 +302,12 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const older = done.finalKey!.replace("final-", "final-older-");
     await storage().putBuffer(older, await storage().getBuffer(done.finalKey!), "image/png");
     expect(await storage().exists(keys.designThumb(older))).toBe(false);
-    expect(await designThumbKey(older)).toBe(keys.designThumb(older));
+    expect(await designCopyKey(older, "thumb")).toBe(keys.designThumb(older));
     expect(await storage().exists(keys.designThumb(older))).toBe(true);
+    // the screen copy: made with the final image, a fraction of its weight
+    const screen = await storage().getBuffer(keys.designScreen(done.finalKey!));
+    expect((await sharp(screen).metadata()).width).toBe(1600);
+    expect(screen.length).toBeLessThan((await storage().getBuffer(done.finalKey!)).length);
     // choosing the plain photo, or a design that waits for a correction, shows the photo again
     await db.itemDesign.update({ where: { id: done.id }, data: { plainChosen: true } });
     expect((await row()).coverUrl).toBeNull();

@@ -41,5 +41,6 @@ export const keys = {
   crop: (orgId: string, cropId: string, version: number) => `orgs/${orgId}/crops/${cropId}/crop-${version}.jpg`,
   cropThumb: (orgId: string, cropId: string, version: number) => `orgs/${orgId}/crops/${cropId}/thumb-${version}.webp`,
   design: (orgId: string, designId: string, name: string) => `orgs/${orgId}/designs/${designId}/${name}.png`,
-  designThumb: (finalKey: string) => finalKey.replace(/\.png$/, ".thumb.webp"),
+  designThumb: (pngKey: string) => pngKey.replace(/\.png$/, ".thumb.webp"),
+  designScreen: (pngKey: string) => pngKey.replace(/\.png$/, ".screen.webp"),
 };

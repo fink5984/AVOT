@@ -5,11 +5,16 @@ import { log } from "../log";
 import { keys, storage } from "../storage";
 
 /*
- * The small copy of a designed cover that lists show (a final image is 3000x1800 and a few megabytes). Made with the
- * final image; for covers made before it, on the first time somebody looks.
+ * Light copies of a designed cover. The stored image is a 3000x1800 PNG of a few megabytes - right for downloading and
+ * print, slow to open on a phone: screens get a copy the size they can show, lists a small one. Made when the image is
+ * rendered; for images made before that, the first time somebody looks.
  */
 
-const WIDTH = 320;
+export type CopySize = "thumb" | "screen";
+const SIZES: Record<CopySize, { width: number; quality: number; key: (pngKey: string) => string }> = {
+  thumb: { width: 320, quality: 82, key: keys.designThumb },
+  screen: { width: 1600, quality: 88, key: keys.designScreen },
+};
 const known = new Set<string>();
 const making = new Map<string, Promise<void>>();
 /* a page of the inventory asks for many at once, and each one holds a full-size image in memory */
@@ -17,55 +22,62 @@ const PARALLEL = 2;
 let running = 0;
 const waiting: (() => void)[] = [];
 
-const small = (png: Buffer) => sharp(png).resize({ width: WIDTH, withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
-
-async function save(thumbKey: string, png: Buffer) {
-  await storage().putBuffer(thumbKey, await small(png), "image/webp");
-  known.add(thumbKey);
+async function save(pngKey: string, png: Buffer, size: CopySize) {
+  const { width, quality, key } = SIZES[size];
+  await storage().putBuffer(key(pngKey), await sharp(png).resize({ width, withoutEnlargement: true }).webp({ quality }).toBuffer(), "image/webp");
+  known.add(key(pngKey));
 }
 
-async function readFinal(finalKey: string): Promise<Buffer> {
+async function readImage(pngKey: string): Promise<Buffer> {
   const store = storage();
   try {
-    return await store.getBuffer(finalKey);
+    return await store.getBuffer(pngKey);
   } catch (err) {
     // some S3-compatible reads fail the SDK's checksum check although the bytes are right: read as a browser would
     if (store.driver !== "s3") throw err;
-    const res = await fetch(await store.readUrl(finalKey));
+    const res = await fetch(await store.readUrl(pngKey));
     if (!res.ok) throw err;
     return Buffer.from(await res.arrayBuffer());
   }
 }
 
-/** Right after a final image was stored. Never fails the render: a missing small copy is made when first asked for. */
-export async function saveDesignThumb(finalKey: string, png: Buffer): Promise<void> {
-  await save(keys.designThumb(finalKey), png).catch((err) => log.warn("design thumbnail not saved", { finalKey, err }));
+/** Right after an image was stored. Never fails the render: a missing copy is made when first asked for. */
+export async function saveDesignCopies(pngKey: string, png: Buffer, sizes: CopySize[]): Promise<void> {
+  for (const size of sizes) await save(pngKey, png, size).catch((err) => log.warn("design copy not saved", { pngKey, size, err }));
 }
 
-/** The storage key of the small copy, making it first when there is none yet. */
-export async function designThumbKey(finalKey: string): Promise<string> {
-  const thumbKey = keys.designThumb(finalKey);
-  if (known.has(thumbKey)) return thumbKey;
-  if (await storage().exists(thumbKey)) {
-    known.add(thumbKey);
-    return thumbKey;
+/** Removes the copies of an image that is itself being removed. */
+export async function deleteDesignCopies(pngKey: string): Promise<void> {
+  for (const { key } of Object.values(SIZES)) {
+    known.delete(key(pngKey));
+    await storage().delete(key(pngKey)).catch(() => undefined);
   }
-  let job = making.get(thumbKey);
+}
+
+/** The storage key of a light copy, making it first when there is none yet. */
+export async function designCopyKey(pngKey: string, size: CopySize): Promise<string> {
+  const copyKey = SIZES[size].key(pngKey);
+  if (known.has(copyKey)) return copyKey;
+  if (await storage().exists(copyKey)) {
+    known.add(copyKey);
+    return copyKey;
+  }
+  let job = making.get(copyKey);
   if (!job) {
     job = (async () => {
       while (running >= PARALLEL) await new Promise<void>((r) => waiting.push(r));
       running++;
       try {
-        await save(thumbKey, await readFinal(finalKey));
+        await save(pngKey, await readImage(pngKey), size);
       } finally {
         running--;
         waiting.shift()?.();
       }
-    })().finally(() => making.delete(thumbKey));
-    making.set(thumbKey, job);
+    })().finally(() => making.delete(copyKey));
+    making.set(copyKey, job);
   }
   await job;
-  return thumbKey;
+  return copyKey;
 }
 
 /**

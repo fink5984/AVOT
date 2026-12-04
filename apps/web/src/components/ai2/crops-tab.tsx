@@ -61,7 +61,7 @@ export function CropsTab({ itemId, crops, photos, canEdit, onChanged }: { itemId
             <li key={c.id} data-testid="crop-card" data-kind={c.kind} title={c.reason ?? undefined}>
               <a href={c.url} target="_blank" rel="noopener noreferrer" className="block aspect-[4/3] overflow-hidden rounded-lg bg-stone ring-1 ring-rule hover:ring-rule-strong">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={c.thumbUrl} alt={c.caption ?? CROP_KIND_LABEL[c.kind] ?? "תקריב"} className="size-full object-contain" loading="lazy" />
+                <img src={c.thumbUrl} alt={c.caption ?? CROP_KIND_LABEL[c.kind] ?? "תקריב"} className="size-full object-contain" decoding="async" />
               </a>
               <div className="space-y-0.5 pt-1 text-[12px]">
                 <div className="truncate text-ink-2" title={c.caption ?? undefined}>{CROP_KIND_LABEL[c.kind] ?? c.kind}{c.caption ? `: ${c.caption}` : ""}</div>
