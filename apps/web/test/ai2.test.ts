@@ -7,7 +7,7 @@ import { guardEstimate, marketAnswerZ, priceOnPage, vetComparables, type Compara
 import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, yearConflict, withGlossBadge, yearsIn } from "@/server/design/content";
 import { ARRANGEMENTS, PAGE_ARRANGEMENTS, arrangementFits, makePlan, planSchema, variationBrief, type PlanPicture } from "@/server/design/plan";
 import { compositionsOf, guardDirected } from "@/server/ai/cover-director";
-import { buildHtml, type EmbeddedPicture } from "@/server/design/html";
+import { buildHtml, type EmbeddedPicture, englishLines } from "@/server/design/html";
 import { emptyCopy, type DesignCopy } from "@/server/design/types";
 import { keepItemOnly, squareUp, straightenPage, trimToItem, validQuad } from "@/server/design/mask";
 import sharp from "sharp";
@@ -356,6 +356,17 @@ describe("several works in one volume, and a person's glosses", () => {
     expect(badgeSupported("GLOSSES", "עם עשרות הגהות בכתב ידו")).toBe(true);
     expect(badgeSupported("GLOSSES", "ובו בכתב ידו שתי הגהות")).toBe(true);
     expect(badgeSupported("GLOSSES", "אין בו הגהות בכתב יד")).toBe(false);
+    expect(badgeSupported("GLOSSES", "עשרות רבות של הגהות, ביאורים ומראי מקומות שנכתבו בצפיפות בשוליים")).toBe(true);
+    expect(badgeSupported("GLOSSES", "בדף לג הגהה ארוכה באותו כת\"י")).toBe(true);
+    expect(badgeSupported("GLOSSES", "אמרות טהורות - חתימה והגהה.")).toBe(true);
+    // proofreading mistakes and a printed commentary are not handwriting
+    expect(badgeSupported("GLOSSES", "רצופת שיבושי דפוס וטעויות הגהה בולטות")).toBe(false);
+    expect(badgeSupported("GLOSSES", "ההגהות שבספרי לבושי שרד שנדפסו במוהילב")).toBe(false);
+    // the place and year are written once on the English side
+    expect(englishLines("Jerusalem, 1945", "Jerusalem", "Jerusalem 1945")).toEqual({ sub: null, year: "Jerusalem 1945" });
+    expect(englishLines("Piotrków, 1905", "Piotrków", "Piotrków")).toEqual({ sub: null, year: "Piotrków 1905" });
+    expect(englishLines("Adar 5708 [1948]", null, "1948")).toEqual({ sub: "Adar 5708 [1948]", year: "" });
+    expect(englishLines("First Edition", "Munkacs", "Munkacs 1896")).toEqual({ sub: "First Edition", year: "Munkacs 1896" });
     // the cover of such a copy always carries the badge; a printed commentary never gets one
     expect(withGlossBadge(emptyCopy("מדרש רבה"), "עם עשרות הגהות בכתב ידו").badges).toEqual(["GLOSSES"]);
     expect(withGlossBadge(emptyCopy("מדרש רבה"), "עם הגהות הגאון").badges).toEqual([]);

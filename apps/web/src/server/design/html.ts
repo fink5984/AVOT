@@ -170,6 +170,22 @@ export function titleLines(title: string): string[] {
   return lines.filter(Boolean);
 }
 
+/**
+ * The small English line under the title and the script line of place and year often say the same thing: it is written
+ * once. A line of place and year alone moves to the script line; a fuller date keeps its own line without the repeat.
+ */
+export function englishLines(sub: string | null, place: string | null, year: string): { sub: string | null; year: string } {
+  if (!sub || !year) return { sub, year };
+  const words = (t: string): string[] => t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const s = words(sub);
+  const y = words(year);
+  if (y.every((w) => s.includes(w))) {
+    const onlyPlaceAndYear = s.every((w) => y.includes(w) || words(place ?? "").includes(w) || /^\d{3,4}$/.test(w));
+    return onlyPlaceAndYear ? { sub: null, year: sub.replace(/[,\[\]]/g, "") } : { sub, year: "" };
+  }
+  return s.every((w) => y.includes(w)) ? { sub: null, year } : { sub, year };
+}
+
 /** the one thing worth a red seal, or none */
 function sealOf(copy: DesignCopy): { he: string[]; en: string | null } | null {
   // what a person wrote in this very copy comes before anything the edition says
@@ -276,8 +292,7 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const sub = detail ?? [plan.show.author ? copy.authorHe : null, place].filter(Boolean).join(" · ");
     const english = both && !!copy.titleEn;
     const enKicker = english && plan.hook !== "none" ? copy.hookEn : null;
-    const enSub = english && plan.show.subtitle ? copy.subtitleEn : null;
-    const enYear = both && plan.show.placeYear ? [copy.placeEn, copy.yearEn].filter(Boolean).join(" ") : "";
+    const { sub: enSub, year: enYear } = englishLines(english && plan.show.subtitle ? copy.subtitleEn : null, copy.placeEn, both && plan.show.placeYear ? [copy.placeEn, copy.yearEn].filter(Boolean).join(" ") : "");
     const lines = (text: string) => titleLines(text).map((x) => `<span>${esc(x)}</span>`).join("");
     const top = `<div class="half upper">${kicker ? `<div class="fit kh">${esc(kicker)}</div>` : ""}<div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : 1))}px">${lines(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}<div class="orn"><i></i><b></b><i></i></div></div>`;
     // without an English title the lower half still carries the place and year, in Hebrew
