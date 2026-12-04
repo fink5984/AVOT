@@ -28,19 +28,6 @@ async function save(pngKey: string, png: Buffer, size: CopySize) {
   known.add(key(pngKey));
 }
 
-async function readImage(pngKey: string): Promise<Buffer> {
-  const store = storage();
-  try {
-    return await store.getBuffer(pngKey);
-  } catch (err) {
-    // some S3-compatible reads fail the SDK's checksum check although the bytes are right: read as a browser would
-    if (store.driver !== "s3") throw err;
-    const res = await fetch(await store.readUrl(pngKey));
-    if (!res.ok) throw err;
-    return Buffer.from(await res.arrayBuffer());
-  }
-}
-
 /** Right after an image was stored. Never fails the render: a missing copy is made when first asked for. */
 export async function saveDesignCopies(pngKey: string, png: Buffer, sizes: CopySize[]): Promise<void> {
   for (const size of sizes) await save(pngKey, png, size).catch((err) => log.warn("design copy not saved", { pngKey, size, err }));
@@ -68,7 +55,8 @@ export async function designCopyKey(pngKey: string, size: CopySize): Promise<str
       while (running >= PARALLEL) await new Promise<void>((r) => waiting.push(r));
       running++;
       try {
-        await save(pngKey, await readImage(pngKey), size);
+        // a read that fails its checksum stays failed: bytes changed on the way must never become a stored copy
+        await save(pngKey, await storage().getBuffer(pngKey), size);
       } finally {
         running--;
         waiting.shift()?.();
