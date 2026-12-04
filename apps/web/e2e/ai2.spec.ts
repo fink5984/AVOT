@@ -105,6 +105,19 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   expect(buf.readUInt32BE(20)).toBe(1800);
   await (await import("node:fs/promises")).writeFile(path.join(SHOTS, "07-final-cover.png"), buf);
 
+  // the inventory shows the designed cover as the book's small picture, on a computer and on a phone
+  const number = item.item.inventoryNumber as string;
+  const size = page.viewportSize()!;
+  for (const [name, viewport] of [["13-inventory-cover", size], ["14-inventory-cover-phone", { width: 390, height: 844 }]] as const) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/inventory?q=${number}`);
+    const thumb = page.getByTestId("row-cover").filter({ visible: true }).first();
+    await expect(thumb).toBeVisible({ timeout: 60_000 });
+    await expect.poll(() => thumb.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBe(320);
+    await shot(page, name);
+  }
+  await page.setViewportSize(size);
+
   // the cover composed at the approval is on the book's screen, and can be edited now
   await page.goto(`/inventory/${id}`);
   await mediaTab("תמונת שער").click();

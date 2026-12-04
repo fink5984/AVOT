@@ -46,12 +46,29 @@ export interface InventoryRowDto {
   photoGate?: string | null;
   consignor: { id: string; name: string } | null;
   thumbAssetId: string | null;
+  coverUrl: string | null;
   location: { id: string; code: string; label: string } | null;
   assignment:
     | { lotId: string; lotNumber: number; commercialStatus: CommercialStatus; catalog: { id: string; number: string; name: string }; house: { slug: string; name: string; accentColor: string } }
     | { hidden: true }
     | null;
   updatedAt: string;
+}
+
+/* A designed cover is wide (5:3) and is shown whole; a plain photo keeps its square. */
+function RowThumb({ row, photo, cover, box }: { row: Pick<InventoryRowDto, "coverUrl" | "thumbAssetId">; photo: string; cover: string; box: string }) {
+  const src = row.coverUrl ?? (row.thumbAssetId ? `/api/assets/${row.thumbAssetId}/thumb` : null);
+  // a cover that cannot be read falls back to the photo
+  const [failed, setFailed] = useState<string | null>(null);
+  const shown = src && src === failed && row.thumbAssetId ? `/api/assets/${row.thumbAssetId}/thumb` : src;
+  const designed = !!shown && shown === row.coverUrl;
+  return (
+    <span className={cn("flex shrink-0 justify-center", box)}>
+      <span className={cn("block overflow-hidden rounded-md bg-stone ring-1 ring-rule", designed ? cover : photo)}>
+        {shown && <img src={shown} alt="" loading="lazy" decoding="async" onError={() => setFailed(shown)} data-testid={designed ? "row-cover" : "row-photo"} className="size-full object-cover" />}
+      </span>
+    </span>
+  );
 }
 
 export function InventoryActions({ canCreate, canImport, autoOpen }: { canCreate: boolean; canImport: boolean; autoOpen?: boolean }) {
@@ -99,6 +116,7 @@ function rowFromCreated(item: { id: string; inventoryNumber: string; barcode: st
     photoGate: "לא ניתן לשייך את הספר לקטלוג לפני השלמת הצילום. (הספר טרם צולם)",
     consignor,
     thumbAssetId: null,
+    coverUrl: null,
     location: null,
     assignment: null,
     updatedAt: item.updatedAt,
@@ -288,9 +306,7 @@ export function InventoryTable({
                 <li key={r.id} className={cn("relative px-3 py-3", selected.has(r.id) && "bg-accent-soft/50")}>
                   <div className="flex gap-3">
                   <input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)} aria-label={`בחירת ${r.inventoryNumber}`} className="relative z-10 mt-1 size-5 shrink-0 accent-[var(--color-ink)]" />
-                  <span className="block size-14 shrink-0 overflow-hidden rounded-md bg-stone ring-1 ring-rule">
-                    {r.thumbAssetId && <img src={`/api/assets/${r.thumbAssetId}/thumb`} alt="" loading="lazy" decoding="async" className="size-full object-cover" />}
-                  </span>
+                  <RowThumb row={r} photo="size-14" cover="h-12 w-20" box="w-20" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <Link href={`/inventory/${r.id}`} className="block text-[14.5px] font-medium leading-snug text-ink after:absolute after:inset-0">
                       {r.title}
@@ -327,7 +343,7 @@ export function InventoryTable({
                   <th className="w-10 ps-4 pe-1 py-2.5">
                     <input type="checkbox" aria-label="בחירת הכול" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(all.map((r) => r.id)))} className="size-4 accent-[var(--color-ink)]" />
                   </th>
-                  <th className="w-12 px-1 py-2.5" aria-label="תמונה" />
+                  <th className="w-[4.75rem] px-1 py-2.5" aria-label="תמונה" />
                   <th className="px-2 py-2.5 text-start font-medium">שם הספר</th>
                   <th className="hidden w-28 px-2 py-2.5 text-start font-medium md:table-cell">צילום</th>
                   <th className="hidden w-32 px-2 py-2.5 text-start font-medium md:table-cell">מצב פרטי הפריט</th>
@@ -343,9 +359,7 @@ export function InventoryTable({
                       <input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)} aria-label={`בחירת ${r.inventoryNumber}`} className="size-4 accent-[var(--color-ink)]" />
                     </td>
                     <td className="px-1 py-1.5">
-                      <span className="block size-9 overflow-hidden rounded-md bg-stone ring-1 ring-rule">
-                        {r.thumbAssetId && <img src={`/api/assets/${r.thumbAssetId}/thumb`} alt="" loading="lazy" decoding="async" className="size-full object-cover" />}
-                      </span>
+                      <RowThumb row={r} photo="size-9" cover="h-10 w-[4.25rem]" box="w-[4.25rem]" />
                     </td>
                     <td className="max-w-0 px-2 py-1.5">
                       <Link href={`/inventory/${r.id}`} className="block truncate font-medium text-ink after:absolute after:inset-0">

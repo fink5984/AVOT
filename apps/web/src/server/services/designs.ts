@@ -11,6 +11,7 @@ import { asJson } from "../json";
 import type { UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
 import { keys, storage } from "../storage";
+import { saveDesignThumb } from "./design-thumbs";
 import { enqueueJob } from "../jobs/queue";
 import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
@@ -383,9 +384,11 @@ export async function renderFinal(designId: string, userId: string | null = null
     const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) });
     const key = keys.design(design.organizationId, design.id, `final-${Date.now()}-${randomUUID().slice(0, 8)}`);
     await storage().putBuffer(key, r.png, "image/png");
+    await saveDesignThumb(key, r.png);
     // the approved text changed while rendering: this image is not published
     if (subjectHash(await designSubject(design.organizationId, design.inventoryItemId, design.lotId)) !== hash) {
       await storage().delete(key).catch(() => undefined);
+      await storage().delete(keys.designThumb(key)).catch(() => undefined);
       await set("STALE", "התוכן השתנה בזמן הרינדור");
       return { status: "STALE", warnings: [], issues: verified.issues };
     }

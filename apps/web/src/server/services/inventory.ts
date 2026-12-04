@@ -17,6 +17,7 @@ import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { openChangeRequests } from "./consignor-text";
 import { photoReadinessMany } from "./photo-readiness";
+import { designThumbUrls } from "./design-thumbs";
 import { recordEdit, saveVersion, type VersionSource } from "./item-versions-store";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
 import { ITEM_FORMAT_FIELDS, formatToStore, itemTextFormatSchema, readTextFormat, sameSegments, type TextFormat } from "@/lib/rich-text";
@@ -551,7 +552,7 @@ export async function listInventory(user: UserPrincipal, o: InventoryListOptions
         select: { id: true, inventoryItemId: true },
       })
     : [];
-  const [openNotes, consignorChanges, readiness] = await Promise.all([openNoteCounts(user.organizationId, rows.map((r) => r.id)), openChangeRequests(user.organizationId, rows.map((r) => r.id)), photoReadinessMany(rows.map((r) => r.id), db, { action: "assign" })]);
+  const [covers, openNotes, consignorChanges, readiness] = await Promise.all([designThumbUrls(user.organizationId, rows.map((r) => r.id)), openNoteCounts(user.organizationId, rows.map((r) => r.id)), openChangeRequests(user.organizationId, rows.map((r) => r.id)), photoReadinessMany(rows.map((r) => r.id), db, { action: "assign" })]);
   return {
     total,
     page,
@@ -582,6 +583,8 @@ export async function listInventory(user: UserPrincipal, o: InventoryListOptions
         photoGate: readiness.get(r.id)?.reason ?? null,
         consignor: r.consignor,
         thumbAssetId: r.primaryAssetId ?? firstThumbs.find((t) => t.inventoryItemId === r.id)?.id ?? null,
+        /** the designed cover, shown instead of the photo when the book has one */
+        coverUrl: covers.get(r.id) ?? null,
         location: r.currentLocation ? { id: r.currentLocation.id, code: r.currentLocation.code, label: locationLabel(r.currentLocation) } : null,
         assignment: lot
           ? visible

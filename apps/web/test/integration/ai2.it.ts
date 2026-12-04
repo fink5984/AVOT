@@ -11,7 +11,9 @@ import { db } from "@/server/db";
 import { storage } from "@/server/storage";
 import { requestAnalysis, runAnalysis, getAiState } from "@/server/services/ai-analysis";
 import { approveReview } from "@/server/services/item-review";
-import { updateItem } from "@/server/services/inventory";
+import { listInventory, updateItem } from "@/server/services/inventory";
+import { designThumbKey } from "@/server/services/design-thumbs";
+import { keys } from "@/server/storage";
 import { setProviderOverride } from "@/server/ai/providers";
 import { savePipelineSettings } from "@/server/ai/settings";
 import { setWebSearchOverride, type WebSearchRequest } from "@/server/ai/research-providers";
@@ -289,6 +291,25 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const done = (await findDesign(ctx.org.id, item.id, null))!;
     expect(done.status).toBe("READY");
     expect(await freshFinal(done)).toBe(true);
+
+    // the inventory list shows the designed cover as a small picture, made together with the final image
+    const row = async () => (await listInventory(ctx.editor, { q: item.inventoryNumber })).items.find((r) => r.id === item.id)!;
+    expect((await row()).coverUrl).toContain(`/api/designs/${done.id}/thumb?v=`);
+    const thumbKey = keys.designThumb(done.finalKey!);
+    expect(await storage().exists(thumbKey)).toBe(true);
+    expect((await sharp(await storage().getBuffer(thumbKey)).metadata()).width).toBe(320);
+    // a cover made before the small pictures existed gets one when somebody first looks
+    const older = done.finalKey!.replace("final-", "final-older-");
+    await storage().putBuffer(older, await storage().getBuffer(done.finalKey!), "image/png");
+    expect(await storage().exists(keys.designThumb(older))).toBe(false);
+    expect(await designThumbKey(older)).toBe(keys.designThumb(older));
+    expect(await storage().exists(keys.designThumb(older))).toBe(true);
+    // choosing the plain photo, or a design that waits for a correction, shows the photo again
+    await db.itemDesign.update({ where: { id: done.id }, data: { plainChosen: true } });
+    expect((await row()).coverUrl).toBeNull();
+    await db.itemDesign.update({ where: { id: done.id }, data: { plainChosen: false, status: "BLOCKED" } });
+    expect((await row()).coverUrl).toBeNull();
+    await db.itemDesign.update({ where: { id: done.id }, data: { status: "READY" } });
     const state = await db.itemAiState.findUniqueOrThrow({ where: { inventoryItemId: item.id } });
     expect(state.valuationStale).not.toBeNull();
 
