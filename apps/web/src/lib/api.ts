@@ -33,6 +33,12 @@ export async function api<T = unknown>(url: string, init: RequestInit & { json?:
     }
     throw new ApiError(err?.message ?? `שגיאה (${res.status})`, res.status, err?.code ?? "HTTP", err?.details);
   }
+  // "all good" with no answer of the app in it: something on the way (an internet filter, a captive page) replaced it.
+  // Handing the screen a null would only break it.
+  if (data === null && res.status !== 204 && text.trim() !== "null") {
+    const type = res.headers.get("content-type")?.split(";")[0];
+    throw new ApiError(`לא התקבלה תשובה תקינה מהשרת (קוד ${res.status}, ${text ? (type ?? "תוכן לא מוכר") : "ללא תוכן"}). ייתכן שסינון אינטרנט או חיבור חלש חסמו אותה. רעננו ובדקו אם השינוי נשמר.`, res.status, "BAD_RESPONSE");
+  }
   return data as T;
 }
 

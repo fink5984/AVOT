@@ -267,7 +267,7 @@ export async function confirmCloseups(organizationId: string, itemId: string, se
     category: opts.category ?? "backfill",
     job: opts.job ?? null,
     validator: checkZ,
-    request: { instructions: CHECK_RULES, userText: "# הקטעים", images, schemaName: "cover_closeups", schema: CHECK_SCHEMA as unknown as Record<string, unknown>, maxOutputTokens: 4000 },
+    request: { instructions: CHECK_RULES, userText: "# הקטעים", images, schemaName: "cover_closeups", schema: CHECK_SCHEMA as unknown as Record<string, unknown>, maxOutputTokens: 16_000 },
   });
   const ids = new Set<string>();
   const shows = new Set<string>();

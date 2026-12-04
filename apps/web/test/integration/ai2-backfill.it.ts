@@ -25,6 +25,8 @@ import { closeRenderer } from "@/server/design/render";
 import { createPhotographedBook, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
 
 class Fake implements AiProvider {
+  /** the answer about which close-up the catalog text presents as of interest */
+  pick: unknown = null;
   readonly name = "openai" as const;
   readonly model = "gpt-5.4-mini";
   requests: ProviderRequest[] = [];
@@ -46,6 +48,8 @@ class Fake implements AiProvider {
     else if (req.schemaName === "backfill_locate") body = { regions: [{ imageId: "img-02", finding: "f1", kind: "stamp", x: 0.2, y: 0.6, w: 0.4, h: 0.2, caption: "חותמת", confidence: "high" }] };
     // the bigger cut is a slip someone left in the book, the other one is written on the leaf itself
     else if (req.schemaName === "cover_gloss_judge") body = { candidates: [{ id: "g1", what: "loose_note", legible: 9 }, { id: "g2", what: "gloss", legible: 6 }], best: ["g1", "g2"] };
+    else if (req.schemaName === "cover_closeups") body = { closeups: req.images.map((i) => ({ imageId: i.id, content: "stamp", complete: true })) };
+    else if (req.schemaName === "cover_closeup_pick" && this.pick) body = this.pick;
     else throw new ProviderError("bad_request", `unexpected ${req.schemaName}`);
     return { text: JSON.stringify(body), usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 50, reasoningTokens: 0, extraReasoningTokens: 0 }, model: this.model, requestId: null, finish: "completed" };
   }
@@ -149,7 +153,7 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     const results = await backfillItem(ctx.org.id, await planItem(ctx.org.id, itemId), meter, { maxCalls: 20, maxCostUsd: 5 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     // no whole-book analysis: only focused calls, and images only for the finding's photo
-    expect(fake.requests.map((r) => r.schemaName).filter((n) => n !== "cover_corners" && n !== "cover_closeups")).toEqual(["backfill_categories", "backfill_locate", "cover_director", "catalog_finalize"]);
+    expect(fake.requests.map((r) => r.schemaName).filter((n) => n !== "cover_corners" && !n.startsWith("cover_closeup"))).toEqual(["backfill_categories", "backfill_locate", "cover_director", "catalog_finalize"]);
     // the cover texts are written from the catalog text alone: no photo is sent for them
     expect(fake.requests.find((r) => r.schemaName === "catalog_finalize")!.images).toEqual([]);
     expect(new Set(fake.requests[1]!.images.map((i) => i.id.replace(/-(top|bottom)$/, "")))).toEqual(new Set(["img-02"]));
@@ -190,5 +194,32 @@ describe.skipIf(!hasDb)("AI 2.0 backfill", () => {
     expect(judged.images.map((i) => i.id)).toEqual(["g1", "g1-page", "g2", "g2-page"]);
     // a real level gloss was there: nothing more is searched for
     expect(fake.requests.map((r) => r.schemaName)).not.toContain("cover_glosses");
+  }, 60_000);
+
+  it("only a detail the catalog text presents as of interest is magnified - the stamp it is about, not just any stamp", async () => {
+    await db.itemCrop.updateMany({ where: { inventoryItemId: itemId }, data: { removedAt: new Date() } });
+    await db.inventoryItem.update({ where: { id: itemId }, data: { catalogHeadline: "עותק הגאון רבי חיים ברים", catalogDescription: "מספרייתו של רבי חיים ברים, הנושא את חותמותיו. מופיעה גם חותמת רובינשטיין." } });
+    const photo = await db.photoAsset.findFirstOrThrow({ where: { inventoryItemId: itemId, category: "TITLE_PAGE", deletedAt: null } });
+    const cut = (box: { x: number; y: number; w: number; h: number }) => makeCrop({ organizationId: ctx.org.id, itemId, assetId: photo.id, sourceKind: "original", box, kind: "stamp", forGallery: true, forDesign: true, source: "AI" });
+    // the bigger one comes first by size alone: it is the stamp the text only mentions
+    const other = await cut({ x: 0.1, y: 0.1, w: 0.7, h: 0.3 });
+    const owner = await cut({ x: 0.1, y: 0.6, w: 0.4, h: 0.2 });
+    const settings = await getAiSettings(ctx.org.id);
+    const choose = () => chooseCloseups(ctx.org.id, itemId, settings, { finds: [], glossy: false, pictures: 1, category: "backfill" });
+
+    fake.pick = { items: [{ id: "c1", reads: "רובינשטיין", interest: "listed", quote: "חותמת רובינשטיין" }, { id: "c2", reads: "ח. ברים", interest: "headline", quote: "הגאון רבי חיים ברים" }], best: ["c2", "c1"] };
+    fake.requests = [];
+    expect((await choose()).magnify.map((m) => m.ref)).toEqual([`c:${owner.id}`]);
+    const asked = fake.requests.find((r) => r.schemaName === "cover_closeup_pick")!;
+    expect(asked.userText).toContain("רבי חיים ברים");
+    expect(asked.images).toHaveLength(2);
+
+    // said to be of interest with words the text does not have, or only mentioned: nothing is magnified
+    fake.pick = { items: [{ id: "c1", reads: "?", interest: "notable", quote: "חתימת הרמב\"ם" }, { id: "c2", reads: "?", interest: "listed", quote: "חותמותיו" }], best: ["c1", "c2"] };
+    expect(await choose()).toMatchObject({ magnify: [], judged: true });
+    // the question could not be asked: nothing goes on the cover, and the caller is told
+    fake.pick = null;
+    expect(await choose()).toMatchObject({ magnify: [], judged: false });
+    expect(await db.itemCrop.count({ where: { id: { in: [other.id, owner.id] }, removedAt: null } })).toBe(2);
   }, 60_000);
 });

@@ -8,9 +8,9 @@ import { getAiSettings } from "../ai/settings";
 import { compositionsOf, directCover, type Direction } from "../ai/cover-director";
 import type { AnalysisResult } from "../ai/schema";
 import { autoCopy, badgeSupported, withGlossBadge } from "../design/content";
-import { chooseCloseups } from "./closeups";
+import { chooseCloseups, KIND_CAPTION } from "./closeups";
 import { designCopySchema } from "../design/types";
-import { makePlan, planSchema, type DesignPlan } from "../design/plan";
+import { defaultBrief, makePlan, planSchema, type DesignPlan } from "../design/plan";
 import { RendererUnavailable } from "../design/render";
 import { writeAiGallery, type AiGalleryItem, type EvidenceRef } from "./gallery";
 import { designPictures, designSubject, renderFinal, renderPreview, upsertDesign } from "./designs";
@@ -18,9 +18,6 @@ import { JobDeferred } from "../jobs/queue";
 import type { DesignCopy } from "../design/types";
 import type { PlanBrief } from "../design/plan";
 import type { PipelineOutputs } from "./ai-outputs";
-
-/** what a close-up of a cover may show */
-const MAGNIFIED_KINDS = ["gloss", "dedication", "signature", "stamp", "illustration", "binding", "damage", "other"];
 
 /*
  * Putting the art director's decisions (ai/cover-director.ts) into the book: its catalog pictures, and - when a person
@@ -61,8 +58,8 @@ export async function writeDirectedGallery(organizationId: string, itemId: strin
 /**
  * The book's cover, composed at its approval: the director sees the photos together with the APPROVED headline and
  * description and decides the pictures, their number, cuts and arrangement. The texts come from the finalizer (checked
- * against the same approved text); the close-ups are the ones the analysis captioned. Without an answer the cover is
- * still made, from the default pictures. A person's own design is never replaced (upsertDesign).
+ * against the same approved text); the close-up is one the text presents as of interest (services/closeups.ts). Without
+ * an answer the cover is still made, from the default pictures. A person's own design is never replaced (upsertDesign).
  */
 export async function composeApprovedCover(organizationId: string, itemId: string, copy: DesignCopy | null, job: Job | null) {
   const subject = await designSubject(organizationId, itemId, null);
@@ -78,28 +75,29 @@ export async function composeApprovedCover(organizationId: string, itemId: strin
   const chosen = direction ? compositionsOf(direction, new Set(pictures.map((p) => p.ref))) : null;
   const run = await db.inventoryAnalysis.findFirst({ where: { inventoryItemId: itemId, kind: "catalog_ai", status: "COMPLETED", pipelineVersion: 2, restoredAt: null }, orderBy: { finishedAt: "desc" }, select: { outputs: true } });
   const proposed = (run?.outputs as unknown as PipelineOutputs | null)?.design ?? null;
-  const crops = await db.itemCrop.findMany({ where: { inventoryItemId: itemId, removedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true, width: true, height: true, forDesign: true } });
-  const captioned = crops.filter((c) => copy?.captions[c.id] && MAGNIFIED_KINDS.includes(c.kind));
-  let magnify: PlanBrief["magnify"] = (captioned.length ? captioned : crops.filter((c) => c.forDesign && MAGNIFIED_KINDS.includes(c.kind)))
-    .slice(0, 2)
-    .map((c) => ({ ref: `c:${c.id}`, shape: c.width / c.height > 2.2 ? ("rect" as const) : ("oval" as const) }));
   const said = `${subject.headline}\n${subject.description}`;
   const glossy = badgeSupported("GLOSSES", said);
+  // only what the approved text presents as of interest is magnified; a copy with handwritten glosses shows one of them
+  let magnify: PlanBrief["magnify"] = [];
+  try {
+    magnify = (await chooseCloseups(organizationId, itemId, settings, { finds: direction?.finds ?? [], glossy, pictures: chosen?.main.length ?? 1, category: "interactive", job })).magnify;
+  } catch (err) {
+    if (err instanceof JobDeferred) throw err;
+    log.warn("close-ups not chosen at approval, the cover goes without one", { itemId, err });
+  }
+  const shown = await designPictures(organizationId, subject.itemIds);
   let written = copy ?? autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
-  let shown = pictures;
-  if (glossy) {
-    // a copy with handwritten glosses shows one of them, whatever else it has
-    const closeups = await chooseCloseups(organizationId, itemId, settings, { finds: direction?.finds ?? [], glossy, pictures: chosen?.main.length ?? 1, category: "interactive", job });
-    if (closeups.magnify.length) magnify = closeups.magnify;
-    shown = await designPictures(organizationId, subject.itemIds);
-    written = withGlossBadge(written, said);
-    const first = magnify[0]?.ref.slice(2);
-    if (first && shown.some((p) => p.ref === `c:${first}` && p.role === "gloss") && !written.captions[first]) written = { ...written, captions: { ...written.captions, [first]: { he: "הגהה בכתב יד", en: null, quote: null } } };
+  if (glossy) written = withGlossBadge(written, said);
+  // every close-up on the cover says what it is
+  for (const m of magnify) {
+    const id = m.ref.slice(2);
+    const kind = shown.find((p) => p.ref === m.ref)?.role ?? "";
+    if (KIND_CAPTION[kind] && !written.captions[id]) written = { ...written, captions: { ...written.captions, [id]: { he: KIND_CAPTION[kind]!, en: null, quote: null } } };
   }
   // "no design needed" was said without seeing the photos: with several pictures worth showing there is one
   const family = proposed?.needed === false ? (glossy || (chosen?.main.length ?? 0) > 1 ? null : ("plain" as const)) : ((proposed?.family as PlanBrief["family"]) ?? null);
-  const brief: PlanBrief | null = chosen ? { ...chosen, family, magnify, reason: chosen.why } : glossy && magnify.length ? { main: shown.filter((p) => !p.isCrop && (p.role === "title_page" || p.role === "cover")).slice(0, 2).map((p) => p.ref), family: null, magnify } : null;
-  return upsertDesign(subject, { brief, copy: glossy ? written : copy, source: "AI" }, settings.pipeline.design);
+  const brief: PlanBrief | null = chosen ? { ...chosen, family, magnify, reason: chosen.why } : shown.some((p) => !p.isCrop) ? { main: defaultBrief(shown).main, family: null, magnify } : null;
+  return upsertDesign(subject, { brief, copy: written, source: "AI" }, settings.pipeline.design);
 }
 
 /**
@@ -131,7 +129,8 @@ export async function runDirectionJob(job: Job) {
     const same = (c: { main: string[]; arrangement?: string | null }) => !!was && c.arrangement === was.arrangement && c.main.join() === shownRefs.join();
     const other = same(composed) ? composed.alternatives.find((c) => !same(c)) : undefined;
     const chosen = other ? { ...composed, ...other, alternatives: [composed, ...composed.alternatives.filter((c) => c !== other)] } : composed;
-    const magnify = closeups.magnify.length ? closeups.magnify : (was?.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })) ?? []);
+    // "nothing worth magnifying" is an answer; only when it could not be checked does the old close-up stay
+    const magnify = closeups.magnify.length || closeups.judged ? closeups.magnify : (was?.magnifiers.map((m) => ({ ref: m.ref, shape: m.shape })) ?? []);
     const stored = designCopySchema.safeParse(design.copy);
     const copy = withGlossBadge(stored.success ? stored.data : autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle }), said);
     const plan = makePlan(pictures, { ...chosen, family: null, magnify, reason: composed.why }, copy, {

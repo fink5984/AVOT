@@ -6,7 +6,7 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Checkbox, Input, Select, Textarea } from "@/components/ui/field";
 import { useToast } from "@/components/ui/toast";
-import { api, errorMessage } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
 import { BADGE_CODES, BADGE_LABEL, type DesignCopy } from "@/server/design/types";
 import type { DesignPlan } from "@/server/design/plan";
 import type { DesignView } from "@/server/services/designs";
@@ -67,6 +67,8 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
       onChanged?.();
     } catch (e) {
       toast.error(errorMessage(e));
+      // the change may have been made although its answer was lost: show what there is now
+      if (e instanceof ApiError && e.code === "BAD_RESPONSE") await api<DesignView>(url).then(load).catch(() => undefined);
     } finally {
       setBusy(null);
     }

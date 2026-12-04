@@ -276,7 +276,9 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const result = (await finalizeItem(ctx.org.id, item.id, ctx.admin.userId))!;
     expect(result.aiUsed).toBe(true);
     // the texts are written again from what was approved, then the cover is composed
-    expect(fake.requests.map((r) => r.schemaName)).toEqual(["catalog_finalize", "cover_director"]);
+    // then the close-ups the book has are looked at, so the cover magnifies only what the approved text is about
+    expect(fake.requests.map((r) => r.schemaName).filter((n) => !n.startsWith("cover_closeup"))).toEqual(["catalog_finalize", "cover_director"]);
+    expect(fake.requests.some((r) => r.schemaName === "cover_closeups")).toBe(true);
     expect(fake.requests[0]!.images).toHaveLength(0);
     expect(fake.requests[1]!.userText).toContain("עקיבא איגר");
 

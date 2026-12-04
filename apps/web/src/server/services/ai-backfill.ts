@@ -17,10 +17,11 @@ import { activeProvider } from "../ai/config";
 import { computeCost } from "../ai/pricing";
 import { autoCopy, badgeSupported, contentHashOf, verifyCopy, withGlossBadge } from "../design/content";
 import { log } from "../log";
+import { defaultBrief } from "../design/plan";
 import { copyFromAnswer, focusedCheck } from "./finalizer";
 import { categoryIdsByName, ensureCategories, writeItemCategories } from "./categories";
 import { tryMakeCrop, type SourceKind } from "./crops";
-import { chooseCloseups } from "./closeups";
+import { chooseCloseups, KIND_CAPTION } from "./closeups";
 import { writeAiGallery, type AiGalleryItem } from "./gallery";
 import { saveValuation } from "./valuations";
 import { designSubject, designPictures, findDesign, freshFinal, renderFinal, renderPreview, upsertDesign } from "./designs";
@@ -347,8 +348,6 @@ async function fillCrops(organizationId: string, itemId: string, settings: Resol
   }
 }
 
-const KIND_CAPTION: Record<string, string> = { gloss: "הגהה בכתב יד", dedication: "הקדשה", signature: "חתימה", stamp: "חותמת" };
-
 async function fillDesign(organizationId: string, itemId: string, settings: ResolvedAiSettings, meter: Meter, limits: BackfillLimits) {
   const subject = await designSubject(organizationId, itemId, null);
   const text = { headline: subject.headline, description: subject.description };
@@ -404,7 +403,8 @@ async function fillDesign(organizationId: string, itemId: string, settings: Reso
   // every close-up on the cover says what it is; when the model's caption did not hold, the plain kind of thing it is
   for (const c of crops.filter((x) => magnify.some((m) => m.ref === `c:${x.id}`))) if (!copy.captions[c.id] && KIND_CAPTION[c.kind]) copy.captions[c.id] = { he: KIND_CAPTION[c.kind]!, en: null, quote: null };
   copy = withGlossBadge(copy, said);
-  const brief = chosenCover ? { ...chosenCover, magnify, reason: chosenCover.why } : main.length ? { main, magnify, boxes } : null;
+  // without a brief the plan would magnify whatever close-up there is: the choice above holds either way
+  const brief = chosenCover ? { ...chosenCover, magnify, reason: chosenCover.why } : { main: main.length ? main : defaultBrief(pictures).main, magnify, boxes };
   const design = await upsertDesign(subject, { brief, copy, source: "AUTO" }, settings.pipeline.design);
   if (!design) return;
   await db.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId, designCopy: asJson(copy) }, update: {} });
