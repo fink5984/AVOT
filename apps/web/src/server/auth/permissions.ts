@@ -135,7 +135,7 @@ export const PERMISSIONS = {
   "bidspirit.view": ["ADMIN", "EDITOR", "VIEWER"],
   /** run the readiness check and compare with the platform (reads only) */
   "bidspirit.check": ["ADMIN", "EDITOR"],
-  /** link / create a sale and send the catalog. Admins by role; anyone else only when granted */
+  /** link / create a sale and send the catalog: system admins only, never granted to anyone else */
   "bidspirit.sync": ["ADMIN"],
   /** allow a risky step: delete replaced pictures, overwrite changes made on the platform, take over an existing lot, write to a published sale */
   "bidspirit.approve": ["ADMIN"],
@@ -148,18 +148,17 @@ export function can(role: Role, permission: Permission): boolean {
 }
 
 /** Permissions an admin may grant to an individual user on top of their role (user management screen). */
-export const GRANTABLE_PERMISSIONS = ["item.review.approve", "pick.release.unpaid", "shipment.partial", "bidspirit.sync", "bidspirit.approve"] as const satisfies readonly Permission[];
+export const GRANTABLE_PERMISSIONS = ["item.review.approve", "pick.release.unpaid", "shipment.partial"] as const satisfies readonly Permission[];
 export const GRANTABLE_LABEL: Record<(typeof GRANTABLE_PERMISSIONS)[number], string> = {
   "item.review.approve": "אישור סופי של פרטי ספרים",
   "pick.release.unpaid": "שחרור לליקוט לפני תשלום",
   "shipment.partial": "אישור משלוח חלקי",
-  "bidspirit.sync": "סנכרון קטלוג לביטספיריט",
-  "bidspirit.approve": "אישור פעולות סנכרון בעלות סיכון",
 };
 
 /** The role's permissions plus the ones granted to this person. Use it for every check that can be granted individually. */
 export function canUser(user: { role: Role; extraPermissions?: readonly string[] }, permission: Permission): boolean {
   // a consignor (portal) account never holds an internal permission, not even one granted by mistake
   if (user.role === "CONSIGNOR") return false;
-  return can(user.role, permission) || (user.extraPermissions ?? []).includes(permission);
+  // only a permission that may be granted counts as granted: anything else follows the role alone
+  return can(user.role, permission) || ((GRANTABLE_PERMISSIONS as readonly Permission[]).includes(permission) && (user.extraPermissions ?? []).includes(permission));
 }

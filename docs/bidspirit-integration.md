@@ -32,7 +32,7 @@ AVOT היא מקור האמת של הקטלוג. Bidspirit היא מערכת ה�
 
 **מסכים:** הגדרות ← אינטגרציות · כפתור "סנכרון לביטספיריט" בקטלוג · `/catalogs/<id>/bidspirit` · חלונית "ביטספיריט" בדף הלוט (רגיל ומשולב).
 
-**הרשאות:** `bidspirit.view` (מנהל, עורך, צופה) · `bidspirit.check` (מנהל, עורך) · `bidspirit.sync` ו-`bidspirit.approve` (מנהל; ניתן להעניק למשתמש) · הגדרות החיבור: `settings.manage`.
+**הרשאות:** `bidspirit.view` (מנהל, עורך, צופה) · `bidspirit.check` (מנהל, עורך) · `bidspirit.sync` ו-`bidspirit.approve` (**מנהל מערכת בלבד**; לא ניתן להעניק למשתמש אחר) · הגדרות החיבור: `settings.manage`.
 
 ## מה נחשב "לוט מוכן"
 

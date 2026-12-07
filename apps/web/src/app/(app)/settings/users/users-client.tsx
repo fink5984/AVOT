@@ -139,21 +139,6 @@ export function UsersAdmin({
         {u.canApprove ? "מורשה" : "ללא"}
       </label>
     );
-  const bidspiritCell = (u: UserRow) =>
-    u.role === "ADMIN" ? (
-      <span className="text-[12.5px] text-muted">לפי התפקיד</span>
-    ) : (
-      <Select
-        className="h-8"
-        aria-label={`סנכרון לביטספיריט: ${u.name}`}
-        value={!u.extraPermissions.includes("bidspirit.sync") ? "" : u.extraPermissions.includes("bidspirit.approve") ? "approve" : "sync"}
-        onChange={(e) => grant(u, { "bidspirit.sync": e.target.value !== "", "bidspirit.approve": e.target.value === "approve" })}
-      >
-        <option value="">ללא</option>
-        <option value="sync">סנכרון</option>
-        <option value="approve">סנכרון ואישור סיכונים</option>
-      </Select>
-    );
   const rowActions = (u: UserRow) => (
     <>
       <Button size="sm" variant="ghost" icon={<KeyRound />} onClick={() => reset(u)}>
@@ -218,10 +203,6 @@ export function UsersAdmin({
                   <div>{fmt.relative(u.lastActiveAt)}</div>
                 </div>
               </div>
-              <div>
-                <div className="mb-1 text-[11.5px] text-muted">ביטספיריט</div>
-                {bidspiritCell(u)}
-              </div>
               <div className="flex flex-wrap gap-2">{rowActions(u)}</div>
             </li>
           ))}
@@ -235,7 +216,6 @@ export function UsersAdmin({
                 <th className="w-44 px-3 py-3 text-start font-medium">תפקיד</th>
                 <th className="w-40 px-3 py-3 text-start font-medium">בתי מכירות</th>
                 <th className="w-28 px-3 py-3 text-start font-medium" title="הרשאה לסיים בדיקה ולאשר סופית את פרטי הספרים">אישור סופי</th>
-                <th className="w-40 px-3 py-3 text-start font-medium">ביטספיריט</th>
                 <th className="w-24 px-3 py-3 text-start font-medium">מצב</th>
                 <th className="w-32 px-3 py-3 text-start font-medium">פעילות אחרונה</th>
                 <th className="w-48 px-3 py-3" />
@@ -254,7 +234,6 @@ export function UsersAdmin({
                   <td className="px-3 py-2">{roleSelect(u)}</td>
                   <td className="px-3 py-2">{houseSelect(u)}</td>
                   <td className="px-3 py-2">{approveCell(u)}</td>
-                  <td className="px-3 py-2">{bidspiritCell(u)}</td>
                   <td className="px-3 py-2">{u.status === "ACTIVE" ? <Badge tone="green">פעיל</Badge> : <Badge tone="neutral">מושבת</Badge>}</td>
                   <td className="px-3 py-2 text-muted">{fmt.relative(u.lastActiveAt)}</td>
                   <td className="px-3 py-2">

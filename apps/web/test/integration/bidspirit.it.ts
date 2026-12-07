@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { storage } from "@/server/storage";
 import type { UserPrincipal } from "@/server/auth/principal";
+import { canUser } from "@/server/auth/permissions";
 import { JobDeferred, LeaseLost } from "@/server/jobs/queue";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
@@ -163,10 +164,15 @@ describe.skipIf(!hasDb)("bidspirit: first upload", () => {
     await setStartingPrice(s.org.admin, lots[0]!.lotId, { price: "100" });
   });
 
-  it("only a user with the permission may send, and a risky approval needs its own", async () => {
-    await expect(startSync(s.org.editor, s.catalog.id, {})).rejects.toMatchObject({ code: "FORBIDDEN" });
-    const syncOnly = { ...s.org.editor, extraPermissions: ["bidspirit.sync"] } as UserPrincipal;
-    await expect(startSync(syncOnly, s.catalog.id, { approvals: { removeImages: true } })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  it("only a system admin may send, even if someone else was granted the permission by other means", async () => {
+    for (const user of [s.org.editor, s.org.viewer, s.org.photographer, s.org.warehouse]) {
+      await expect(startSync(user, s.catalog.id, {})).rejects.toMatchObject({ code: "FORBIDDEN" });
+      const granted = { ...user, extraPermissions: ["bidspirit.sync", "bidspirit.approve"] } as UserPrincipal;
+      await expect(startSync(granted, s.catalog.id, {})).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(canUser(granted, "bidspirit.sync")).toBe(false);
+      expect(canUser(granted, "bidspirit.approve")).toBe(false);
+    }
+    expect(canUser(s.org.admin, "bidspirit.sync")).toBe(true);
   });
 
   it("19. a second synchronization cannot start while one is unfinished", async () => {
