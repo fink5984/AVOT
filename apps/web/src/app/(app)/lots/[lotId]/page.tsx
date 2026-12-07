@@ -3,7 +3,8 @@ import Link from "next/link";
 import { Camera, ChevronLeft, ChevronRight, Library, MapPin } from "lucide-react";
 import { PHOTO_CATEGORIES, type PhotoCategory } from "@avot/shared";
 import { requirePageUser } from "@/server/auth/principal";
-import { can } from "@/server/auth/permissions";
+import { can, canUser } from "@/server/auth/permissions";
+import { BidspiritLotPanel } from "@/components/bidspirit/lot-panel";
 import { db } from "@/server/db";
 import { lotProgress } from "@/server/services/lots";
 import { memberCounts } from "@/server/services/lot-members";
@@ -216,6 +217,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
         </div>
 
         <div className="space-y-4">
+          {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}-${lot.item.updatedAt.getTime()}`} />}
           <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
           {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
           <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />

@@ -79,6 +79,15 @@ export const mockStoreOf = (connectionId: string): MockStore => fileStore(mockFi
 
 const realTransport: Transport = (url, init) => fetch(url, { ...init, body: init.body as BodyInit | undefined, redirect: "error", cache: "no-store" });
 
+function observed(transport: Transport, observe: BuildOptions["observe"]): Transport {
+  if (!observe) return transport;
+  return async (url, init) => {
+    const res = await transport(url, init);
+    observe(new URL(url).pathname, res.status, await res.clone().json().catch(() => null));
+    return res;
+  };
+}
+
 /* ───────────── what has been proven ───────────── */
 
 export const SYNC_OPERATIONS: Operation[] = ["login", "listSales", "getCatalog", "getLot", "createLot", "updateLot", "uploadImage", "attachImage", "orderImages"];
@@ -135,6 +144,8 @@ export interface BuildOptions {
   writes: boolean;
   /** testing the connection on purpose: try to log in even after a previous failure */
   interactive?: boolean;
+  /** sees every answer (the smoke test records its structure) */
+  observe?: (path: string, status: number, body: unknown) => void;
 }
 
 export function platformFor(c: PlatformConnection, o: BuildOptions) {
@@ -154,7 +165,7 @@ export function platformFor(c: PlatformConnection, o: BuildOptions) {
   }
   const client = new BidspiritClient({
     baseUrl: mock ? "https://mock.bidspirit.com" : c.baseUrl!,
-    transport: mock ? mockTransport(mockStoreOf(c.id)) : realTransport,
+    transport: observed(mock ? mockTransport(mockStoreOf(c.id)) : realTransport, o.observe),
     writes: o.writes && (mock || (c.writesEnabled && liveWritesAllowedByServer())),
     user: secrets.user,
     password: secrets.password,

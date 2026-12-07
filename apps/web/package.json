@@ -22,6 +22,7 @@
     "fix-crop": "dotenv -e .env.local -- tsx --conditions=react-server scripts/fix-crop.ts",
     "reprocess-photos": "dotenv -e .env.local -- tsx --conditions=react-server scripts/reprocess-photos.ts",
     "deskew": "dotenv -e .env.local -- tsx --conditions=react-server scripts/deskew-batch.ts",
+    "bidspirit:smoke": "dotenv -e .env.local -- tsx --conditions=react-server scripts/bidspirit-smoke.ts",
     "postinstall": "prisma generate",
     "ai:backfill": "dotenv -e .env.local -- tsx --conditions=react-server scripts/ai-backfill.ts"
   },

@@ -1,0 +1,127 @@
+import sharp from "sharp";
+import { describe, expect, it } from "vitest";
+import { BidspiritAdapter, flattenFields, parseLot } from "@/server/bidspirit/adapter";
+import { BidspiritClient, type Transport } from "@/server/bidspirit/client";
+import { normalizeBaseUrl } from "@/server/bidspirit/connection";
+import { diffPayload } from "@/server/bidspirit/diff";
+import { toUploadJpeg } from "@/server/bidspirit/images";
+import { mapLot, payloadHash, type SourceLot } from "@/server/bidspirit/mapper";
+import { memoryStore, mockTransport } from "@/server/bidspirit/mock";
+import { remoteChanges, verifyLot } from "@/server/bidspirit/verify";
+
+const source: SourceLot = {
+  lotId: "l1",
+  lotNumber: 57,
+  sortOrder: 57,
+  title: "ספר ",
+  description: 'שורה ראשונה  \r\nשורה "שנייה"',
+  author: null,
+  condition: "טוב",
+  price: "150.00",
+  categoryName: "חסידות",
+  tags: [],
+  members: [{ itemId: "i1", inventoryNumber: "10000001", title: "א" }],
+  images: [
+    { key: "a:1", fingerprint: "x", kind: "photo", storageKey: "k1", rotation: 0, inventoryItemId: "i1", label: "1" },
+    { key: "a:2", fingerprint: "y", kind: "photo", storageKey: "k2", rotation: 0, inventoryItemId: "i1", label: "2" },
+  ],
+};
+const map = (s: SourceLot) => mapLot(s, { sendCondition: true, categoryIds: new Map([["חסידות", "8"]]) });
+
+describe("bidspirit mapping and diff", () => {
+  it("maps plain text, whole prices and a category matched by name", () => {
+    const p = map(source);
+    expect(p.fields).toMatchObject({ itemIndex: "57", mainLangName: "ספר", mainLangDesc: 'שורה ראשונה\nשורה "שנייה"', mainLangAuthor: "", startPrice: "150", currency: "USD", categoryId: "8", internalCatalogNumber: "10000001" });
+    expect(mapLot(source, { sendCondition: false, categoryIds: new Map() }).fields).not.toHaveProperty("categoryId");
+  });
+
+  it("the hash changes only with what is sent", () => {
+    const p = map(source);
+    expect(payloadHash(map({ ...source, images: source.images.map((i) => ({ ...i, storageKey: `moved/${i.storageKey}` })) }))).toBe(payloadHash(p));
+    expect(payloadHash(map({ ...source, price: "151.00" }))).not.toBe(payloadHash(p));
+  });
+
+  it("tells added, replaced, removed and reordered pictures apart", () => {
+    const before = map(source);
+    const reordered = diffPayload(before, map({ ...source, images: [...source.images].reverse() }));
+    expect(reordered.images).toMatchObject({ reordered: true, mainChanged: true, added: [], removed: [], replaced: [] });
+    const replaced = diffPayload(before, map({ ...source, images: [source.images[0]!, { ...source.images[1]!, fingerprint: "z" }] }));
+    expect(replaced.images).toMatchObject({ replaced: ["2"], added: [], removed: [], reordered: false });
+    expect(diffPayload(before, before).any).toBe(false);
+  });
+});
+
+describe("bidspirit verification", () => {
+  const p = map(source);
+  const lot = (over: Record<string, unknown> = {}, images = ["1.jpg", "2.jpg"]) => ({ id: "9", itemIndex: "57", fields: { ...p.fields, ...over }, images });
+
+  it("ignores differences of form", () => {
+    expect(verifyLot(p, lot({ startPrice: 150, mainLangDesc: "שורה ראשונה<br>שורה &quot;שנייה&quot;", currency: "usd" }), ["1.jpg", "2.jpg"]).ok).toBe(true);
+  });
+
+  it("fails on a different value or order; an unreadable core field is not 'verified'", () => {
+    expect(verifyLot(p, lot({ mainLangName: "אחר" }), ["1.jpg", "2.jpg"]).ok).toBe(false);
+    expect(verifyLot(p, lot({}, ["2.jpg", "1.jpg"]), ["1.jpg", "2.jpg"]).ok).toBe(false);
+    const { startPrice: _gone, ...fields } = p.fields;
+    const missing = verifyLot(p, { id: "9", itemIndex: "57", fields, images: ["1.jpg", "2.jpg"] }, ["1.jpg", "2.jpg"]);
+    expect(missing.ok).toBe(false);
+    expect(missing.checks.find((c) => c.field === "startPrice")!.result).toBe("unverifiable");
+  });
+
+  it("a platform value that already equals what we are about to send is not a conflict", () => {
+    const baseline = { fields: { startPrice: "100" }, images: null };
+    expect(remoteChanges(baseline, lot({ startPrice: "120" }), { startPrice: "120" })).toEqual([]);
+    expect(remoteChanges(baseline, lot({ startPrice: "130" }), { startPrice: "120" })).toHaveLength(1);
+  });
+});
+
+describe("bidspirit client", () => {
+  const client = (transport: Transport, writes: boolean) => {
+    let cookie: string | null = null;
+    return new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport, writes, user: "u", password: "top-secret", token: "t", clientVersion: "1", localId: "l", session: { get: () => cookie, set: (v) => void (cookie = v) } });
+  };
+
+  it("sends nothing that writes when writing is off", async () => {
+    const store = memoryStore();
+    const adapter = new BidspiritAdapter(client(mockTransport(store), false));
+    expect(await adapter.listLots("227")).toEqual([]);
+    await expect(adapter.saveLot("227", { itemIndex: "1" }, null)).rejects.toMatchObject({ kind: "writes_disabled" });
+    await expect(adapter.uploadImage("a.jpg", Buffer.from("x"))).rejects.toMatchObject({ kind: "writes_disabled" });
+    await expect(adapter.createSale({ name: "n", number: "1", date: "2027-01-01", time: "19:00", currency: "USD" })).rejects.toMatchObject({ kind: "writes_disabled" });
+    expect(store.read().sales[0]!.lots).toEqual([]);
+  });
+
+  it("never repeats the password back in an error", async () => {
+    const echo: Transport = async () => new Response(JSON.stringify({ response: { errorType: "VALIDATION", message: "bad password top-secret" } }));
+    await expect(client(echo, true).login()).rejects.toThrow(/\*\*\*/);
+    await client(echo, true)
+      .login()
+      .catch((e: Error) => expect(e.message).not.toContain("top-secret"));
+  });
+
+  it("does not guess an unknown answer", async () => {
+    const odd: Transport = async () => new Response(JSON.stringify({ response: { items: [] } }), { headers: { "set-cookie": "s=1" } });
+    await expect(new BidspiritAdapter(client(odd, true)).listLots("1")).rejects.toMatchObject({ kind: "contract" });
+    expect(parseLot({ id: 1 })).toBeNull();
+    expect(parseLot({ id: 1, itemIndex: 5 })).toMatchObject({ images: null });
+    expect(flattenFields({ a: 1, b: null, c: ["x", "y"], d: { e: 1 }, f: false })).toEqual({ values: { a: "1", c: "x,y", f: "false" }, dropped: ["d"] });
+  });
+
+  it("accepts only bidspirit.com addresses, and test mode only a test host", () => {
+    expect(normalizeBaseUrl("https://otzarot.bidspirit.com/admin", "LIVE")).toBe("https://otzarot.bidspirit.com");
+    expect(normalizeBaseUrl("https://otzarot-qa.bidspirit.com", "TEST")).toBe("https://otzarot-qa.bidspirit.com");
+    for (const bad of ["http://otzarot.bidspirit.com", "https://bidspirit.com.evil.example", "https://localhost", "https://user:p@otzarot.bidspirit.com"]) expect(() => normalizeBaseUrl(bad, "LIVE")).toThrow();
+    expect(() => normalizeBaseUrl("https://otzarot.bidspirit.com", "TEST")).toThrow();
+  });
+});
+
+describe("bidspirit pictures", () => {
+  it("bakes the EXIF orientation and AVOT's rotation into the pixels", async () => {
+    // stored 200x100 with "rotate 90" in EXIF: upright it is 100x200
+    const sideways = await sharp({ create: { width: 200, height: 100, channels: 3, background: "#fff" } }).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+    const upright = await sharp(await toUploadJpeg(sideways, 0)).metadata();
+    expect([upright.width, upright.height, upright.orientation]).toEqual([100, 200, undefined]);
+    const turned = await sharp(await toUploadJpeg(sideways, 90)).metadata();
+    expect([turned.width, turned.height]).toEqual([200, 100]);
+  });
+});

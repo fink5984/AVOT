@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requirePageUser } from "@/server/auth/principal";
-import { can } from "@/server/auth/permissions";
+import { can, canUser } from "@/server/auth/permissions";
+import { BidspiritStrip } from "@/components/bidspirit/catalog-strip";
 import { db } from "@/server/db";
 import { listLots } from "@/server/services/lots";
 import { listTemplates } from "@/server/services/sale-import";
@@ -66,6 +67,8 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
     review: l.review,
     bibliography: l.bibliography,
   }));
+  // the status line is computed only for a catalog that is linked to a sale
+  const linked = canUser(user, "bidspirit.view") && (await db.externalSale.count({ where: { catalogId, unlinkedAt: null } })) > 0;
   const templates = can(user.role, "sales.import") ? await listTemplates(user.organizationId) : [];
   const activeLots = lots.filter((l) => l.assignmentStatus === "ACTIVE").length;
   const sold = lots.filter((l) => l.commercialStatus === "SOLD").length;
@@ -100,6 +103,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
             canImportSales={can(user.role, "sales.import")}
             templates={templates}
             activeLots={activeLots}
+            canBidspirit={canUser(user, "bidspirit.view")}
           />
         }
       >
@@ -112,6 +116,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
             </span>
           </div>
         )}
+        {linked && <BidspiritStrip catalogId={catalog.id} />}
       </PageHeader>
       <LotsTable
         catalogId={catalog.id}

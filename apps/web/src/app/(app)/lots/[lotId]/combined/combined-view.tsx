@@ -36,6 +36,7 @@ import { effectiveLotGallery, getItemGallery } from "@/server/services/gallery";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { FulfilmentCard } from "./fulfilment-card";
 import { LotPricePanel } from "@/components/lot-price-panel";
+import { BidspiritLotPanel } from "@/components/bidspirit/lot-panel";
 import { LotDesignPanel, LotValuationPanel } from "@/components/ai2/lot-catalog-panels";
 import { SalePanel } from "@/components/sales/sale-panel";
 
@@ -250,6 +251,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             />
           </div>
           <div className="space-y-4">
+            {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}`} />}
             <BookFacts user={user} detail={detail} />
             <PhotographerNotes
               itemId={detail.item.id}
@@ -309,6 +311,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             <BooksPanel lotId={lot.id} lotNumber={lot.lotNumber} books={books} canChange={open && canAssign} blockedReason={blockedReason} canCapture={canCapture} canAi={can(user.role, "ai.analyze")} />
           </div>
           <div className="space-y-4">
+            {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}`} />}
             <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
             {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
             <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />

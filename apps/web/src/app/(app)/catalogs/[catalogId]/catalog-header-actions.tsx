@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Flag, FileDown, FileUp, ReceiptText, MoreHorizontal, Package, Printer } from "lucide-react";
+import { Flag, FileDown, FileUp, ReceiptText, MoreHorizontal, Package, Printer, ArrowUpFromLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Menu } from "@/components/ui/menu";
@@ -29,6 +29,7 @@ export function CatalogHeaderActions({
   missingPrices = 0,
   canImportSales = false,
   templates = [],
+  canBidspirit = false,
 }: {
   catalogId: string;
   catalogNumber: string;
@@ -41,6 +42,7 @@ export function CatalogHeaderActions({
   missingPrices?: number;
   canImportSales?: boolean;
   templates?: { id: string; name: string }[];
+  canBidspirit?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -96,6 +98,11 @@ export function CatalogHeaderActions({
 
   return (
     <>
+      {canBidspirit && (
+        <Button variant="primary" icon={<ArrowUpFromLine />} onClick={() => router.push(`/catalogs/${catalogId}/bidspirit`)}>
+          סנכרון לביטספיריט
+        </Button>
+      )}
       {canExport && (
         <Button icon={<Package />} onClick={() => setExportOpen(true)}>
           הורדת תמונות

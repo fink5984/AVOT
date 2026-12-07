@@ -161,6 +161,12 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     if (changes.length) note(`שינויים שבוצעו בביטספיריט מוחלפים באישור: ${changes.map((c) => c.label).join(", ")}`);
   }
 
+  // a new number (lots were merged or removed in AVOT) that a leftover platform lot still holds: stop before doubling it
+  if (remote && !sameValue("itemIndex", remote.itemIndex, payload.fields.itemIndex)) {
+    const taken = (await i.listLots(true)).find((l) => l.id !== remote!.id && !i.otherMapped.has(l.id) && sameValue("itemIndex", l.itemIndex, payload.fields.itemIndex));
+    if (taken) return conflict({ kind: "duplicate_index", message: `המספר ${payload.fields.itemIndex} תפוס בביטספיריט על ידי פריט אחר (למשל לוט שאוחד או נמחק באבות). יש להוציא אותו שם, ואז לנסות שוב.`, externalId: taken.id });
+  }
+
   /* 4. what happens to the pictures - decided before anything is written */
   const wanted = new Set(payload.images.map((p) => key(p.key, p.fingerprint)));
   if (remote?.images) {
@@ -304,7 +310,8 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     extra.push({ field: "tags", label: "תגיות", result: has === null ? "unverifiable" : has === payload.tags.join(",") ? "ok" : "mismatch" });
   }
   const index = (await i.listLots(true)).filter((l) => sameValue("itemIndex", l.itemIndex, payload.fields.itemIndex) && !i.otherMapped.has(l.id));
-  extra.push(index.length === 1 && index[0]!.id === lotId ? { field: "unique", label: "פריט יחיד", result: "ok" } : { field: "unique", label: "פריט יחיד", result: "mismatch", actual: `${index.length} פריטים עם מספר ${payload.fields.itemIndex}` });
+  const alone = index.length === 1 && index[0]!.id === lotId;
+  extra.push(alone ? { field: "unique", label: "מספר לוט ייחודי", result: "ok" } : { field: "unique", label: `מספר ${payload.fields.itemIndex} תפוס גם בפריט נוסף בביטספיריט`, result: "mismatch", actual: `${index.length} פריטים` });
   await remember();
   const verification = verifyLot(payload, remote, names, extra);
   note(verification.ok ? "אומת בקריאה חוזרת" : "האימות נכשל");

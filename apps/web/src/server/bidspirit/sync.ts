@@ -20,7 +20,7 @@ import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "
 import { evaluate, type Issue } from "./readiness";
 import { catalogContext, onPlatform } from "./sales";
 import { loadCatalogLots, type LoadedLot } from "./source";
-import { remoteChanges, type Baseline } from "./verify";
+import { remoteChanges, verificationProblem, type Baseline } from "./verify";
 
 /*
  * Catalog synchronization.
@@ -110,7 +110,12 @@ export async function startSync(user: UserPrincipal, catalogId: string, raw: z.i
   if (await db.syncRun.findFirst({ where: { saleId: link.id, status: { in: ACTIVE_RUN } } })) throw new AppError("CONFLICT", "כבר רץ סנכרון לקטלוג הזה", { code: "SYNC_ACTIVE" });
 
   const initial = !link.firstSyncCompletedAt;
-  if (initial && input.kind === "LOTS") throw new AppError("CONFLICT", "לפני סנכרון של לוט בודד יש להשלים את ההעלאה הראשונה של הקטלוג כולו");
+  // before the first upload is complete a single lot may only be one that already went through it (a conflict or failure to resolve)
+  if (initial && input.kind === "LOTS") {
+    const attempted = await db.externalLot.count({ where: { saleId: link.id, lotId: { in: input.lotIds ?? [] } } });
+    if (!input.lotIds?.length || attempted !== new Set(input.lotIds).size) throw new AppError("CONFLICT", "לפני סנכרון של לוט בודד יש להפעיל את ההעלאה הראשונה של הקטלוג כולו");
+  }
+  const wholeCatalog = initial && input.kind !== "LOTS";
 
   // the sale itself, as it is now
   const { platform } = platformFor(connection, { writes: false });
@@ -131,7 +136,7 @@ export async function startSync(user: UserPrincipal, catalogId: string, raw: z.i
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
 
   let chosen: CurrentLot[];
-  if (initial) chosen = all;
+  if (wholeCatalog) chosen = all;
   else if (input.kind === "LOTS") {
     chosen = all.filter((l) => input.lotIds?.includes(l.source.lotId));
     if (!chosen.length) throw new AppError("NOT_FOUND", "הלוט אינו פעיל בקטלוג");
@@ -140,9 +145,9 @@ export async function startSync(user: UserPrincipal, catalogId: string, raw: z.i
 
   const issues = (await evaluate(chosen, all, { publishedCover: publishedCoverLots(rows) }, { checkFiles: true })).filter((i) => i.blocking);
   // the first upload is the whole catalog or nothing; a single requested lot must be ready too
-  if (issues.length && (initial || input.kind === "LOTS")) {
+  if (issues.length && (wholeCatalog || input.kind === "LOTS")) {
     const lots = new Set(issues.map((i) => i.lotId)).size;
-    throw new AppError("CONFLICT", initial ? `ההעלאה נחסמה: ${lots} לוטים אינם מוכנים. יש לתקן את כולם.` : "הלוט אינו מוכן לסנכרון", { code: "NOT_READY", issues });
+    throw new AppError("CONFLICT", wholeCatalog ? `ההעלאה נחסמה: ${lots} לוטים אינם מוכנים. יש לתקן את כולם.` : "הלוט אינו מוכן לסנכרון", { code: "NOT_READY", issues });
   }
   const blocked = new Set(issues.map((i) => i.lotId));
   chosen = chosen.filter((l) => !blocked.has(l.source.lotId));
@@ -150,7 +155,7 @@ export async function startSync(user: UserPrincipal, catalogId: string, raw: z.i
 
   const run = await db
     .$transaction(async (tx) => {
-      const created = await tx.syncRun.create({ data: { organizationId: user.organizationId, saleId: sale.id, kind: initial ? "INITIAL" : input.kind, approvals: asJson(approvals), createdById: user.userId } });
+      const created = await tx.syncRun.create({ data: { organizationId: user.organizationId, saleId: sale.id, kind: wholeCatalog ? "INITIAL" : input.kind, approvals: asJson(approvals), createdById: user.userId } });
       for (const l of chosen) {
         const row = await tx.externalLot.upsert({
           where: { saleId_lotId: { saleId: sale.id, lotId: l.source.lotId } },
@@ -253,7 +258,7 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
     return;
   }
   if (result.outcome === "unverified") {
-    const error = `האימות אחרי ההעלאה נכשל: ${result.verification.checks.filter((c) => c.result !== "ok" && c.field !== "imageContent").map((c) => c.label).join(", ")}`;
+    const error = `האימות אחרי ההעלאה נכשל: ${verificationProblem(result.verification)}`;
     await failLot(item, error, "manual", { verification: asJson(result.verification) });
     await db.syncRunItem.update({ where: { id: item.id }, data: { action: result.action, externalId: result.externalId, log: asJson(result.log) } });
     return;
@@ -379,8 +384,9 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
     summary = asJson({ error: err instanceof Error ? err.message : "לא ניתן לקרוא את הקטלוג" });
   }
   const status = ok === items.length ? "SUCCEEDED" : ok === 0 ? "FAILED" : "PARTIAL";
-  await closeRun(runId, status, { summary });
+  // first, so that nobody reading a finished run sees the catalog as not uploaded yet
   await markFirstSync(run.sale);
+  await closeRun(runId, status, { summary });
 }
 
 /** "the catalog was uploaded" only when every active lot is verified on the platform */

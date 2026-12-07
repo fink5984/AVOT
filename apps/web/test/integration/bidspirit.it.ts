@@ -20,6 +20,7 @@ import { connectionOfHouse, mockStoreOf, saveConnection, setWrites, submitMfa } 
 import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
+import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
 import { MOCK_MFA_CODE, type FaultKind, type MockSale } from "@/server/bidspirit/mock";
 import type { LotPayload } from "@/server/bidspirit/mapper";
 import { consignorOf, hasDb, makeOrg } from "./helpers";
@@ -526,6 +527,30 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     expect(remoteSale(s).lots[0]!.imageNames).toHaveLength(3);
   });
 
+  it("after a merge renumbers the catalog, a number still held by a leftover platform lot is not doubled", async () => {
+    const s = await fresh("bs-renumber", 3, 2);
+    expect((await sync(s)).status).toBe("SUCCEEDED");
+    const lots = await db.lot.findMany({ where: { catalogId: s.catalog.id }, orderBy: { lotNumber: "asc" } });
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: [lots[0]!.id, lots[1]!.id], keepLotId: lots[0]!.id, keepPrice: true });
+    await updateLot(s.org.admin, lots[0]!.id, { title: "שני ספרים", description: "יחד" });
+    await setLotApproval(s.org.admin, lots[0]!.id, { approve: true });
+    await db.itemDesign.updateMany({ where: { lotId: lots[0]!.id }, data: { plainChosen: true } });
+    const overview = await catalogOverview(s.org.admin, s.catalog.id);
+    // the absorbed lot stays on the platform and is reported; nothing there is deleted
+    expect(overview.removed.map((r) => r.number)).toEqual(["2"]);
+    const run = await sync(s);
+    expect(run.items.map((i) => [i.lotNumber, i.status])).toEqual([[1, "DONE"], [2, "CONFLICT"]]);
+    expect(run.items[1]!.error).toContain("תפוס בביטספיריט");
+    expect(remoteSale(s).lots.map((l) => l.itemIndex)).toEqual(["1", "2", "3"]);
+
+    // once the person takes the leftover lot out on the platform, the retry goes through
+    const state = s.mock.read();
+    state.sales[0]!.lots = state.sales[0]!.lots.filter((l) => l.itemIndex !== "2");
+    s.mock.write(state);
+    expect((await sync(s, { kind: "RETRY" })).status).toBe("SUCCEEDED");
+    expect(remoteSale(s).lots.map((l) => l.itemIndex)).toEqual(["1", "2"]);
+  });
+
   it("a published sale needs approval; a new sale can be created and linked", async () => {
     const s = await setup("bs-sale");
     await readyLot(s.org.admin, s.catalog.id, "ספר");
@@ -553,5 +578,28 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     // another server: the stored credentials do not follow
     const moved = await saveConnection(s.org.admin, s.org.house.id, { mode: "TEST", baseUrl: "https://otzarot-qa.bidspirit.com" });
     expect(moved).toMatchObject({ hasPassword: false, hasToken: false });
+  });
+});
+
+describe.skipIf(!hasDb)("bidspirit: the live smoke test (rehearsed against the simulator)", () => {
+  it("reads only by default; the write steps create, reorder, update, resume without duplicates and remove", async () => {
+    const s = await setup("bs-smoke");
+    const read = await runSmoke({ connection: s.connection, saleId: "227" });
+    expect(read.steps.filter((x) => x.ok === false)).toEqual([]);
+    expect(remoteSale(s).lots).toHaveLength(0);
+
+    const refused = await runSmoke({ connection: s.connection, saleId: "227", write: true, confirm: "1" });
+    expect(refused.steps.find((x) => x.ok === false)!.step).toBe("אישור לכתיבה");
+    expect(remoteSale(s).lots).toHaveLength(0);
+
+    const full = await runSmoke({ connection: s.connection, saleId: "227", write: true, confirm: "227", removeImage: true, tags: true, createSale: true });
+    expect(full.steps.filter((x) => x.ok === false)).toEqual([]);
+    expect(remoteSale(s).lots.map((l) => [l.itemIndex, l.imageNames.length])).toEqual([["9001", 3], ["9002", 5]]);
+    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags"]));
+    const md = reportMarkdown(full);
+    expect(md).toContain("אינה מהווה אימות");
+    expect(md).not.toContain("mock-token");
+    // the simulator never marks anything as verified for a real server
+    expect((await connectionOfHouse(s.org.house.id))!.verified).toEqual({});
   });
 });
