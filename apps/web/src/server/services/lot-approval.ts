@@ -11,7 +11,7 @@ import { CATALOG_APPROVAL_MANAGED_MESSAGE, isLotManaged } from "./catalog-owners
 import { designSubject, enqueueRender, findDesign, lotDesignFromBook, upsertDesign } from "./designs";
 import { isLotTextApproved, lotTextHash } from "./lot-approval-state";
 
-/* "אישור פרטי הלוט": the approval of a combined lot, after which its own cover is made. */
+/* "אישור פרטי הלוט": the approval of a combined lot, after which its own cover is made. Admins, or whoever may approve books. */
 
 export const lotApprovalSchema = z.object({
   approve: z.boolean(),
