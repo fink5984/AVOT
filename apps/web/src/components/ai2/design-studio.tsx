@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Download, ImageOff, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -44,10 +44,15 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
 
-  const load = (v: DesignView) => {
+  // the screen looks at the server again every few seconds while something is being prepared: what a person changed and
+  // has not saved yet stays, unless that part really changed on the server
+  const server = useRef({ plan: JSON.stringify(initial.design?.plan ?? null), copy: JSON.stringify(initial.design?.copy ?? null) });
+  const load = (v: DesignView, replace?: { plan?: boolean; copy?: boolean }) => {
     setView(v);
-    setPlan(v.design?.plan ?? null);
-    setCopy(v.design?.copy ?? null);
+    const next = { plan: JSON.stringify(v.design?.plan ?? null), copy: JSON.stringify(v.design?.copy ?? null) };
+    if (replace?.plan || next.plan !== server.current.plan) setPlan(v.design?.plan ?? null);
+    if (replace?.copy || next.copy !== server.current.copy) setCopy(v.design?.copy ?? null);
+    server.current = next;
   };
   useEffect(() => load(initial), [initial]);
 
@@ -55,20 +60,21 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   const pending = view.design?.status === "PENDING";
   useEffect(() => {
     if (!pending) return;
-    const timer = setInterval(() => void api<DesignView>(url).then(load).catch(() => undefined), 3000);
+    const timer = setInterval(() => void api<DesignView>(url).then((v) => load(v)).catch(() => undefined), 3000);
     return () => clearInterval(timer);
   }, [pending, url]);
 
   const send = async (name: string, body: unknown, done?: string) => {
     setBusy(name);
     try {
-      load(await api<DesignView>(url, { method: "POST", json: body }));
+      // saving a part (or going back to the AI's) shows what the server kept; the other part keeps its unsaved changes
+      load(await api<DesignView>(url, { method: "POST", json: body }), { plan: name === "plan" || name === "reset", copy: name === "copy" || name === "reset" });
       if (done) toast.success(done);
       onChanged?.();
     } catch (e) {
       toast.error(errorMessage(e));
       // the change may have been made although its answer was lost: show what there is now
-      if (e instanceof ApiError && e.code === "BAD_RESPONSE") await api<DesignView>(url).then(load).catch(() => undefined);
+      if (e instanceof ApiError && e.code === "BAD_RESPONSE") await api<DesignView>(url).then((v) => load(v)).catch(() => undefined);
     } finally {
       setBusy(null);
     }
