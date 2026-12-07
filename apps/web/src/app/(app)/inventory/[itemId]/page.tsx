@@ -19,6 +19,7 @@ import { locationLabel } from "@/server/services/location-label";
 import { getAiState } from "@/server/services/ai-analysis";
 import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { BookHistory } from "@/components/inventory/book-history";
+import { BookFacts } from "@/components/inventory/book-facts";
 import { SalePanel } from "@/components/sales/sale-panel";
 import { legacySaleBlockReason } from "@/server/services/legacy-sales";
 import { photoReadiness } from "@/server/services/photo-readiness";
@@ -35,7 +36,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
   if (!/^[0-9a-f-]{36}$/i.test(itemId)) notFound();
   const detail = await getItemDetail(user, itemId);
   if (!detail) notFound();
-  const { item, lots, events, moves, audit, categoryCounts } = detail;
+  const { item, lots } = detail;
   const [assets, progress, ai] = await Promise.all([listAssets(user.organizationId, item.id), itemProgress(item.id), getAiState(user, item.id)]);
   const active = lots.find((l) => l.assignmentStatus === "ACTIVE");
   const openPick = item.pickTasks.find((p) => ["OPEN", "PICKED", "PACKED"].includes(p.status));
@@ -49,7 +50,6 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
     pick: can(user.role, "pick.manage"),
     move: can(user.role, "warehouse.manage"),
   };
-  const dims = [item.heightMm, item.widthMm, item.depthMm].some(Boolean) ? `${item.heightMm ?? "?"}×${item.widthMm ?? "?"}×${item.depthMm ?? "?"} מ״מ` : null;
 
   return (
     <>
@@ -173,46 +173,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
             )}
           </Panel>
 
-          <Panel title="פרטים">
-            <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 px-5 py-4 text-[13px]">
-              <dt className="text-muted">מפקיד</dt>
-              <dd>
-                {item.consignor ? (
-                  can(user.role, "consignor.view") ? (
-                    <Link href={`/consignors/${item.consignor.id}`} className="font-medium hover:underline">
-                      {item.consignor.name}
-                    </Link>
-                  ) : (
-                    item.consignor.name
-                  )
-                ) : (
-                  <span className="text-warn">ללא מפקיד{perms.edit ? " — אפשר להשלים בעריכת הספר" : ""}</span>
-                )}
-              </dd>
-              <dt className="text-muted">קטגוריית גודל</dt>
-              <dd>{t.bookSize[item.sizeCategory]}</dd>
-              {dims && (
-                <>
-                  <dt className="text-muted">מידות</dt>
-                  <dd className="num">{dims}</dd>
-                </>
-              )}
-              {item.internalNotes && (
-                <>
-                  <dt className="text-muted">הערות פנימיות</dt>
-                  <dd className="whitespace-pre-line">{item.internalNotes}</dd>
-                </>
-              )}
-              <dt className="text-muted">תמונות</dt>
-              <dd>
-                {Object.entries(categoryCounts)
-                  .map(([c, n]) => `${t.categoryShort[c as keyof typeof t.categoryShort]} ${n}`)
-                  .join(" · ")}
-              </dd>
-              <dt className="text-muted">נקלט</dt>
-              <dd>{fmt.dateTime(item.receivedAt)}</dd>
-            </dl>
-          </Panel>
+          <BookFacts user={user} detail={detail} />
 
           <PhotographerNotes
             key={item.id}

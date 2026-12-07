@@ -351,6 +351,23 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       expect((await db.photoAsset.findUniqueOrThrow({ where: { id: pb[0]! } })).inventoryItemId).toBe(lots[1]!.item.id);
     });
 
+    it("shows only what each book chose for the catalog; adding or hiding one does not bring the others back", async () => {
+      const { catalog, lots } = await setup(2);
+      for (const l of lots) await dropStandInPhoto(l.item.id);
+      const pa = await photo(lots[0]!.item.id, "COVER", 2);
+      const pb = await photo(lots[1]!.item.id, "COVER", 2);
+      for (const [itemId, assetId] of [[lots[0]!.item.id, pa[0]!], [lots[1]!.item.id, pb[1]!]] as const)
+        await db.itemGalleryEntry.create({ data: { organizationId: ctx.org.id, inventoryItemId: itemId, assetId, selected: true, sortOrder: 1 } });
+      await merge(catalog.id, lots);
+      const lot = () => db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } });
+      const shown = async () => (await listCombinedLotAssets(ctx.org.id, await lot())).filter((a) => !a.hidden).map((a) => a.id);
+      expect(await shown()).toEqual([pa[0], pb[1]]);
+      await setLotAssetHidden(ctx.editor, lots[0]!.lot.id, pa[1]!, false);
+      expect(await shown()).toEqual([pa[0], pb[1], pa[1]]);
+      await setLotAssetHidden(ctx.editor, lots[0]!.lot.id, pa[0]!, true);
+      expect(await shown()).toEqual([pb[1], pa[1]]);
+    });
+
     it("the ZIP export of a combined lot has the photos of ALL books in the chosen order, hidden ones left out; the catalog CSV has one row", async () => {
       const { catalog, lots } = await setup(2);
       for (const l of lots) await dropStandInPhoto(l.item.id);

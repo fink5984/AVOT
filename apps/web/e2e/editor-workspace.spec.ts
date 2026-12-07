@@ -258,20 +258,18 @@ test.describe("a combined lot", () => {
     await page.request.post(`/api/inventory/${b.inventoryItemId}/review-notes`, { data: { text: "הערה רק לספר השני" }, headers: { origin } });
 
     await page.goto(`/lots/${a.id}`);
-    const panels = page.getByTestId("combined-notes").getByTestId("review-notes");
-    await expect(panels).toHaveCount(2);
-    await expect(panels.nth(0)).toContainText("ספר ראשון בלוט");
-    await expect(panels.nth(0)).toContainText("הערה רק לספר הראשון");
-    await expect(panels.nth(0)).not.toContainText("הערה רק לספר השני");
-    await expect(panels.nth(1)).toContainText("ספר שני בלוט");
-    await expect(panels.nth(1)).toContainText("הערה רק לספר השני");
-
-    // the workspace of one book at a time (its own AI state, review and catalog text); the shared description is another panel
+    // the lot's own tab holds nothing of a single book; each book's notes, text and review are on its tab
+    await expect(page.getByTestId("combined-lot")).toBeVisible();
+    await expect(page.getByTestId("review-notes")).toHaveCount(0);
+    await expect(page.getByLabel("כותרת קטלוגית")).toHaveCount(0);
     const picker = page.getByTestId("combined-book-picker");
     await expect(picker).toBeVisible();
-    await expect(page.getByLabel("כותרת קטלוגית")).toHaveCount(1);
+    await picker.getByRole("link", { name: /ספר ראשון בלוט/ }).click();
+    await expect(page.getByTestId("review-notes")).toContainText("הערה רק לספר הראשון", { timeout: 60_000 });
+    await expect(page.getByTestId("review-notes")).not.toContainText("הערה רק לספר השני");
     await picker.getByRole("link", { name: /ספר שני בלוט/ }).click();
-    await expect(page).toHaveURL(/book=/, { timeout: 60_000 });
+    await expect(page.getByTestId("review-notes")).toContainText("הערה רק לספר השני", { timeout: 60_000 });
+    await expect(page.getByLabel("כותרת קטלוגית")).toHaveCount(1);
     await page.getByLabel("כותרת קטלוגית").fill("כותרת הספר השני בלבד");
     await expect(page.getByText("נשמר", { exact: true }).first()).toBeVisible();
     const bookB = await page.request.get(`/api/inventory/${b.inventoryItemId}`).then((r) => r.json());

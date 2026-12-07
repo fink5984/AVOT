@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Package, Pencil } from "lucide-react";
@@ -99,7 +99,6 @@ function SharedTextDialog({ lotId, initial, onClose }: { lotId: string; initial:
   const toast = useToast();
   const [v, setV] = useState(initial);
   const [busy, setBusy] = useState(false);
-  useEffect(() => setV(initial), [initial]);
 
   async function save() {
     setBusy(true);

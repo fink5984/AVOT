@@ -262,6 +262,25 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
   return { source, pictures: mainFirst(out) };
 }
 
+/**
+ * A combined lot with no choices of its own publishes what each book chose. Before a person changes one thing there, that
+ * is written down as the lot's own choices: otherwise hiding one picture would bring back all the pictures not chosen.
+ */
+export async function keepPublishedAsLotChoices(lotId: string) {
+  await db.$transaction(async (tx) => {
+    if ((await tx.lotDisplayAsset.count({ where: { lotId } })) + (await tx.lotDisplayCrop.count({ where: { lotId } }))) return;
+    const gallery = await effectiveLotGallery(lotId, tx);
+    if (gallery.source !== "book") return;
+    const members = await tx.lotMember.findMany({ where: { lotId, removedAt: null }, select: { inventoryItemId: true } });
+    const assets = await tx.photoAsset.findMany({ where: { inventoryItemId: { in: members.map((m) => m.inventoryItemId) }, deletedAt: null }, select: { id: true } });
+    const place = new Map(gallery.pictures.map((p, i) => [p.cropId ?? p.assetId, i + 1]));
+    await tx.lotDisplayAsset.createMany({ data: assets.map((a) => ({ lotId, assetId: a.id, hidden: !place.has(a.id), sortOrder: place.get(a.id) ?? null })) });
+    await tx.lotDisplayCrop.createMany({ data: gallery.pictures.filter((p) => p.cropId).map((p) => ({ lotId, cropId: p.cropId!, hidden: false, sortOrder: place.get(p.cropId!)! })) });
+    const main = gallery.pictures.find((p) => p.isMain && p.type === "photo");
+    if (main) await tx.lot.updateMany({ where: { id: lotId, primaryAssetId: null }, data: { primaryAssetId: main.assetId } });
+  });
+}
+
 export const lotCropDisplaySchema = z.object({ crops: z.array(z.object({ cropId: z.string().uuid(), hidden: z.boolean(), sortOrder: z.number().int().min(0).nullable() })).max(100) });
 
 /** A person copies the book's gallery into the lot's own choices (and may then change them there). */

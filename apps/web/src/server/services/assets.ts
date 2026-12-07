@@ -11,6 +11,7 @@ import { lockItem, recountItem } from "./lot-counters";
 import { resolveItemTarget } from "./inventory";
 import { log } from "../log";
 import { memberItemIds } from "./lot-members";
+import { effectiveLotGallery, keepPublishedAsLotChoices } from "./gallery";
 
 /*
  * Source photos belong to the InventoryItem (the physical copy). A catalog lot
@@ -127,8 +128,12 @@ export async function listCombinedLotAssets(orgId: string, lot: { id: string; pr
   const bookIdx = new Map(itemIds.map((id, i) => [id, i]));
   const catIdx = new Map(PHOTO_CATEGORIES.map((c, i) => [c, i]));
   const firstItem = itemIds[0] ? itemInfo.get(itemIds[0]) : undefined;
-  const primary = lot.primaryAssetId ?? firstItem?.primaryAssetId ?? null;
-  const explicit = (a: (typeof assets)[number]) => byId.get(a.id)?.sortOrder ?? Number.POSITIVE_INFINITY;
+  // a lot with no choices of its own publishes what each book chose: that is what is shown here
+  const own = display.length > 0 || (await db.lotDisplayCrop.count({ where: { lotId: lot.id } })) > 0;
+  const published = own ? null : await effectiveLotGallery(lot.id);
+  const chosen = published?.source === "book" ? new Map(published.pictures.flatMap((p, i) => (p.type === "photo" ? [[p.assetId, i] as const] : []))) : null;
+  const primary = lot.primaryAssetId ?? published?.pictures.find((p) => p.isMain && p.type === "photo")?.assetId ?? firstItem?.primaryAssetId ?? null;
+  const explicit = (a: (typeof assets)[number]) => (chosen ? chosen.get(a.id) : byId.get(a.id)?.sortOrder) ?? Number.MAX_SAFE_INTEGER;
   const sorted = [...assets].sort(
     (x, y) =>
       explicit(x) - explicit(y) || (bookIdx.get(x.inventoryItemId) ?? 0) - (bookIdx.get(y.inventoryItemId) ?? 0) || (catIdx.get(x.category) ?? 0) - (catIdx.get(y.category) ?? 0) || x.sortOrder - y.sortOrder,
@@ -137,7 +142,7 @@ export async function listCombinedLotAssets(orgId: string, lot: { id: string; pr
     ...a,
     sortOrder: i + 1,
     isPrimary: a.id === primary,
-    hidden: !!byId.get(a.id)?.hidden,
+    hidden: chosen ? !chosen.has(a.id) : !!byId.get(a.id)?.hidden,
     book: itemInfo.get(a.inventoryItemId) ? { id: a.inventoryItemId, inventoryNumber: itemInfo.get(a.inventoryItemId)!.inventoryNumber, title: itemInfo.get(a.inventoryItemId)!.title, index: (bookIdx.get(a.inventoryItemId) ?? 0) + 1 } : null,
   }));
 }
@@ -148,6 +153,7 @@ export const lotGalleryOrderSchema = z.object({ orderedAssetIds: z.array(z.strin
 export async function reorderLotGallery(user: UserPrincipal, lotId: string, orderedAssetIds: string[]) {
   const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId } });
   if (!lot) throw notFound("הפריט");
+  await keepPublishedAsLotChoices(lotId);
   const current = (await listCombinedLotAssets(user.organizationId, lot)).filter((a) => !a.hidden).map((a) => a.id);
   const set = new Set(current);
   if (orderedAssetIds.length !== set.size || orderedAssetIds.some((id) => !set.has(id))) throw new AppError("CONFLICT", "סדר התמונות בלוט השתנה בינתיים. רעננו את הגלריה ונסו שוב.");
@@ -226,7 +232,9 @@ export async function setLotAssetHidden(user: UserPrincipal, lotId: string, asse
   const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId } });
   if (!lot) throw notFound("הפריט");
   const [asset] = await loadAssets(user, [assetId]);
-  if (!(await memberItemIds(lotId)).includes(asset!.inventoryItemId)) throw new AppError("VALIDATION", "התמונה אינה של ספר בלוט זה");
+  const members = await memberItemIds(lotId);
+  if (!members.includes(asset!.inventoryItemId)) throw new AppError("VALIDATION", "התמונה אינה של ספר בלוט זה");
+  if (members.length > 1) await keepPublishedAsLotChoices(lotId);
   await db.$transaction(async (tx) => {
     await tx.lotDisplayAsset.upsert({ where: { lotId_assetId: { lotId, assetId } }, create: { lotId, assetId, hidden }, update: { hidden } });
     if (hidden && lot.primaryAssetId === assetId) await tx.lot.update({ where: { id: lotId }, data: { primaryAssetId: null } });

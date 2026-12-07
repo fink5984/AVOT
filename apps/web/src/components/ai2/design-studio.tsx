@@ -36,7 +36,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
 const PAGE_LAYOUT: Record<string, string> = { pagesPair: "שני דפי שער", pagesStack: "דפי שער בערימה" };
 const TEXT_FIELDS: [keyof DesignCopy, string][] = [["titleHe", "שם"], ["subtitleHe", "כותרת משנה"], ["authorHe", "מחבר"], ["placeHe", "מקום"], ["yearHe", "שנה עברית"], ["titleEn", "שם באנגלית"], ["placeEn", "מקום באנגלית"], ["yearEn", "שנה לועזית"], ["hookHe", "שורת הדגשה"], ["hookEn", "שורת הדגשה באנגלית"]];
 
-export function DesignStudio({ url, initial, canEdit, onChanged, label, preparing }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string; /** the approval is being worked on: the cover is on the way */ preparing?: boolean }) {
+export function DesignStudio({ url, initial, canEdit, onChanged, label, preparing, waiting }: { url: string; initial: DesignView; canEdit: boolean; onChanged?: () => void; label?: string; /** the approval is being worked on: the cover is on the way */ preparing?: boolean; /** what to say before the approval */ waiting?: string }) {
   const toast = useToast();
   const [view, setView] = useState(initial);
   const [plan, setPlan] = useState<DesignPlan | null>(initial.design?.plan ?? null);
@@ -86,7 +86,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   if (!view.approved) {
     return (
       <div className="space-y-3 py-4 text-center" data-testid="design-studio" data-status="WAITING_APPROVAL">
-        <p className="text-[13px] text-muted">{d?.finalUrl ? "הפרטים השתנו: תמונת השער תתעדכן אחרי אישור פרטי הספר." : "תמונת השער תיווצר אחרי אישור פרטי הספר."}</p>
+        <p className="text-[13px] text-muted">{d?.finalUrl ? "הפרטים השתנו: תמונת השער תתעדכן אחרי אישור פרטי הספר." : (waiting ?? "תמונת השער תיווצר אחרי אישור פרטי הספר.")}</p>
         {d?.finalUrl && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={`${d.finalUrl}&size=screen`} alt="תמונת השער שאושרה קודם" className="mx-auto w-full max-w-2xl rounded-md border border-rule opacity-80" data-testid="design-image" />

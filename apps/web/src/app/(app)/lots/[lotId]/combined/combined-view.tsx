@@ -1,21 +1,25 @@
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Layers } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Layers } from "lucide-react";
 import { requirePageUser } from "@/server/auth/principal";
 import { can, canUser } from "@/server/auth/permissions";
-import { getItemDetail } from "@/server/services/inventory";
+import { getItemDetail, itemProgress } from "@/server/services/inventory";
 import { getAiState } from "@/server/services/ai-analysis";
 import { listReviewNotes, noteStamp } from "@/server/services/review-notes";
 import { AiActivity } from "@/components/ai/ai-activity";
-import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { BookHistory } from "@/components/inventory/book-history";
 import { db } from "@/server/db";
-import { listCombinedLotAssets } from "@/server/services/assets";
+import { listAssets, listCombinedLotAssets } from "@/server/services/assets";
+import { effectiveLotGallery } from "@/server/services/gallery";
+import { Gallery } from "../gallery/gallery-client";
+import { BookFacts } from "@/components/inventory/book-facts";
+import { PhotographerNotes } from "@/components/photographer-notes";
+import { AiAnalyzeButton } from "@/components/ai/ai-button";
 import { toAssetDto } from "@/server/services/asset-dto";
 import { getLotComposition } from "@/server/services/lot-members";
 import { locationInclude, locationLabel } from "@/server/services/location-label";
 import { ButtonLink } from "@/components/ui/button";
-import { Badge, CommercialStatusBadge, LotStatusBadge } from "@/components/ui/badge";
+import { Badge, CommercialStatusBadge, LotStatusBadge, ReviewStatusBadge } from "@/components/ui/badge";
 import { HouseMark } from "@/components/house-mark";
 import { PageHeader, Panel } from "@/components/ui/misc";
 import { fmt } from "@/i18n";
@@ -39,10 +43,17 @@ async function loadLot(lotId: string, orgId: string) {
 }
 export type CombinedLot = Lot;
 
+function LotTab({ href, active, title, children }: { href: string; active: boolean; title?: string; children: React.ReactNode }) {
+  return (
+    <Link href={href} replace scroll={false} title={title} aria-current={active ? "page" : undefined} className={cn("relative flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-[13.5px]", active ? "font-semibold text-ink after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-ink" : "text-muted hover:text-ink")}>
+      {children}
+    </Link>
+  );
+}
+
 /**
- * The lot page of a COMBINED lot (several books sold as one). The same page and the same components as an ordinary lot
- * where they fit; the new parts are "הספרים בלוט", the shared gallery, the shared description with its AI button and the
- * lot's composition history.
+ * The lot page of a COMBINED lot (several books sold as one). A tab for the lot itself (its title and description, its
+ * catalog pictures, its own cover, its books and its sale) and a tab for every book, showing that book as the inventory does.
  */
 export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; user: Awaited<ReturnType<typeof requirePageUser>>; selectedBook?: string }) {
   const [composition, gallery, prev, next] = await Promise.all([
@@ -74,13 +85,16 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
       ai: { aiStatus: i.aiStatus, hasAiResult: i.aiCompletedAt !== null, aiError: i.aiError, photoStatus: i.photoStatus },
     };
   });
-  // every book keeps its own notes, AI state, history and review: the workspace below opens one book at a time (?book=)
-  const current = books.find((b) => b.itemId === selectedBook) ?? books[0]!;
-  const [notesByBook, stamps, detail, ai] = await Promise.all([
+  // the lot's own tab, or (?book=) the tab of one book with everything that belongs to that book only
+  const current = books.find((b) => b.itemId === selectedBook) ?? null;
+  const [notesByBook, stamps, published, detail, ai, bookAssets, bookProgress] = await Promise.all([
     listReviewNotes(user.organizationId, books.map((b) => b.itemId)),
     Promise.all(books.map((b) => noteStamp(user.organizationId, b.itemId))),
-    getItemDetail(user, current.itemId),
-    getAiState(user, current.itemId),
+    effectiveLotGallery(lot.id),
+    current ? getItemDetail(user, current.itemId) : null,
+    current ? getAiState(user, current.itemId) : null,
+    current ? listAssets(user.organizationId, current.itemId) : [],
+    current ? itemProgress(current.itemId) : [],
   ]);
   const mainAssetId = lot.primaryAssetId ?? gallery.find((a) => a.isPrimary)?.id ?? gallery.find((a) => !a.hidden && a.thumbKey)?.id ?? null;
   const canAssign = can(user.role, "catalog.assign");
@@ -132,11 +146,6 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             <span>
               <span className="num">{lot.photoCount}</span> תמונות
             </span>
-            {composition.absorbed.length > 0 && (
-              <span>
-                אוחדו הפריטים: <span className="num">{composition.absorbed.map((a) => a.lotNumber).join(", ")}</span>
-              </span>
-            )}
           </>
         }
         actions={
@@ -170,113 +179,140 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
         )}
       </PageHeader>
 
-      <div className="grid items-start gap-6 px-4 pb-10 lg:px-8 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="min-w-0 space-y-6">
-          <BooksPanel lotId={lot.id} lotNumber={lot.lotNumber} books={books} canChange={open && canAssign} blockedReason={blockedReason} canCapture={canCapture} canAi={can(user.role, "ai.analyze")} />
-          <CombinedGallery
-            key={`gallery-${lot.compositionVersion}-${gallery.length}`}
-            lotId={lot.id}
-            lotNumber={lot.lotNumber}
-            initial={gallery.map((a) => ({ ...toAssetDto(a), hidden: a.hidden, book: a.book })) as GalleryAsset[]}
-            books={books.map((b) => ({ itemId: b.itemId, inventoryNumber: b.inventoryNumber, title: b.title }))}
-            canEdit={canEdit}
-            canDownload={can(user.role, "photo.download")}
-          />
-          {/* "הערות לבדיקה" of EVERY book, each clearly titled with its book (a note belongs to the book, never to the lot) */}
-          <section className="space-y-3" aria-label="הערות לבדיקה לפי ספר" data-testid="combined-notes">
-            {books.map((b, i) => (
-              <div key={b.itemId} className="space-y-3">
-                {b.itemId !== current.itemId && (
-                  <AiActivity bookLabel={`${b.inventoryNumber}`} itemId={b.itemId} currentUserId={user.userId} initial={{ aiStatus: b.ai.aiStatus, aiError: b.ai.aiError, detailsVersion: items.find((x) => x.id === b.itemId)!.detailsVersion, photoStatus: b.ai.photoStatus, notes: stamps[i]!, activity: null }} />
+      {/* a tab for the lot itself and one for every book: nothing of one book is mixed with another's */}
+      <nav aria-label="הלוט והספרים שבו" className="scrollbar-none mx-4 mb-6 flex gap-1 overflow-x-auto border-b border-rule lg:mx-8" data-testid="combined-book-picker">
+        <LotTab href={`/lots/${lot.id}`} active={!current}>
+          <Layers className="size-3.5" aria-hidden /> הלוט
+        </LotTab>
+        {books.map((b, i) => {
+          const openNotes = (notesByBook.get(b.itemId) ?? []).filter((n) => n.status === "OPEN").length;
+          return (
+            <LotTab key={b.itemId} href={`/lots/${lot.id}?book=${b.itemId}`} active={current?.itemId === b.itemId} title={b.title}>
+              <span className="num">{i + 1}</span>
+              <span className="max-w-44 truncate">{b.title}</span>
+              {openNotes > 0 && (
+                <span className="num rounded-full bg-warn-soft px-1.5 text-[11.5px] leading-5 text-warn" title="הערות לבדיקה">
+                  {openNotes}
+                </span>
+              )}
+            </LotTab>
+          );
+        })}
+      </nav>
+
+      {current && detail && ai ? (
+        <div key={current.itemId} className="grid items-start gap-6 px-4 pb-10 lg:px-8 xl:grid-cols-[minmax(0,1fr)_340px]" data-testid="combined-book">
+          <div className="min-w-0 space-y-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <ReviewStatusBadge status={current.reviewStatus} />
+              <span className="num font-mono text-[12px] text-muted">{current.inventoryNumber}</span>
+              <span className="ms-auto flex flex-wrap items-center gap-2">
+                <ButtonLink href={`/inventory/${current.itemId}`} variant="ghost" size="sm">
+                  לדף הספר במלאי
+                </ButtonLink>
+                {can(user.role, "ai.analyze") && <AiAnalyzeButton itemId={current.itemId} inventoryNumber={current.inventoryNumber} initial={current.ai} />}
+                {canCapture && (
+                  <ButtonLink href={`/capture/${current.itemId}`} variant="capture" size="sm" icon={<Camera />}>
+                    צילום
+                  </ButtonLink>
                 )}
-                <ReviewNotesPanel itemId={b.itemId} initial={notesByBook.get(b.itemId) ?? []} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} bookLabel={`${b.inventoryNumber} · ${b.title}`} />
-              </div>
+              </span>
+            </div>
+            <BookWorkspace
+              user={user}
+              detail={detail}
+              ai={ai}
+              gallery={
+                <Gallery
+                  lot={{ id: detail.item.id, lotNumber: Number(detail.item.serial), catalogId: detail.item.id, catalogNumber: "INV", title: detail.item.title, name: detail.item.inventoryNumber }}
+                  initialAssets={bookAssets.map(toAssetDto)}
+                  initialCategory="ALL"
+                  progress={bookProgress}
+                  siblings={[]}
+                  userId={user.userId}
+                  perms={{ organize: can(user.role, "photo.organize"), remove: can(user.role, "photo.delete"), download: can(user.role, "photo.download"), capture: canCapture, mark: can(user.role, "lot.status") }}
+                />
+              }
+            />
+          </div>
+          <div className="space-y-4">
+            <BookFacts user={user} detail={detail} />
+            <PhotographerNotes
+              itemId={detail.item.id}
+              initialText={detail.item.photographerNotes ?? ""}
+              initialRev={detail.item.photographerNotesRev === null ? null : Number(detail.item.photographerNotesRev)}
+              canEdit={can(user.role, "photographerNotes.edit")}
+              variant="panel"
+              collapsible
+            />
+            <BookHistory detail={detail} />
+          </div>
+        </div>
+      ) : (
+        <div className="grid items-start gap-6 px-4 pb-10 lg:px-8 xl:grid-cols-[minmax(0,1fr)_340px]" data-testid="combined-lot">
+          <div className="min-w-0 space-y-6">
+            {/* an analysis of one of the books that is running, or ends, while the lot is open */}
+            {books.map((b, i) => (
+              <AiActivity key={b.itemId} bookLabel={b.inventoryNumber} itemId={b.itemId} currentUserId={user.userId} initial={{ aiStatus: b.ai.aiStatus, aiError: b.ai.aiError, detailsVersion: itemById.get(b.itemId)!.detailsVersion, photoStatus: b.ai.photoStatus, notes: stamps[i]!, activity: null }} />
             ))}
-          </section>
-
-          {/* the same editing + AI + review environment as the book's own page, for the book picked here */}
-          {detail && (
-            <>
-              <nav aria-label="בחירת ספר לעריכה" className="flex flex-wrap items-center gap-1.5" data-testid="combined-book-picker">
-                <span className="text-[13px] font-medium text-ink-2">פרטי הספר, ניתוח ובדיקה:</span>
-                {books.map((b, i) => (
-                  <Link
-                    key={b.itemId}
-                    href={`/lots/${lot.id}?book=${b.itemId}`}
-                    replace
-                    scroll={false}
-                    aria-current={b.itemId === current.itemId ? "true" : undefined}
-                    className={cn("inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[13px]", b.itemId === current.itemId ? "border-ink bg-paper font-semibold text-ink shadow-card" : "border-rule-strong bg-stone-2 text-ink-2 hover:text-ink")}
-                  >
-                    <span className="num">{i + 1}</span>
-                    <span className="max-w-40 truncate">{b.title}</span>
-                  </Link>
-                ))}
-              </nav>
-              <BookWorkspace user={user} detail={detail} ai={ai} showNotes={false} bookLabel={`${current.inventoryNumber}`} />
-            </>
-          )}
-          <LotAiPanel
-            key={`ai-${lot.compositionVersion}-${lot.descriptionNeedsUpdate}-${lot.aiDescriptionRunId ?? ""}`}
-            lotId={lot.id} canGenerate={can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && !textLock} canApply={can(user.role, "ai.apply") && open && !textLock} initialNeedsUpdate={lot.descriptionNeedsUpdate} />
+            <SharedTextCard
+              lotId={lot.id}
+              title={lot.title}
+              shortDescription={lot.shortDescription}
+              description={lot.description}
+              mainAssetId={mainAssetId}
+              bookCount={books.length}
+              consignor={consignor}
+              canViewConsignor={can(user.role, "consignor.view")}
+              canEdit={canEdit && !textLock}
+              lockNote={textLock}
+            />
+            <LotAiPanel
+              key={`ai-${lot.compositionVersion}-${lot.descriptionNeedsUpdate}-${lot.aiDescriptionRunId ?? ""}`}
+              lotId={lot.id} canGenerate={can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && !textLock} canApply={can(user.role, "ai.apply") && open && !textLock} initialNeedsUpdate={lot.descriptionNeedsUpdate} />
+            <CombinedGallery
+              key={`gallery-${lot.compositionVersion}-${gallery.length}`}
+              lotId={lot.id}
+              lotNumber={lot.lotNumber}
+              initial={gallery.map((a) => ({ ...toAssetDto(a), hidden: a.hidden, book: a.book })) as GalleryAsset[]}
+              books={books.map((b) => ({ itemId: b.itemId, title: b.title }))}
+              closeUps={published.pictures.flatMap((p) => (p.cropId ? [p.cropId] : []))}
+              canEdit={canEdit}
+              canDownload={can(user.role, "photo.download")}
+            />
+            <LotDesignPanel key={`design-${lot.compositionVersion}-${lot.title}-${lot.shortDescription ?? ""}-${lot.description ?? ""}`} lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} combined />
+            <BooksPanel lotId={lot.id} lotNumber={lot.lotNumber} books={books} canChange={open && canAssign} blockedReason={blockedReason} canCapture={canCapture} canAi={can(user.role, "ai.analyze")} />
+          </div>
+          <div className="space-y-4">
+            <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
+            {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
+            <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
+            {sold && <FulfilmentCard lotId={lot.id} />}
+            <LotNotes lotId={lot.id} initial={lot.internalNotes ?? ""} canEdit={canEdit} />
+            <Panel title="היסטוריית הרכב הלוט">
+              {composition.history.length === 0 ? (
+                <p className="px-4 py-3 text-[12.5px] text-muted">אין שינויים בהרכב.</p>
+              ) : (
+                <ul className="divide-y divide-rule">
+                  {composition.history.map((h) => (
+                    <li key={h.id} className="px-4 py-2.5 text-[12.5px]">
+                      <div className="flex flex-wrap items-center gap-x-2">
+                        <span className="font-medium">{EVENT_LABEL[h.kind] ?? h.kind}</span>
+                        <span className="text-muted">{fmt.dateTime(h.createdAt)}</span>
+                        {h.userId && actorName.get(h.userId) && <span className="text-muted">· {actorName.get(h.userId)}</span>}
+                      </div>
+                      <div className="num text-muted">{(h.itemIds as string[]).length} ספרים</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+            <p className="px-1 text-[12px] leading-relaxed text-faint">
+              נוצר {fmt.dateTime(lot.createdAt)} · עודכן {fmt.dateTime(lot.updatedAt)}
+            </p>
+          </div>
         </div>
-
-        <div className="space-y-4">
-          <SharedTextCard
-            lotId={lot.id}
-            title={lot.title}
-            shortDescription={lot.shortDescription}
-            description={lot.description}
-            mainAssetId={mainAssetId}
-            bookCount={books.length}
-            consignor={consignor}
-            canViewConsignor={can(user.role, "consignor.view")}
-            canEdit={canEdit && !textLock}
-            lockNote={textLock}
-          />
-          <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
-          {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
-          <LotDesignPanel lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} />
-          <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
-          {sold && <FulfilmentCard lotId={lot.id} />}
-          <LotNotes lotId={lot.id} initial={lot.internalNotes ?? ""} canEdit={canEdit} />
-          <Panel title="היסטוריית הרכב הלוט">
-            {composition.history.length === 0 ? (
-              <p className="px-4 py-3 text-[12.5px] text-muted">אין שינויים בהרכב.</p>
-            ) : (
-              <ul className="divide-y divide-rule">
-                {composition.history.map((h) => (
-                  <li key={h.id} className="px-4 py-2.5 text-[12.5px]">
-                    <div className="flex flex-wrap items-center gap-x-2">
-                      <span className="font-medium">{EVENT_LABEL[h.kind] ?? h.kind}</span>
-                      <span className="text-muted">{fmt.dateTime(h.createdAt)}</span>
-                      {h.userId && actorName.get(h.userId) && <span className="text-muted">· {actorName.get(h.userId)}</span>}
-                    </div>
-                    <div className="num text-muted">{(h.itemIds as string[]).length} ספרים</div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {composition.absorbed.length > 0 && (
-              <p className="border-t border-rule px-4 py-2.5 text-[12px] text-muted">
-                פריטים שאוחדו ללוט זה נשמרו כהיסטוריה:{" "}
-                {composition.absorbed.map((a, i) => (
-                  <span key={a.id}>
-                    {i > 0 && ", "}
-                    <Link href={`/lots/${a.id}`} className="num underline">
-                      {a.lotNumber}
-                    </Link>
-                  </span>
-                ))}
-              </p>
-            )}
-          </Panel>
-          {detail && <BookHistory detail={detail} />}
-          <p className="px-1 text-[12px] leading-relaxed text-faint">
-            נוצר {fmt.dateTime(lot.createdAt)} · עודכן {fmt.dateTime(lot.updatedAt)}
-          </p>
-        </div>
-      </div>
+      )}
     </>
   );
 }

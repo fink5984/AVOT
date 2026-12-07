@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, Download, Eye, EyeOff, RotateCcw, Star } from "lucide-react";
+import { ArrowLeft, ArrowRight, Download, EyeOff, Plus, RotateCcw, Star } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { Panel } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
@@ -16,23 +16,25 @@ import type { AssetDto } from "@/server/services/asset-dto";
 export type GalleryAsset = AssetDto & { hidden: boolean; book: { id: string; inventoryNumber: string; title: string; index: number } | null };
 
 /**
- * The shared gallery of a combined lot: every book's photos in one list, each clearly marked with its book. The
- * photos stay owned by their books - this screen only chooses how the LOT shows them: the order, the main photo and
- * what is hidden from the catalog view. Selection and the two download buttons use the normal export (the lot
- * export contains every book's photos in the order set here, hidden ones left out).
+ * "תמונות לקטלוג" of a combined lot: the pictures the lot publishes, each marked with its book; the other photos are
+ * behind "הוספת תמונות". The photos stay owned by their books - this screen only chooses how the LOT shows them: which,
+ * the order and the main photo. Selection and the download buttons use the normal export.
  */
 export function CombinedGallery({
   lotId,
   lotNumber,
   initial,
   books,
+  closeUps,
   canEdit,
   canDownload,
 }: {
   lotId: string;
   lotNumber: number;
   initial: GalleryAsset[];
-  books: { itemId: string; inventoryNumber: string; title: string }[];
+  books: { itemId: string; title: string }[];
+  /** close-ups the lot publishes with the photos (chosen in each book) */
+  closeUps: string[];
   canEdit: boolean;
   canDownload: boolean;
 }) {
@@ -44,6 +46,7 @@ export function CombinedGallery({
   const [viewer, setViewer] = useState<number | null>(null);
   const [exporting, setExporting] = useState<ExportScope | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const reload = useCallback(async () => {
     const r = await api<{ assets: GalleryAsset[] }>(`/api/lots/${lotId}/gallery`);
@@ -64,8 +67,8 @@ export function CombinedGallery({
   }
 
   const visibleAll = useMemo(() => assets.filter((a) => !a.hidden), [assets]);
-  const shown = useMemo(() => assets.filter((a) => filter === "ALL" || a.book?.id === filter), [assets, filter]);
-  const hiddenCount = assets.length - visibleAll.length;
+  const shown = useMemo(() => visibleAll.filter((a) => filter === "ALL" || a.book?.id === filter), [visibleAll, filter]);
+  const others = useMemo(() => assets.filter((a) => a.hidden && (filter === "ALL" || a.book?.id === filter)), [assets, filter]);
   const canReorder = canEdit && filter === "ALL";
 
   /** Saves the order of the visible photos with `id` moved to the position of `before` (or by one step). */
@@ -97,7 +100,6 @@ export function CombinedGallery({
     });
 
   const viewerItems: ViewerItem[] = shown
-    .filter((a) => !a.hidden)
     .map((a) => ({
       key: a.id,
       title: `${a.book?.inventoryNumber ?? ""} · ${t.category[a.category]}`,
@@ -114,8 +116,7 @@ export function CombinedGallery({
     <Panel
       title={
         <span>
-          גלריה משותפת <span className="num text-muted">({visibleAll.length})</span>
-          {hiddenCount > 0 && <span className="ms-2 text-[12px] font-normal text-muted">{hiddenCount} מוסתרות מהקטלוג</span>}
+          תמונות לקטלוג <span className="num text-muted">({visibleAll.length + closeUps.length})</span>
         </span>
       }
       actions={
@@ -136,24 +137,23 @@ export function CombinedGallery({
       <div className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="סינון לפי ספר">
           <Chip active={filter === "ALL"} onClick={() => setFilter("ALL")}>
-            כל הספרים <span className="num">{assets.length}</span>
+            כל הספרים <span className="num">{visibleAll.length}</span>
           </Chip>
           {books.map((b, i) => (
             <Chip key={b.itemId} active={filter === b.itemId} onClick={() => setFilter(b.itemId)} title={b.title}>
-              <span className="num">{i + 1}</span> · <span className="num font-mono text-[11.5px]">{b.inventoryNumber}</span>{" "}
-              <span className="num text-muted">{assets.filter((a) => a.book?.id === b.itemId).length}</span>
+              ספר <span className="num">{i + 1}</span> <span className="num text-muted">({visibleAll.filter((a) => a.book?.id === b.itemId).length})</span>
             </Chip>
           ))}
           {canEdit && (
             <Button size="sm" variant="ghost" className="ms-auto" icon={<RotateCcw />} disabled={busy} onClick={() => run(() => api(`/api/lots/${lotId}/display`, { method: "POST", json: { reset: true } }))}>
-              איפוס תצוגה
+              חזרה לבחירה של הספרים
             </Button>
           )}
         </div>
         {filter !== "ALL" && canEdit && <p className="text-[12px] text-muted">שינוי הסדר זמין בתצוגת כל הספרים.</p>}
 
         {shown.length === 0 ? (
-          <p className="rounded-lg bg-stone px-4 py-8 text-center text-[13px] text-muted">אין תמונות לספרי הלוט עדיין. צלמו כל ספר מהרשימה למעלה.</p>
+          <p className="rounded-lg bg-stone px-4 py-8 text-center text-[13px] text-muted">{others.length ? "לא נבחרו תמונות לקטלוג." : "אין תמונות לספרי הלוט עדיין."}</p>
         ) : (
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
             {shown.map((a) => {
@@ -161,11 +161,11 @@ export function CombinedGallery({
               return (
                 <li
                   key={a.id}
-                  draggable={canReorder && !a.hidden}
+                  draggable={canReorder}
                   onDragStart={() => setDragId(a.id)}
                   onDragOver={(e) => canReorder && e.preventDefault()}
                   onDrop={() => canReorder && drop(a.id)}
-                  className={cn("group relative overflow-hidden rounded-lg bg-stone ring-1 ring-rule", a.isPrimary && "ring-2 ring-accent", a.hidden && "opacity-45", dragId === a.id && "opacity-50")}
+                  className={cn("group relative overflow-hidden rounded-lg bg-stone ring-1 ring-rule", a.isPrimary && "ring-2 ring-accent", dragId === a.id && "opacity-50")}
                 >
                   <button
                     type="button"
@@ -194,12 +194,11 @@ export function CombinedGallery({
                   )}
                   <div className="flex items-center gap-1 border-t border-rule bg-paper px-2 py-1.5">
                     <span className="min-w-0 flex-1 truncate text-[11.5px]" title={a.book?.title}>
-                      <span className="num font-semibold">{a.book?.index}</span> · <span className="num font-mono">{a.book?.inventoryNumber}</span>
-                      <span className="text-muted"> · {t.category[a.category]}</span>
+                      ספר <span className="num font-semibold">{a.book?.index}</span>
                     </span>
                     {canEdit && (
                       <span className="flex shrink-0 items-center">
-                        {canReorder && !a.hidden && (
+                        {canReorder && (
                           <>
                             <IconButton size="sm" label="קדימה" disabled={busy || pos <= 0} onClick={() => step(a.id, -1)}>
                               <ArrowRight />
@@ -209,18 +208,11 @@ export function CombinedGallery({
                             </IconButton>
                           </>
                         )}
-                        {!a.hidden && (
-                          <IconButton size="sm" label="תמונה ראשית של הלוט" disabled={busy || a.isPrimary} onClick={() => run(() => api(`/api/assets/${a.id}/primary?lotId=${lotId}`, { method: "POST" }))}>
-                            <Star className={a.isPrimary ? "fill-accent text-accent" : ""} />
-                          </IconButton>
-                        )}
-                        <IconButton
-                          size="sm"
-                          label={a.hidden ? "הצגה בקטלוג" : "הסתרה מתצוגת הקטלוג"}
-                          disabled={busy}
-                          onClick={() => run(() => api(`/api/lots/${lotId}/display`, { method: "POST", json: { assetId: a.id, hidden: !a.hidden } }))}
-                        >
-                          {a.hidden ? <Eye /> : <EyeOff />}
+                        <IconButton size="sm" label="תמונה ראשית של הלוט" disabled={busy || a.isPrimary} onClick={() => run(() => api(`/api/assets/${a.id}/primary?lotId=${lotId}`, { method: "POST" }))}>
+                          <Star className={a.isPrimary ? "fill-accent text-accent" : ""} />
+                        </IconButton>
+                        <IconButton size="sm" label="הסרה מהקטלוג" disabled={busy} onClick={() => run(() => api(`/api/lots/${lotId}/display`, { method: "POST", json: { assetId: a.id, hidden: true } }))}>
+                          <EyeOff />
                         </IconButton>
                       </span>
                     )}
@@ -230,7 +222,42 @@ export function CombinedGallery({
             })}
           </ul>
         )}
-        <p className="text-[12px] text-muted">התמונות נשארות שייכות לספרים שלהם; הסדר, ההסתרה והתמונה הראשית חלים על לוט {lotNumber} בלבד.</p>
+        {closeUps.length > 0 && filter === "ALL" && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted">
+            ותקריבים:
+            {closeUps.map((id) => (
+              <img key={id} src={`/api/crops/${id}/image?size=thumb`} alt="תקריב" loading="lazy" className="size-12 rounded border border-rule bg-stone object-contain" />
+            ))}
+          </div>
+        )}
+        {others.length > 0 && (
+          <>
+            {canEdit && (
+              <Button size="sm" variant="ghost" icon={<Plus />} aria-expanded={adding} onClick={() => setAdding((v) => !v)}>
+                {adding ? "סגירה" : `הוספת תמונות (${others.length})`}
+              </Button>
+            )}
+            {adding && (
+              <ul className="grid grid-cols-3 gap-2 rounded-lg bg-stone-2 p-2 sm:grid-cols-5 lg:grid-cols-6" aria-label="תמונות שאינן בקטלוג">
+                {others.map((a) => (
+                  <li key={a.id}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`הוספה לקטלוג: ספר ${a.book?.index ?? ""} ${t.category[a.category]}`}
+                      onClick={() => run(() => api(`/api/lots/${lotId}/display`, { method: "POST", json: { assetId: a.id, hidden: false } }))}
+                      className="block w-full overflow-hidden rounded-md bg-paper text-[11.5px] ring-1 ring-rule hover:ring-2 hover:ring-accent"
+                    >
+                      <span className="block aspect-[4/3]">{a.thumbUrl && <img src={a.thumbUrl} alt="" loading="lazy" className="size-full object-contain" style={{ transform: `rotate(${a.rotation}deg)` }} />}</span>
+                      <span className="block py-1">ספר <span className="num">{a.book?.index}</span></span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        <p className="text-[12px] text-muted">הבחירה, הסדר והתמונה הראשית חלים על לוט {lotNumber} בלבד.</p>
       </div>
 
       {viewer !== null && viewerItems.length > 0 && <ImageViewer items={viewerItems} index={Math.min(viewer, viewerItems.length - 1)} onIndex={setViewer} onClose={() => setViewer(null)} />}

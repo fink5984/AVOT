@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { apiConsignor, createCatalog, login, addLotViaInventory } from "./helpers";
+import { apiConsignor, createCatalog, login, addLotViaInventory, markPhotoComplete } from "./helpers";
 
 /**
  * Combined lots, through the real UI: select books in a catalog, "איחוד ללוט", the lot page ("הספרים בלוט", shared
@@ -16,7 +16,10 @@ test.describe("combined lots", () => {
     const add = async (title: string, consignorId: string) => {
       const r = await addLotViaInventory(page, catalogId, { title, consignorId, opId: crypto.randomUUID() });
       expect(r.ok()).toBeTruthy();
-      return (await r.json()).lot as { id: string; lotNumber: number };
+      const lot = (await r.json()).lot as { id: string; lotNumber: number; inventoryItemId: string };
+      // books join a combined lot only after their photography is complete
+      await markPhotoComplete(page, lot.inventoryItemId);
+      return lot;
     };
     const a = await add("ספר א של אנה", anna.id);
     const b = await add("ספר ב של אנה", anna.id);
@@ -59,7 +62,7 @@ test.describe("combined lots", () => {
     await expect(page.getByText("הספרים בלוט")).toBeVisible();
     await expect(page.getByText("ספר א של אנה").first()).toBeVisible();
     await expect(page.getByText("ספר ג של אנה").first()).toBeVisible();
-    await expect(page.getByText("גלריה משותפת")).toBeVisible();
+    await expect(page.getByText("תמונות לקטלוג").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "יצירת תיאור משותף ב-AI" })).toBeVisible();
     await expect(page.getByRole("button", { name: "הוסף ספר ללוט" })).toBeVisible();
     await expect(page.getByRole("button", { name: "פירוק הלוט" })).toBeVisible();
