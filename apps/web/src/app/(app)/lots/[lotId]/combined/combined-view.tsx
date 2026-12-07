@@ -10,7 +10,6 @@ import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { BookHistory } from "@/components/inventory/book-history";
 import { db } from "@/server/db";
 import { listAssets, listCombinedLotAssets } from "@/server/services/assets";
-import { effectiveLotGallery } from "@/server/services/gallery";
 import { Gallery } from "../gallery/gallery-client";
 import { BookFacts } from "@/components/inventory/book-facts";
 import { PhotographerNotes } from "@/components/photographer-notes";
@@ -28,7 +27,12 @@ import { LotMenu, LotNotes } from "../lot-client";
 import { BooksPanel, type LotBook } from "./books-panel";
 import { CombinedGallery, type GalleryAsset } from "./combined-gallery";
 import { LotAiPanel } from "./lot-ai-panel";
-import { SharedTextCard } from "./shared-text";
+import { LotTextPanel } from "./lot-text";
+import { LotMedia } from "./lot-media";
+import { lotApprovalBlock } from "@/server/services/lot-approval";
+import { isLotTextApproved, lotTextHash } from "@/server/services/lot-approval-state";
+import { itemCrops } from "@/server/services/crops";
+import { effectiveLotGallery, getItemGallery } from "@/server/services/gallery";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { FulfilmentCard } from "./fulfilment-card";
 import { LotPricePanel } from "@/components/lot-price-panel";
@@ -52,8 +56,9 @@ function LotTab({ href, active, title, children }: { href: string; active: boole
 }
 
 /**
- * The lot page of a COMBINED lot (several books sold as one). A tab for the lot itself (its title and description, its
- * catalog pictures, its own cover, its books and its sale) and a tab for every book, showing that book as the inventory does.
+ * The lot page of a COMBINED lot (several books sold as one). A tab for the lot itself, built like a book's: its pictures
+ * (source, close-ups, catalog, cover), then its title and description with the AI and the approval, then its books. And a
+ * tab for every book, showing that book as the inventory does.
  */
 export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; user: Awaited<ReturnType<typeof requirePageUser>>; selectedBook?: string }) {
   const [composition, gallery, prev, next] = await Promise.all([
@@ -96,7 +101,16 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
     current ? listAssets(user.organizationId, current.itemId) : [],
     current ? itemProgress(current.itemId) : [],
   ]);
-  const mainAssetId = lot.primaryAssetId ?? gallery.find((a) => a.isPrimary)?.id ?? gallery.find((a) => !a.hidden && a.thumbKey)?.id ?? null;
+  const photos = gallery.map((a) => ({ ...toAssetDto(a), hidden: a.hidden, book: a.book })) as GalleryAsset[];
+  const closeUps = published.pictures.flatMap((p) => (p.cropId ? [p.cropId] : []));
+  // the lot's own tab: every book's close-ups, and the approval of the lot's details
+  const bookPictures = current
+    ? []
+    : await Promise.all(books.map(async (b) => ({ itemId: b.itemId, title: b.title, crops: await itemCrops(user.organizationId, b.itemId), photos: (await getItemGallery(user.organizationId, b.itemId)).pictures })));
+  const approved = isLotTextApproved(lot);
+  const approvalHash = lotTextHash(lot);
+  const approvalBlock = current || approved ? null : await lotApprovalBlock(lot.id);
+  const approver = approved && lot.textApprovedById ? await db.user.findUnique({ where: { id: lot.textApprovedById }, select: { name: true } }) : null;
   const canAssign = can(user.role, "catalog.assign");
   const open = lot.assignmentStatus === "ACTIVE" && lot.commercialStatus === "ASSIGNED" && lot.catalog.status !== "ARCHIVED";
   const blockedReason = !open
@@ -255,32 +269,43 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             {books.map((b, i) => (
               <AiActivity key={b.itemId} bookLabel={b.inventoryNumber} itemId={b.itemId} currentUserId={user.userId} initial={{ aiStatus: b.ai.aiStatus, aiError: b.ai.aiError, detailsVersion: itemById.get(b.itemId)!.detailsVersion, photoStatus: b.ai.photoStatus, notes: stamps[i]!, activity: null }} />
             ))}
-            <SharedTextCard
+            <LotMedia
+              key={`media-${lot.compositionVersion}`}
+              lotId={lot.id}
+              books={bookPictures}
+              assets={photos}
+              catalogCount={photos.filter((a) => !a.hidden).length + closeUps.length}
+              canEdit={can(user.role, "catalogPrep.edit")}
+              canDownload={can(user.role, "photo.download")}
+              catalog={
+                <CombinedGallery
+                  key={`gallery-${lot.compositionVersion}-${gallery.length}`}
+                  lotId={lot.id}
+                  lotNumber={lot.lotNumber}
+                  initial={photos}
+                  books={books.map((b) => ({ itemId: b.itemId, title: b.title }))}
+                  closeUps={closeUps}
+                  canEdit={canEdit}
+                  canDownload={can(user.role, "photo.download")}
+                />
+              }
+              cover={<LotDesignPanel key={`design-${approvalHash}-${approved}`} lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} combined />}
+            />
+            <LotTextPanel
               lotId={lot.id}
               title={lot.title}
-              shortDescription={lot.shortDescription}
               description={lot.description}
-              mainAssetId={mainAssetId}
-              bookCount={books.length}
-              consignor={consignor}
-              canViewConsignor={can(user.role, "consignor.view")}
               canEdit={canEdit && !textLock}
               lockNote={textLock}
+              canApprove={canUser(user, "item.review.approve") && !textLock && lot.assignmentStatus === "ACTIVE"}
+              approved={approved}
+              approvedNote={approved ? `אושר ב-${fmt.dateTime(lot.textApprovedAt!)}${approver ? ` על ידי ${approver.name}` : ""}. כל שינוי בטקסט או בספרים יבטל את האישור.` : null}
+              hash={approvalHash}
+              block={approvalBlock}
             />
             <LotAiPanel
               key={`ai-${lot.compositionVersion}-${lot.descriptionNeedsUpdate}-${lot.aiDescriptionRunId ?? ""}`}
               lotId={lot.id} canGenerate={can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && !textLock} canApply={can(user.role, "ai.apply") && open && !textLock} initialNeedsUpdate={lot.descriptionNeedsUpdate} />
-            <CombinedGallery
-              key={`gallery-${lot.compositionVersion}-${gallery.length}`}
-              lotId={lot.id}
-              lotNumber={lot.lotNumber}
-              initial={gallery.map((a) => ({ ...toAssetDto(a), hidden: a.hidden, book: a.book })) as GalleryAsset[]}
-              books={books.map((b) => ({ itemId: b.itemId, title: b.title }))}
-              closeUps={published.pictures.flatMap((p) => (p.cropId ? [p.cropId] : []))}
-              canEdit={canEdit}
-              canDownload={can(user.role, "photo.download")}
-            />
-            <LotDesignPanel key={`design-${lot.compositionVersion}-${lot.title}-${lot.shortDescription ?? ""}-${lot.description ?? ""}`} lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} combined />
             <BooksPanel lotId={lot.id} lotNumber={lot.lotNumber} books={books} canChange={open && canAssign} blockedReason={blockedReason} canCapture={canCapture} canAi={can(user.role, "ai.analyze")} />
           </div>
           <div className="space-y-4">

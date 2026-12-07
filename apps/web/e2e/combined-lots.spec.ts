@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { apiConsignor, createCatalog, login, addLotViaInventory, markPhotoComplete } from "./helpers";
+import { apiConsignor, login, addLotViaInventory, markPhotoComplete } from "./helpers";
 
 /**
  * Combined lots, through the real UI: select books in a catalog, "איחוד ללוט", the lot page ("הספרים בלוט", shared
@@ -12,7 +12,10 @@ test.describe("combined lots", () => {
     const origin = new URL(page.url()).origin;
     const anna = await apiConsignor(page, "אנה E2E-איחוד");
     const boaz = await apiConsignor(page, "בועז E2E-איחוד");
-    const { catalogId } = await createCatalog(page, "קטלוג איחוד E2E");
+    // a catalog through the API (the "new catalog" window is covered by its own specs)
+    const houses = (await (await page.request.get("/api/houses")).json()).houses as { id: string }[];
+    const made = await page.request.post("/api/catalogs", { data: { auctionHouseId: houses[0]!.id, number: `M${Date.now().toString().slice(-8)}`, name: "קטלוג איחוד E2E" }, headers: { origin } });
+    const catalogId = (await made.json()).catalog.id as string;
     const add = async (title: string, consignorId: string) => {
       const r = await addLotViaInventory(page, catalogId, { title, consignorId, opId: crypto.randomUUID() });
       expect(r.ok()).toBeTruthy();
@@ -69,10 +72,10 @@ test.describe("combined lots", () => {
     await expect(page.getByText("התיאור המשותף דורש עדכון")).toHaveCount(0); // no description existed
 
     // manual shared description
-    await page.getByRole("button", { name: "עריכת כותרת ותיאור" }).click();
-    const edit = page.getByRole("dialog", { name: "כותרת ותיאור משותפים" });
-    await edit.getByLabel("תיאור קטלוגי משותף").fill("שלושה ספרים מאוסף אחד.");
-    await edit.getByRole("button", { name: "שמירה" }).click();
+    const text = page.getByTestId("lot-text");
+    await text.getByLabel("תיאור קטלוגי").fill("שלושה ספרים מאוסף אחד.");
+    await text.getByRole("button", { name: "שמירה" }).click();
+    await expect(page.getByText("פרטי הלוט נשמרו")).toBeVisible();
     await expect(page.getByText("שלושה ספרים מאוסף אחד.").first()).toBeVisible();
 
     // remove one book: back to its own lot, the description is flagged as needing an update

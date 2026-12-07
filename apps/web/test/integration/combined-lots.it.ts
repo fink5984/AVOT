@@ -25,6 +25,9 @@ import { hasForbiddenDash } from "@/server/ai/text";
 import { createCustomer } from "@/server/services/customers";
 import { recordSale, releasePurchase } from "@/server/services/sales";
 import { addReviewNote, updateReviewNote } from "@/server/services/review-notes";
+import { setLotApproval } from "@/server/services/lot-approval";
+import { isLotTextApproved } from "@/server/services/lot-approval-state";
+import { designSubject } from "@/server/services/designs";
 import { createLotReady, createReadyItem, dropStandInPhoto, hasDb, makeOrg } from "./helpers";
 
 /* A fake provider: records every request, never touches the network. */
@@ -366,6 +369,24 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       expect(await shown()).toEqual([pa[0], pb[1], pa[1]]);
       await setLotAssetHidden(ctx.editor, lots[0]!.lot.id, pa[0]!, true);
       expect(await shown()).toEqual([pb[1], pa[1]]);
+    });
+
+    it("a combined lot is approved in itself: only after its books, and any change of its text ends the approval", async () => {
+      const { catalog, lots } = await setup(2);
+      await merge(catalog.id, lots);
+      const id = lots[0]!.lot.id;
+      const approved = async () => isLotTextApproved(await db.lot.findUniqueOrThrow({ where: { id } }));
+      await updateLot(ctx.editor, id, { description: "תיאור משותף לבדיקה." });
+      await expect(setLotApproval(ctx.admin, id, { approve: true })).rejects.toThrow(/לאשר קודם את פרטי כל הספרים/);
+      await approveAll(lots);
+      expect((await designSubject(ctx.org.id, lots[0]!.item.id, id)).approved).toBe(false);
+      await setLotApproval(ctx.admin, id, { approve: true });
+      expect(await approved()).toBe(true);
+      expect((await designSubject(ctx.org.id, lots[0]!.item.id, id)).headline).toBe((await db.lot.findUniqueOrThrow({ where: { id } })).title);
+      expect((await designSubject(ctx.org.id, lots[0]!.item.id, id)).approved).toBe(true);
+      await updateLot(ctx.editor, id, { description: "תיאור אחר." });
+      expect(await approved()).toBe(false);
+      await expect(setLotApproval(ctx.admin, id, { approve: true, hash: "old" })).rejects.toThrow(/השתנו בינתיים/);
     });
 
     it("the ZIP export of a combined lot has the photos of ALL books in the chosen order, hidden ones left out; the catalog CSV has one row", async () => {

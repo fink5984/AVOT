@@ -261,7 +261,7 @@ test.describe("a combined lot", () => {
     // the lot's own tab holds nothing of a single book; each book's notes, text and review are on its tab
     await expect(page.getByTestId("combined-lot")).toBeVisible();
     await expect(page.getByTestId("review-notes")).toHaveCount(0);
-    await expect(page.getByLabel("כותרת קטלוגית")).toHaveCount(0);
+    await expect(page.getByLabel("כותרת קטלוגית")).toHaveValue("שני ספרים משותפים");
     const picker = page.getByTestId("combined-book-picker");
     await expect(picker).toBeVisible();
     await picker.getByRole("link", { name: /ספר ראשון בלוט/ }).click();

@@ -154,7 +154,7 @@ export function LotDesignPanel({ lotId, canEdit, combined }: { lotId: string; ca
         <h2 className="text-[14px] font-semibold">{combined ? "תמונת שער ללוט" : "תמונת שער לקטלוג"}</h2>
         <ChevronDown className={cn("size-4 text-muted transition-transform", open && "rotate-180")} aria-hidden />
       </button>
-      {open && <div className="border-t border-rule px-5 py-4">{view ? <DesignStudio url={`/api/lots/${lotId}/design`} initial={view} canEdit={canEdit} label={combined ? "לוט" : "פריט בקטלוג"} waiting={combined ? "תמונת השער של הלוט תיווצר אחרי אישור הפרטים של כל הספרים שבו." : undefined} /> : <p className="text-[13px] text-muted">טוען...</p>}</div>}
+      {open && <div className="border-t border-rule px-5 py-4">{view ? <DesignStudio url={`/api/lots/${lotId}/design`} initial={view} canEdit={canEdit} label={combined ? "לוט" : "פריט בקטלוג"} waiting={combined ? "תמונת השער של הלוט תיווצר אחרי אישור פרטי הלוט." : undefined} /> : <p className="text-[13px] text-muted">טוען...</p>}</div>}
     </section>
   );
 }

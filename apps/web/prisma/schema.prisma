@@ -990,6 +990,10 @@ model Lot {
   descriptionNeedsUpdate Boolean             @default(false)
   /// the LotAiRun whose text is the lot's current description (null = written by hand)
   aiDescriptionRunId     String?             @db.Uuid
+  /// "אישור פרטי הלוט" of a combined lot: it holds only while textApprovedHash matches the title, texts and books
+  textApprovedAt         DateTime?
+  textApprovedById       String?             @db.Uuid
+  textApprovedHash       String?
   createdAt              DateTime            @default(now())
   updatedAt              DateTime            @updatedAt
 

@@ -34,7 +34,7 @@ export function LotAiPanel({ lotId, canGenerate, canApply, initialNeedsUpdate }:
   const toast = useToast();
   const [state, setState] = useState<AiState | null>(null);
   const [busy, setBusy] = useState(false);
-  const [edit, setEdit] = useState<{ runId: string; title: string; shortDescription: string; description: string } | null>(null);
+  const [edit, setEdit] = useState<{ runId: string; title: string; description: string } | null>(null);
 
   const load = useCallback(async () => {
     setState(await api<AiState>(`/api/lots/${lotId}/ai`));
@@ -46,7 +46,7 @@ export function LotAiPanel({ lotId, canGenerate, canApply, initialNeedsUpdate }:
   // the newest finished proposal that still fits the lot and was neither applied nor rejected: shown as the preview
   const preview = state?.runs.find((r) => r.status === "COMPLETED" && !r.appliedAt && !r.discardedAt && !r.stale) ?? null;
   useEffect(() => {
-    if (preview && edit?.runId !== preview.id) setEdit({ runId: preview.id, title: preview.proposedTitle ?? "", shortDescription: preview.proposedShortDescription ?? "", description: preview.proposedDescription ?? "" });
+    if (preview && edit?.runId !== preview.id) setEdit({ runId: preview.id, title: preview.proposedTitle ?? "", description: preview.proposedDescription ?? "" });
     if (!preview && edit) setEdit(null);
   }, [preview, edit]);
 
@@ -73,7 +73,7 @@ export function LotAiPanel({ lotId, canGenerate, canApply, initialNeedsUpdate }:
         json: {
           action: "apply",
           title: edit.title,
-          shortDescription: edit.shortDescription.trim() || null,
+          shortDescription: null,
           description: edit.description,
         },
       });
@@ -192,15 +192,11 @@ export function LotAiPanel({ lotId, canGenerate, canApply, initialNeedsUpdate }:
               </p>
             )}
             <label className="block text-[12.5px] font-medium text-ink-2">
-              כותרת משותפת
+              כותרת קטלוגית
               <Input value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} readOnly={!canApply} maxLength={300} className="mt-1" />
             </label>
             <label className="block text-[12.5px] font-medium text-ink-2">
-              תקציר
-              <Textarea value={edit.shortDescription} onChange={(e) => setEdit({ ...edit, shortDescription: e.target.value })} readOnly={!canApply} rows={2} className="mt-1" />
-            </label>
-            <label className="block text-[12.5px] font-medium text-ink-2">
-              תיאור קטלוגי משותף
+              תיאור קטלוגי
               <Textarea value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} readOnly={!canApply} rows={12} className="mt-1 leading-relaxed" />
             </label>
             {preview.warnings.length > 0 && (

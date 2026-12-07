@@ -16,6 +16,7 @@ import { enqueueJob } from "../jobs/queue";
 import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
+import { isLotTextApproved } from "./lot-approval-state";
 import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } from "../design/content";
 import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
@@ -75,9 +76,11 @@ export async function designSubject(organizationId: string, itemId: string, lotI
     lotId,
     itemIds: members,
     bookTitle: lot.title || item.title,
-    headline: lot.shortDescription?.trim() || (combined ? lot.title : (item.catalogHeadline ?? "")),
+    // a lot of several books has a title and a description, like a book
+    headline: combined ? lot.title : lot.shortDescription?.trim() || (item.catalogHeadline ?? ""),
     description: lot.description?.trim() || (combined ? "" : (item.catalogDescription ?? "")),
-    approved: lot.members.length ? lot.members.every((m) => m.item.reviewStatus === "APPROVED") : item.reviewStatus === "APPROVED",
+    // a lot of several books is approved in itself, on top of the approval of each of them
+    approved: (lot.members.length ? lot.members.every((m) => m.item.reviewStatus === "APPROVED") : item.reviewStatus === "APPROVED") && (!combined || isLotTextApproved(lot)),
     houseId: lot.catalog.auctionHouseId,
     houseName: lot.catalog.auctionHouse.name,
     isAvot: lot.catalog.auctionHouse.slug === "avot",

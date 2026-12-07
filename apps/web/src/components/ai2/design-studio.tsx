@@ -86,7 +86,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   if (!view.approved) {
     return (
       <div className="space-y-3 py-4 text-center" data-testid="design-studio" data-status="WAITING_APPROVAL">
-        <p className="text-[13px] text-muted">{d?.finalUrl ? "הפרטים השתנו: תמונת השער תתעדכן אחרי אישור פרטי הספר." : (waiting ?? "תמונת השער תיווצר אחרי אישור פרטי הספר.")}</p>
+        <p className="text-[13px] text-muted">{waiting ?? (d?.finalUrl ? "הפרטים השתנו: תמונת השער תתעדכן אחרי אישור פרטי הספר." : "תמונת השער תיווצר אחרי אישור פרטי הספר.")}</p>
         {d?.finalUrl && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={`${d.finalUrl}&size=screen`} alt="תמונת השער שאושרה קודם" className="mx-auto w-full max-w-2xl rounded-md border border-rule opacity-80" data-testid="design-image" />
@@ -166,7 +166,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
       </div>
       {canEdit && (
         <p className="text-[12px] text-muted" data-testid="design-help">
-          {view.isLot ? "עיצוב מחדש עם AI נעשה בדף הספר." : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות.
+          {view.isLot ? (waiting ? "" : "עיצוב מחדש עם AI נעשה בדף הספר.") : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות.
         </p>
       )}
 
