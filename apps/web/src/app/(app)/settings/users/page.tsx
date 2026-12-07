@@ -27,6 +27,7 @@ export default async function UsersPage() {
           lastActiveAt: u.lastActiveAt?.toISOString() ?? null,
           houseIds: u.houseAccess.map((h) => h.auctionHouseId),
           canApprove: u.extraPermissions.includes("item.review.approve"),
+          extraPermissions: u.extraPermissions,
         }))}
         invites={invites.map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role as Exclude<typeof i.role, "CONSIGNOR">, expiresAt: i.expiresAt.toISOString() }))}
       />

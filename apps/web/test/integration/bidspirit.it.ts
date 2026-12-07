@@ -16,7 +16,7 @@ import { setStartingPrice } from "@/server/services/lot-pricing";
 import { updateLot } from "@/server/services/lots";
 import { softDeleteAssets } from "@/server/services/assets";
 import { renderFinal } from "@/server/services/designs";
-import { connectionOfHouse, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
+import { connectionOfHouse, mockAction, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
 import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
@@ -549,6 +549,14 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     s.mock.write(state);
     expect((await sync(s, { kind: "RETRY" })).status).toBe("SUCCEEDED");
     expect(remoteSale(s).lots.map((l) => l.itemIndex)).toEqual(["1", "2"]);
+  });
+
+  it("resetting the simulator releases the catalogs linked to it", async () => {
+    const s = await fresh("bs-reset", 1, 2);
+    await mockAction(s.org.admin, s.org.house.id, { action: "reset" });
+    expect((await catalogOverview(s.org.admin, s.catalog.id)).link).toBeNull();
+    await link(s);
+    expect((await sync(s)).status).toBe("SUCCEEDED");
   });
 
   it("a published sale needs approval; a new sale can be created and linked", async () => {

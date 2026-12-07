@@ -367,8 +367,13 @@ export async function mockAction(user: UserPrincipal, houseId: string, input: z.
   if (c.mode !== "MOCK") throw new AppError("CONFLICT", "החיבור אינו במצב סימולציה");
   const store = mockStoreOf(c.id);
   let s = store.read();
-  if (input.action === "reset") s = freshState();
-  else if (input.action === "clearFaults") {
+  if (input.action === "reset") {
+    s = freshState();
+    // the simulated sales are gone, so catalogs linked to them are released (only the simulator's links)
+    const sales = { connectionId: c.id, environment: environmentOf(c) };
+    await db.syncRun.updateMany({ where: { sale: sales, status: { in: ["QUEUED", "RUNNING", "NEEDS_ATTENTION"] } }, data: { status: "CANCELLED", finishedAt: new Date() } });
+    await db.externalSale.updateMany({ where: { ...sales, unlinkedAt: null }, data: { unlinkedAt: new Date() } });
+  } else if (input.action === "clearFaults") {
     s.faults = [];
     s.mfaRequired = false;
   } else if (input.action === "fault") s.faults.push({ op: input.op, kind: input.kind, times: input.times, after: input.after } satisfies MockFault);

@@ -201,6 +201,7 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
           </div>
         )}
 
+        {c.configured && <SmokeTest url={url} connection={c} onDone={() => void api<{ connections: ConnectionDto[] }>("/api/integrations/bidspirit/connections").then((r) => setC(r.connections.find((x) => x.houseId === c.houseId) ?? c))} />}
         {c.configured && c.mode === "MOCK" && <MockControls url={`${url}/mock`} />}
       </div>
     </Panel>
@@ -302,9 +303,105 @@ function MockControls({ url }: { url: string }) {
             שינוי
           </Button>
         </div>
-        <Button size="sm" variant="danger" onClick={() => window.confirm("למחוק את כל תוכן הסימולטור?") && void send({ action: "reset" }, "הסימולטור אופס")}>
+        <Button size="sm" variant="danger" onClick={() => window.confirm("למחוק את כל תוכן הסימולטור? קטלוגים שקושרו למכירות שבו ינותקו.") && void send({ action: "reset" }, "הסימולטור אופס")}>
           איפוס הסימולטור
         </Button>
+      </div>
+    </details>
+  );
+}
+
+interface SmokeResult {
+  report: { steps: { step: string; ok: boolean | null; detail: string }[] };
+  markdown: string;
+}
+
+/**
+ * "ניסוי חי מבוקר": first reading only; writing creates two clearly marked test lots in an unpublished sale and records
+ * which operations really worked. Without that record the catalog is never sent to a real server.
+ */
+function SmokeTest({ url, connection, onDone }: { url: string; connection: ConnectionDto; onDone: () => void }) {
+  const toast = useToast();
+  const [form, setForm] = useState({ saleId: "", confirm: "", index: "9001", assumeUnpublished: false, removeImage: false, createSale: false, tags: false });
+  const [busy, setBusy] = useState<"read" | "write" | null>(null);
+  const [result, setResult] = useState<SmokeResult | null>(null);
+  const mock = connection.mode === "MOCK";
+  const writable = mock || (connection.writesEnabled && connection.serverAllowsWrites);
+
+  async function run(write: boolean) {
+    setBusy(write ? "write" : "read");
+    setResult(null);
+    try {
+      const r = await api<SmokeResult>(`${url}/smoke`, {
+        method: "POST",
+        json: { saleId: form.saleId || undefined, write, ...(write ? { confirm: form.confirm, index: Number(form.index), assumeUnpublished: form.assumeUnpublished, removeImage: form.removeImage, createSale: form.createSale, tags: form.tags } : {}) },
+      });
+      setResult(r);
+      onDone();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+  const download = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([result!.markdown], { type: "text/markdown;charset=utf-8" }));
+    a.download = "bidspirit-smoke.md";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  return (
+    <details className="rounded-lg border border-rule p-4" data-testid="smoke-test">
+      <summary className="cursor-pointer text-[13.5px] font-semibold">ניסוי חי מבוקר</summary>
+      <div className="mt-3 space-y-4 text-[13px]">
+        <p className="leading-relaxed text-muted">
+          {mock ? "בסימולציה זהו תרגול בלבד, והוא אינו מאמת דבר מול ביטספיריט." : "שלב 1 קורא בלבד. שלב 2 יוצר שני פריטי ניסיון מסומנים במכירה לא מפורסמת; אחר כך מוחקים אותם ידנית בביטספיריט."}
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="מזהה המכירה לניסוי" className="w-48">
+            {(p) => <Input {...p} dir="ltr" inputMode="numeric" value={form.saleId} onChange={(e) => setForm({ ...form, saleId: e.target.value })} />}
+          </Field>
+          <Button loading={busy === "read"} disabled={!!busy} onClick={() => void run(false)}>
+            שלב 1: קריאה בלבד
+          </Button>
+        </div>
+        <fieldset className="space-y-3 rounded-md border border-rule p-3" disabled={!writable}>
+          <legend className="px-1 font-semibold">שלב 2: ניסוי כתיבה {!writable && <span className="font-normal text-muted">(הכתיבה כבויה)</span>}</legend>
+          <div className="flex flex-wrap items-end gap-3">
+            <Field label="לאישור, הקלידו שוב את מזהה המכירה" className="w-64">
+              {(p) => <Input {...p} dir="ltr" value={form.confirm} onChange={(e) => setForm({ ...form, confirm: e.target.value })} />}
+            </Field>
+            <Field label="מספר לוט ראשון לניסוי" className="w-40">
+              {(p) => <Input {...p} dir="ltr" value={form.index} onChange={(e) => setForm({ ...form, index: e.target.value })} />}
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <Checkbox label="בדקתי: המכירה לא מפורסמת" checked={form.assumeUnpublished} onChange={(e) => setForm({ ...form, assumeUnpublished: e.target.checked })} />
+            <Checkbox label="לבדוק גם מחיקת תמונה (של הניסוי)" checked={form.removeImage} onChange={(e) => setForm({ ...form, removeImage: e.target.checked })} />
+            <Checkbox label="לבדוק גם יצירת מכירה (דורש טוקן)" checked={form.createSale} onChange={(e) => setForm({ ...form, createSale: e.target.checked })} />
+            <Checkbox label="לבדוק גם תגיות" checked={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.checked })} />
+          </div>
+          <Button variant="danger" loading={busy === "write"} disabled={!!busy || !form.saleId || form.confirm !== form.saleId} onClick={() => void run(true)}>
+            הרצת ניסוי הכתיבה
+          </Button>
+        </fieldset>
+        {result && (
+          <div className="space-y-2" data-testid="smoke-result">
+            <ul className="space-y-1">
+              {result.report.steps.map((s, i) => (
+                <li key={i} className={s.ok === false ? "text-danger" : s.ok ? "text-ink" : "text-muted"}>
+                  {s.ok === null ? "·" : s.ok ? "✓" : "✗"} {s.step}
+                  {s.detail && <span className="text-muted">: {s.detail}</span>}
+                </li>
+              ))}
+            </ul>
+            <Button size="sm" onClick={download}>
+              הורדת הדוח
+            </Button>
+          </div>
+        )}
       </div>
     </details>
   );

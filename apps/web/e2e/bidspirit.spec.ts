@@ -70,6 +70,12 @@ test.describe("bidspirit synchronization", () => {
     page.on("dialog", (d) => void d.accept());
     await card.getByRole("button", { name: "איפוס הסימולטור" }).click();
     await shot(page, "01-settings");
+    // the controlled trial screen, reading only
+    await card.getByText("ניסוי חי מבוקר").click();
+    await card.getByLabel("מזהה המכירה לניסוי").fill("227");
+    await card.getByRole("button", { name: "שלב 1: קריאה בלבד" }).click();
+    await expect(card.getByTestId("smoke-result")).toContainText("קריאת הקטלוג", { timeout: 60_000 });
+    await expect(card.getByTestId("smoke-result")).toContainText("הרצה לקריאה בלבד");
 
     // from the catalog to the synchronization screen
     await page.goto(`/catalogs/${catalog.id}`, { timeout: 120_000 });
