@@ -2707,6 +2707,8 @@ model ExternalLot {
   lotId            String    @db.Uuid
   externalId       String?
   externalIndex    String?
+  /// the number it got on the platform because its own was taken there (null = the AVOT lot number)
+  numberOverride   Int?
   /// NEW | SYNCED | ERROR | CONFLICT
   status           String    @default("NEW")
   /// set before a "create lot" request and cleared when its outcome is known: while set, never create again blindly
