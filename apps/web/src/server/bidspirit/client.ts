@@ -144,6 +144,8 @@ export class BidspiritClient {
 
   /** Unwraps { response } and turns the platform's errorType into ours. */
   private unwrap(e: Endpoint, body: unknown): unknown {
+    // the real server omits an empty result altogether: "nothing to return" arrives as {} (seen on sessions/check)
+    if (isRecord(body) && Object.keys(body).length === 0) return null;
     if (!isRecord(body) || !("response" in body)) throw new PlatformError("contract", "תשובה לא צפויה מביטספיריט (חסר השדה response)", { operation: e.op, outcomeUnknown: e.write });
     const r = body.response;
     if (isRecord(r) && typeof r.errorType === "string") {
@@ -180,7 +182,8 @@ export class BidspiritClient {
     const e = via === "totp" ? INTERNAL.totp : INTERNAL.phoneCode;
     const { body } = await this.form(e, { code });
     const r = this.unwrap(e, body);
-    if (r === false || r === null) throw new PlatformError("mfa", "קוד האימות לא התקבל", { operation: "login" });
+    // an accepted code may well answer with nothing; the caller's next read shows whether the session is now complete
+    if (r === false) throw new PlatformError("mfa", "קוד האימות לא התקבל", { operation: "login" });
   }
 
   /**

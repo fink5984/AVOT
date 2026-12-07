@@ -112,7 +112,8 @@ export function fileStore(file: string): MockStore {
 }
 
 const reply = (body: unknown, init: ResponseInit = {}) => new Response(JSON.stringify(body), { status: 200, ...init, headers: { "content-type": "application/json", ...init.headers } });
-const ok = (response: unknown, headers: Record<string, string> = {}) => reply({ response }, { headers });
+/** like the real server, an empty result is left out of the answer altogether */
+const ok = (response: unknown, headers: Record<string, string> = {}) => reply(response === null ? {} : { response }, { headers });
 const fail = (errorType: string, message: string) => reply({ response: { errorType, message } });
 
 function takeFault(state: MockState, pathname: string): FaultKind | null {
@@ -236,14 +237,14 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       if (!lot || from < 0) return fail("NOT_FOUND", "no such image");
       const [name] = lot.imageNames.splice(from, 1);
       lot.imageNames.splice(Number(p("ind")), 0, name!);
-      return ok(true);
+      return ok(null);
     }
     case "/admin/catalog/images/remove": {
       const lot = lotOf(state, p("lotId"));
       if (!lot || !lot.imageNames.includes(p("imageName") ?? "")) return fail("NOT_FOUND", "no such image");
       lot.imageNames = lot.imageNames.filter((n) => n !== p("imageName"));
       delete state.pictures[`${lot.id}/${p("imageName")}`];
-      return ok(true);
+      return ok(null);
     }
     case "/admin/catalog/categories/getCategories":
       return ok(saleOf(state, p("catalogId"))?.categories ?? []);
@@ -252,7 +253,7 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
         const lot = lotOf(state, id);
         if (lot) lot.tags = p("tags") ?? "";
       }
-      return ok(true);
+      return ok(null);
     }
     default:
       return reply({ response: { errorType: "UNKNOWN", message: `unknown operation ${pathname}` } }, { status: 404 });

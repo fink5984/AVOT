@@ -99,6 +99,17 @@ describe("bidspirit client", () => {
       .catch((e: Error) => expect(e.message).not.toContain("top-secret"));
   });
 
+  it("reads an empty answer the way the real server sends it: nothing to return", async () => {
+    const empty: Transport = async () => new Response("{}", { headers: { "set-cookie": "s=1" } });
+    // a refused password is recognised as such (and then nothing retries by itself)
+    await expect(client(empty, true).login()).rejects.toMatchObject({ kind: "auth" });
+    let cookie: string | null = "s=1";
+    const signedIn = new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport: empty, writes: true, clientVersion: "1", localId: "l", session: { get: () => cookie, set: (v) => void (cookie = v) } });
+    const adapter = new BidspiritAdapter(signedIn);
+    await expect(adapter.moveImage("1", "a.jpg", 0)).resolves.toBeUndefined();
+    await expect(adapter.getLot("1", "2")).resolves.toBeNull();
+  });
+
   it("does not guess an unknown answer", async () => {
     const odd: Transport = async () => new Response(JSON.stringify({ response: { items: [] } }), { headers: { "set-cookie": "s=1" } });
     await expect(new BidspiritAdapter(client(odd, true)).listLots("1")).rejects.toMatchObject({ kind: "contract" });
