@@ -10,7 +10,7 @@ import { asJson } from "../json";
 import { changeStatus } from "./item-status";
 import { getItemOrThrow } from "./inventory";
 import { recordPriceEvent } from "./lot-pricing";
-import { activeLotOfItem, addFounderMember, memberItemIds, setMembersActive } from "./lot-members";
+import { activeLotOfItem, addFounderMember, memberItemIds, setMembersActive, settleMovedBooks } from "./lot-members";
 import { assertPhotosReady } from "./photo-readiness";
 import { ITEM_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type Segment, type TextFormat } from "@/lib/rich-text";
 import { requestLotFinalize } from "./finalize-request";
@@ -184,6 +184,7 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
     return lot;
   });
   await db.catalog.update({ where: { id: catalog.id }, data: { updatedAt: new Date() } });
+  await settleMovedBooks([itemId]);
   await requestLotFinalize(user.organizationId, [itemId], "assigned", user.userId);
   return result;
 }

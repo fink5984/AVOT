@@ -5,6 +5,7 @@ import type { Lot, Prisma } from "@prisma/client";
 import { db, type Tx } from "../db";
 import { AppError, notFound } from "../errors";
 import { audit } from "../audit";
+import { log } from "../log";
 import { asJson } from "../json";
 import type { Principal, UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
@@ -234,11 +235,44 @@ export async function compactLotNumbers(tx: Tx, catalogId: string) {
 }
 
 /**
+ * A book that moved on leaves its earlier catalog: a lot that was withdrawn, and whose books have all been put somewhere
+ * else since, is marked as superseded (mergedIntoLotId), like a lot absorbed by a merge - kept in the database, a row of
+ * no catalog, and the numbering closes up. Sold and unsold lots are the results of a sale and stay where they were.
+ */
+async function retireMovedLots(catalogId: string) {
+  await db.$executeRaw`
+    UPDATE "Lot" l SET "mergedIntoLotId" = (
+      SELECT later."lotId" FROM "LotMember" m
+      JOIN "LotMember" later ON later."inventoryItemId" = m."inventoryItemId" AND later."lotId" <> l.id AND later."addedAt" > m."addedAt"
+      WHERE m."lotId" = l.id AND m."removedAt" IS NULL
+      ORDER BY later."addedAt" DESC LIMIT 1)
+    WHERE l."catalogId" = ${catalogId}::uuid AND l."mergedIntoLotId" IS NULL
+      AND l."assignmentStatus" = 'ENDED' AND l."commercialStatus" = 'WITHDRAWN'
+      AND EXISTS (SELECT 1 FROM "LotMember" m WHERE m."lotId" = l.id AND m."removedAt" IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM "LotMember" m WHERE m."lotId" = l.id AND m."removedAt" IS NULL
+          AND NOT EXISTS (SELECT 1 FROM "LotMember" later WHERE later."inventoryItemId" = m."inventoryItemId" AND later."lotId" <> l.id AND later."addedAt" > m."addedAt"))
+      AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p."lotId" = l.id)`;
+}
+
+/** After books were put somewhere: the catalogs they left drop the old rows at once. Never fails the move itself. */
+export async function settleMovedBooks(itemIds: string[]) {
+  const left = await db.lotMember.findMany({
+    where: { inventoryItemId: { in: itemIds }, lot: { assignmentStatus: "ENDED", commercialStatus: "WITHDRAWN", mergedIntoLotId: null } },
+    select: { lot: { select: { catalogId: true } } },
+  });
+  for (const catalogId of new Set(left.map((m) => m.lot.catalogId))) {
+    await healLotNumbers(catalogId).catch((err) => log.warn("moved lots not settled", { catalogId, err }));
+  }
+}
+
+/**
  * Self-healing: a catalog whose visible lot numbers are not exactly 1..N (an old merge, a deleted lot) or that still
  * has merged-away lots on positive numbers is closed up. Cheap check first, then the same compaction under the
  * catalog lock. Archived catalogs are left alone (their numbers are history).
  */
 export async function healLotNumbers(catalogId: string) {
+  await retireMovedLots(catalogId);
   const rows = await db.$queryRaw<{ visible: bigint; maxn: number | null; minn: number | null; merged_positive: bigint }[]>`
     SELECT count(*) FILTER (WHERE "mergedIntoLotId" IS NULL) AS visible,
            max("lotNumber") FILTER (WHERE "mergedIntoLotId" IS NULL) AS maxn,
@@ -249,8 +283,9 @@ export async function healLotNumbers(catalogId: string) {
   if (!r || (Number(r.visible) === 0 && Number(r.merged_positive) === 0)) return;
   if (Number(r.visible) === Number(r.maxn ?? 0) && r.minn === 1 && Number(r.merged_positive) === 0) return;
   await db.$transaction(async (tx) => {
-    const c = await tx.$queryRaw<{ status: string }[]>`SELECT status::text FROM "Catalog" WHERE id = ${catalogId}::uuid FOR UPDATE`;
-    if (!c[0] || c[0].status === "ARCHIVED") return;
+    const c = await tx.$queryRaw<{ status: string; saleFinishedAt: Date | null }[]>`SELECT status::text, "saleFinishedAt" FROM "Catalog" WHERE id = ${catalogId}::uuid FOR UPDATE`;
+    // the numbers of an archived catalog, and of a sale that already took place, are history
+    if (!c[0] || c[0].status === "ARCHIVED" || c[0].saleFinishedAt) return;
     await compactLotNumbers(tx, catalogId);
   });
 }
@@ -541,6 +576,7 @@ export async function addBooksToLot(user: UserPrincipal, lotId: string, raw: z.i
     { timeout: 60_000 },
   );
   await db.catalog.update({ where: { id: head.catalogId }, data: { updatedAt: new Date() } });
+  await settleMovedBooks(result.itemIds);
   await requestLotFinalize(user.organizationId, result.itemIds, "lot-books-added", user.userId);
   return result;
 }
@@ -768,7 +804,8 @@ export async function reorderLotMembers(user: UserPrincipal, lotId: string, orde
 export async function getLotComposition(lotId: string) {
   const members = await lotMembers(lotId);
   const history = await db.lotCompositionEvent.findMany({ where: { lotId }, orderBy: { createdAt: "desc" }, take: 50 });
-  const absorbed = await db.lot.findMany({ where: { mergedIntoLotId: lotId }, select: { id: true, lotNumber: true, title: true }, orderBy: { lotNumber: "asc" } });
+  // only lots merged into this one (a lot that moved here from another catalog is not an absorbed lot)
+  const absorbed = await db.lot.findMany({ where: { mergedIntoLotId: lotId, endReason: { startsWith: "אוחד ללוט" } }, select: { id: true, lotNumber: true, title: true }, orderBy: { lotNumber: "asc" } });
   return { members, history, absorbed, combined: members.length > 1 };
 }
 
@@ -848,6 +885,7 @@ export async function moveCombinedLot(user: UserPrincipal, lot: Lot, target: { i
     { timeout: 60_000 },
   );
   await db.catalog.update({ where: { id: target.id }, data: { updatedAt: new Date() } });
+  await settleMovedBooks(await memberItemIds(created.id));
   return created;
 }
 
