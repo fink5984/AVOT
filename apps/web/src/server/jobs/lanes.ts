@@ -9,7 +9,7 @@
  */
 import type { JobType } from "@prisma/client";
 
-export const LANES = ["interactive", "analysis", "image", "render", "maintenance"] as const;
+export const LANES = ["interactive", "analysis", "image", "render", "external", "maintenance"] as const;
 export type Lane = (typeof LANES)[number];
 
 export const LANE_TYPES: Record<Lane, JobType[]> = {
@@ -18,6 +18,8 @@ export const LANE_TYPES: Record<Lane, JobType[]> = {
   analysis: ["AI_ANALYZE"],
   image: ["PROCESS_ASSET", "PROCESS_FINAL"],
   render: ["DESIGN_RENDER"],
+  /** synchronization to an outside platform: one at a time, so it is never flooded */
+  external: ["EXTERNAL_SYNC"],
   maintenance: ["EXPORT_ZIP", "DELETE_ITEMS", "DELETE_CATALOGS", "PURGE_TRASH"],
 };
 
@@ -44,6 +46,7 @@ export const TYPE_PRIORITY: Record<JobType, number> = {
   PROCESS_ASSET: 70,
   PROCESS_FINAL: 55,
   DESIGN_RENDER: 60,
+  EXTERNAL_SYNC: 65,
   EXPORT_ZIP: 70,
   DELETE_ITEMS: 40,
   DELETE_CATALOGS: 40,
@@ -63,7 +66,7 @@ export function effectivePriority(job: { type: JobType; priority: number | null;
 
 export type Concurrency = Record<Lane, number>;
 
-export const DEFAULT_CONCURRENCY: Concurrency = { analysis: 4, interactive: 2, image: 2, render: 1, maintenance: 1 };
+export const DEFAULT_CONCURRENCY: Concurrency = { analysis: 4, interactive: 2, image: 2, render: 1, external: 1, maintenance: 1 };
 export const CONCURRENCY_BOUNDS: [number, number] = [0, 16];
 
 /** How many backfill (lowest priority) analyses may run at once, so a mass completion never fills the analysis lane. */
@@ -71,10 +74,14 @@ export const MAX_RUNNING_BACKFILL = 1;
 
 /** Attempts of a job before it is marked FAILED (a deferral for a rate limit / waiting photos is not an attempt). */
 export function maxAttempts(type: JobType): number {
+  // a long synchronization may be interrupted by several deployments; each attempt continues where it stopped
+  if (type === "EXTERNAL_SYNC") return 20;
   return type === "DELETE_ITEMS" || type === "DELETE_CATALOGS" ? 6 : 3;
 }
 /** A job put back to wait this many times is failed: something does not clear by itself. */
 export const MAX_DEFERRALS = 60;
+/** a large catalog under a platform rate limit waits many times, and that is normal */
+export const MAX_SYNC_DEFERRALS = 2000;
 
 /** Environment defaults (JOB_CONCURRENCY_ANALYSIS=...), overridden by the organization's AI settings. */
 export function concurrencyFromEnv(env: Record<string, string | undefined> = process.env): Concurrency {

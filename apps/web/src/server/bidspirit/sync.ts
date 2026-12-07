@@ -1,0 +1,470 @@
+import "server-only";
+import { z } from "zod";
+import type { ExternalImage, ExternalLot, ExternalSale, PlatformConnection, SyncRun, SyncRunItem } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { db } from "../db";
+import { AppError, forbidden, notFound } from "../errors";
+import { audit } from "../audit";
+import { asJson } from "../json";
+import { log } from "../log";
+import { canUser } from "../auth/permissions";
+import type { UserPrincipal } from "../auth/principal";
+import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
+import { getLotForUser } from "../services/lots";
+import { isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
+import { describeDiff, diffPayload } from "./diff";
+import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
+import { renderPicture } from "./images";
+import { AVOT_CURRENCY, mapLot, payloadHash, type LotPayload } from "./mapper";
+import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
+import { evaluate, type Issue } from "./readiness";
+import { catalogContext, onPlatform } from "./sales";
+import { loadCatalogLots, type LoadedLot } from "./source";
+import { remoteChanges, type Baseline } from "./verify";
+
+/*
+ * Catalog synchronization.
+ *
+ *  start    server-side readiness on the current data (the first upload is all or nothing), then the data of every lot
+ *           is FROZEN into the run: edits made while it runs wait for the next one.
+ *  run      a background job, lot by lot, each recorded. Temporary failures are retried with growing delays, a limit of
+ *           the platform puts the job back in the queue, a problem with the account stops the run until a person fixes
+ *           it. A crash loses nothing: the job is taken again and continues where the records say.
+ *  status   a lot is "synchronized" only after it was read back and matched.
+ */
+
+export const ACTIVE_RUN = ["QUEUED", "RUNNING", "NEEDS_ATTENTION"];
+const MAX_LOT_ATTEMPTS = 5;
+export const backoffMs = (attempts: number) => Math.min(5 * 60_000, 5_000 * 2 ** (attempts - 1));
+
+export const mapOptionsOf = (connection: PlatformConnection, sale: ExternalSale) => ({
+  sendCondition: settingsOf(connection).sendCondition,
+  categoryIds: new Map(((sale.categories as { id: string; name: string }[] | null) ?? []).map((c) => [c.name.trim(), c.id])),
+});
+
+export interface CurrentLot extends LoadedLot {
+  payload: LotPayload;
+  hash: string;
+}
+
+export async function currentLots(connection: PlatformConnection | null, sale: ExternalSale | null, organizationId: string, catalogId: string, lotIds?: string[]): Promise<CurrentLot[]> {
+  const loaded = await loadCatalogLots(organizationId, catalogId, settingsOf(connection), lotIds);
+  const options = sale && connection ? mapOptionsOf(connection, sale) : { sendCondition: settingsOf(connection).sendCondition, categoryIds: new Map<string, string>() };
+  return loaded.map((l) => {
+    const payload = mapLot(l.source, options);
+    return { ...l, payload, hash: payloadHash(payload) };
+  });
+}
+
+export const publishedCoverLots = (rows: ExternalLot[]) => new Set(rows.filter((r) => (r.syncedSnapshot as LotPayload | null)?.images.some((i) => i.kind === "cover")).map((r) => r.lotId));
+
+/** Is anything different from what was last verified on the platform? */
+export const isPending = (row: ExternalLot | undefined, hash: string) => !row || row.status !== "SYNCED" || row.syncedHash !== hash;
+
+/** The data is read again until nothing changed while reading it, so one frozen version is never a mix of two. */
+async function freeze(connection: PlatformConnection, sale: ExternalSale, organizationId: string, catalogId: string): Promise<CurrentLot[]> {
+  let previous = "";
+  let lots: CurrentLot[] = [];
+  for (let i = 0; i < 4; i++) {
+    lots = await currentLots(connection, sale, organizationId, catalogId);
+    const signature = lots.map((l) => l.hash).join("|");
+    if (signature === previous) return lots;
+    previous = signature;
+  }
+  throw new AppError("CONFLICT", "הקטלוג משתנה ללא הפסקה. נסו שוב בעוד רגע.");
+}
+
+export const startSchema = z.object({
+  /** CHANGES = everything that waits (the first time: the whole catalog); LOTS = the given lots; RETRY = failed ones */
+  kind: z.enum(["CHANGES", "LOTS", "RETRY"]).default("CHANGES"),
+  lotIds: z.array(z.string().uuid()).max(2000).optional(),
+  approvals: z
+    .object({
+      removeImages: z.boolean().optional(),
+      overwriteRemote: z.boolean().optional(),
+      adoptExisting: z.array(z.string().uuid()).max(2000).optional(),
+      publishedSale: z.boolean().optional(),
+    })
+    .default({}),
+});
+
+export interface StartResult {
+  runId: string | null;
+  lots: number;
+  /** lots that wait for approval or are not ready and were left out (never on the first upload) */
+  skipped: Issue[];
+}
+
+export async function startSync(user: UserPrincipal, catalogId: string, raw: z.input<typeof startSchema>): Promise<StartResult> {
+  if (!canUser(user, "bidspirit.sync")) throw forbidden();
+  const input = startSchema.parse(raw);
+  const approvals: Approvals = input.approvals;
+  const risky = approvals.removeImages || approvals.overwriteRemote || approvals.adoptExisting?.length || approvals.publishedSale;
+  if (risky && !canUser(user, "bidspirit.approve")) throw new AppError("FORBIDDEN", "אישור פעולה בעלת סיכון דורש הרשאה נפרדת");
+  const { catalog, connection, link } = await catalogContext(user, catalogId);
+  if (!connection || !link) throw new AppError("CONFLICT", "הקטלוג אינו מקושר למכירה בביטספיריט");
+  if (catalog.status === "ARCHIVED") throw new AppError("CONFLICT", "קטלוג שבארכיון אינו מסונכרן");
+  const needed = writeBlockers(connection);
+  if (approvals.removeImages) needed.push(...writeBlockers(connection, ["removeImage"]).filter((m) => !needed.includes(m)));
+  if (needed.length) throw new AppError("CONFLICT", needed.join(". "));
+  if (await db.syncRun.findFirst({ where: { saleId: link.id, status: { in: ACTIVE_RUN } } })) throw new AppError("CONFLICT", "כבר רץ סנכרון לקטלוג הזה", { code: "SYNC_ACTIVE" });
+
+  const initial = !link.firstSyncCompletedAt;
+  if (initial && input.kind === "LOTS") throw new AppError("CONFLICT", "לפני סנכרון של לוט בודד יש להשלים את ההעלאה הראשונה של הקטלוג כולו");
+
+  // the sale itself, as it is now
+  const { platform } = platformFor(connection, { writes: false });
+  const remote = await onPlatform(connection.id, () => platform.getSale(link.externalId));
+  if (!remote) throw new AppError("CONFLICT", `מכירה ${link.externalId} לא נמצאה בביטספיריט`);
+  if (remote.currency && remote.currency.toUpperCase() !== AVOT_CURRENCY) throw new AppError("CONFLICT", `המכירה מוגדרת במטבע ${remote.currency}, ומחירי אבות בדולר`);
+  if (!remote.currency && link.currency !== AVOT_CURRENCY) throw new AppError("CONFLICT", "מטבע המכירה אינו ידוע");
+  const published = remote.published === true || (remote.published === null && connection.mode === "LIVE");
+  if (published && !approvals.publishedSale) {
+    throw new AppError("CONFIRMATION_REQUIRED", remote.published ? "המכירה כבר מפורסמת לציבור. כל שינוי ייראה מיד לקונים." : "לא ניתן לדעת אם המכירה מפורסמת לציבור.", { code: "PUBLISHED_SALE" });
+  }
+  const categories = await platform.listCategories(link.externalId).catch(() => null);
+  const sale = categories ? await db.externalSale.update({ where: { id: link.id }, data: { categories: asJson(categories) } }) : link;
+
+  const all = await freeze(connection, sale, user.organizationId, catalogId);
+  if (!all.length) throw new AppError("CONFLICT", "אין בקטלוג לוטים פעילים");
+  const rows = await db.externalLot.findMany({ where: { saleId: sale.id } });
+  const rowOf = new Map(rows.map((r) => [r.lotId, r]));
+
+  let chosen: CurrentLot[];
+  if (initial) chosen = all;
+  else if (input.kind === "LOTS") {
+    chosen = all.filter((l) => input.lotIds?.includes(l.source.lotId));
+    if (!chosen.length) throw new AppError("NOT_FOUND", "הלוט אינו פעיל בקטלוג");
+  } else if (input.kind === "RETRY") chosen = all.filter((l) => ["ERROR", "CONFLICT"].includes(rowOf.get(l.source.lotId)?.status ?? ""));
+  else chosen = all.filter((l) => isPending(rowOf.get(l.source.lotId), l.hash));
+
+  const issues = (await evaluate(chosen, all, { publishedCover: publishedCoverLots(rows) }, { checkFiles: true })).filter((i) => i.blocking);
+  // the first upload is the whole catalog or nothing; a single requested lot must be ready too
+  if (issues.length && (initial || input.kind === "LOTS")) {
+    const lots = new Set(issues.map((i) => i.lotId)).size;
+    throw new AppError("CONFLICT", initial ? `ההעלאה נחסמה: ${lots} לוטים אינם מוכנים. יש לתקן את כולם.` : "הלוט אינו מוכן לסנכרון", { code: "NOT_READY", issues });
+  }
+  const blocked = new Set(issues.map((i) => i.lotId));
+  chosen = chosen.filter((l) => !blocked.has(l.source.lotId));
+  if (!chosen.length) return { runId: null, lots: 0, skipped: issues };
+
+  const run = await db
+    .$transaction(async (tx) => {
+      const created = await tx.syncRun.create({ data: { organizationId: user.organizationId, saleId: sale.id, kind: initial ? "INITIAL" : input.kind, approvals: asJson(approvals), createdById: user.userId } });
+      for (const l of chosen) {
+        const row = await tx.externalLot.upsert({
+          where: { saleId_lotId: { saleId: sale.id, lotId: l.source.lotId } },
+          create: { organizationId: user.organizationId, saleId: sale.id, lotId: l.source.lotId },
+          update: { postponedHash: null },
+        });
+        const previous = row.syncedSnapshot as LotPayload | null;
+        await tx.syncRunItem.create({
+          data: { runId: created.id, externalLotId: row.id, lotId: l.source.lotId, lotNumber: l.source.lotNumber, title: l.payload.title, payload: asJson(l.payload), changes: previous ? asJson(describeDiff(diffPayload(previous, l.payload))) : Prisma.DbNull, imagesTotal: l.payload.images.length },
+        });
+      }
+      const job = await enqueueJob({ organizationId: user.organizationId, type: "EXTERNAL_SYNC", payload: { runId: created.id }, createdById: user.userId }, tx);
+      return tx.syncRun.update({ where: { id: created.id }, data: { jobId: job.id } });
+    })
+    .catch((err) => {
+      // the partial unique index: somebody else started one a moment ago
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") throw new AppError("CONFLICT", "כבר רץ סנכרון לקטלוג הזה", { code: "SYNC_ACTIVE" });
+      throw err;
+    });
+  await audit(user, { action: "bidspirit.sync_started", entityType: "catalog", entityId: catalogId, data: { runId: run.id, kind: run.kind, lots: chosen.length, approvals: approvals as object } });
+  return { runId: run.id, lots: chosen.length, skipped: issues };
+}
+
+/* ───────────── running ───────────── */
+
+const rowToImage = (r: ExternalImage): ImageRow => ({ ...r, attachBefore: (r.attachBefore as string[] | null) ?? null });
+
+function storeFor(externalLotId: string): LotStore {
+  return {
+    async save(patch) {
+      await db.externalLot.update({
+        where: { id: externalLotId },
+        data: {
+          ...(patch.externalId !== undefined ? { externalId: patch.externalId } : {}),
+          ...(patch.createStartedAt !== undefined ? { createStartedAt: patch.createStartedAt } : {}),
+          ...(patch.baseline !== undefined ? { remoteBaseline: patch.baseline === null ? Prisma.DbNull : asJson(patch.baseline) } : {}),
+        },
+      });
+    },
+    async addImage(row) {
+      const { attachBefore, ...data } = row;
+      return rowToImage(await db.externalImage.create({ data: { ...data, externalLotId, attachBefore: attachBefore ? asJson(attachBefore) : Prisma.DbNull } }));
+    },
+    async updateImage(id, patch) {
+      const { attachBefore, id: _id, ...data } = patch;
+      await db.externalImage.update({ where: { id }, data: { ...data, ...(attachBefore !== undefined ? { attachBefore: attachBefore ? asJson(attachBefore) : Prisma.DbNull } : {}) } });
+    },
+  };
+}
+
+type RunWithSale = SyncRun & { sale: ExternalSale & { connection: PlatformConnection } };
+
+async function finishItem(item: SyncRunItem, data: Prisma.SyncRunItemUpdateInput) {
+  await db.syncRunItem.update({ where: { id: item.id }, data: { finishedAt: new Date(), nextAttemptAt: null, ...data } });
+}
+
+async function failLot(item: SyncRunItem, error: string, errorKind: "temporary" | "manual", extra: Prisma.ExternalLotUpdateInput = {}) {
+  await finishItem(item, { status: "FAILED", error, errorKind });
+  await db.externalLot.update({ where: { id: item.externalLotId }, data: { status: "ERROR", lastError: error, ...extra } });
+}
+
+/** The pictures of the frozen version are still the same files: a photo replaced mid-run must not be sent as the old one. */
+async function picturesUnchanged(run: RunWithSale, payload: LotPayload, catalogId: string): Promise<boolean> {
+  const [now] = await currentLots(run.sale.connection, run.sale, run.organizationId, catalogId, [payload.lotId]);
+  if (!now) return false;
+  const fingerprints = new Map(now.payload.images.map((i) => [i.key, i.fingerprint]));
+  return payload.images.every((i) => !fingerprints.has(i.key) || fingerprints.get(i.key) === i.fingerprint);
+}
+
+async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+  const payload = item.payload as unknown as LotPayload;
+  const row = await db.externalLot.findUniqueOrThrow({ where: { id: item.externalLotId }, include: { images: { where: { status: { not: "RETIRED" } } } } });
+  const lot = await db.lot.findFirst({ where: { id: item.lotId, catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null } });
+  if (!lot) return failLot(item, "הלוט הוצא מהקטלוג בזמן הסנכרון", "manual");
+  if (!(await picturesUnchanged(run, payload, run.sale.catalogId))) return failLot(item, "תמונה של הלוט השתנתה בזמן הסנכרון. הלוט ממתין לסנכרון הבא.", "temporary");
+
+  const active = await db.lot.findMany({ where: { catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true } });
+  const others = await db.externalLot.findMany({ where: { saleId: run.saleId, id: { not: row.id }, externalId: { not: null }, lotId: { in: active.map((l) => l.id) } }, select: { externalId: true } });
+  const state: LotState = { externalId: row.externalId, createStartedAt: row.createStartedAt, baseline: (row.remoteBaseline as Baseline | null) ?? null, images: row.images.map(rowToImage) };
+
+  const result = await executeLot({
+    platform,
+    saleId: run.sale.externalId,
+    payload,
+    state,
+    store: storeFor(row.id),
+    approvals: run.approvals as Approvals,
+    listLots,
+    otherMapped: new Set(others.map((o) => o.externalId!)),
+    render: renderPicture,
+    manageTags: isVerified(run.sale.connection, "setTags"),
+    onImages: async (done) => {
+      await db.syncRunItem.update({ where: { id: item.id }, data: { imagesDone: done } });
+    },
+  });
+
+  if (result.outcome === "conflict") {
+    await finishItem(item, { status: "CONFLICT", error: result.conflict.message, errorKind: "conflict", log: asJson(result.log) });
+    await db.externalLot.update({ where: { id: row.id }, data: { status: "CONFLICT", conflict: asJson(result.conflict), lastError: result.conflict.message } });
+    return;
+  }
+  if (result.outcome === "unverified") {
+    const error = `האימות אחרי ההעלאה נכשל: ${result.verification.checks.filter((c) => c.result !== "ok" && c.field !== "imageContent").map((c) => c.label).join(", ")}`;
+    await failLot(item, error, "manual", { verification: asJson(result.verification) });
+    await db.syncRunItem.update({ where: { id: item.id }, data: { action: result.action, externalId: result.externalId, log: asJson(result.log) } });
+    return;
+  }
+  const now = new Date();
+  await finishItem(item, { status: result.action === "NOOP" ? "NOOP" : "DONE", action: result.action, externalId: result.externalId, error: null, errorKind: null, imagesDone: payload.images.length, log: asJson(result.log) });
+  await db.externalLot.update({
+    where: { id: row.id },
+    data: {
+      status: "SYNCED",
+      externalIndex: payload.fields.itemIndex,
+      syncedSnapshot: asJson(payload),
+      syncedHash: payloadHash(payload),
+      syncedAt: now,
+      syncedById: run.createdById,
+      verification: asJson(result.verification),
+      conflict: Prisma.DbNull,
+      lastError: null,
+    },
+  });
+  // the first verified upload of the lot, written once (a database trigger refuses to change it)
+  await db.externalLot.updateMany({
+    where: { id: row.id, originalAt: null },
+    data: { originalSnapshot: asJson({ ...payload, externalId: result.externalId, saleId: run.sale.externalId, environment: run.sale.environment }), originalAt: now, originalById: run.createdById },
+  });
+  if (run.sale.connection.mode !== "MOCK") await db.lot.update({ where: { id: item.lotId }, data: { externalRef: result.externalId } });
+}
+
+/** The whole platform catalog against what AVOT believes is there. */
+async function catalogCheck(run: RunWithSale, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+  const remote = await listLots(true);
+  const active = await db.lot.findMany({ where: { catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true } });
+  const rows = await db.externalLot.findMany({ where: { saleId: run.saleId, externalId: { not: null } } });
+  const mine = rows.filter((r) => active.some((l) => l.id === r.lotId));
+  const ids = new Set(remote.map((l) => l.id));
+  const seen = new Set<string>();
+  return {
+    avotLots: active.length,
+    mappedLots: mine.length,
+    remoteLots: remote.length,
+    missingRemote: mine.filter((r) => !ids.has(r.externalId!)).map((r) => r.externalIndex),
+    foreignRemote: remote.filter((l) => !rows.some((r) => r.externalId === l.id)).map((l) => l.itemIndex),
+    removedInAvot: rows.filter((r) => !active.some((l) => l.id === r.lotId) && ids.has(r.externalId!)).map((r) => r.externalIndex),
+    duplicateNumbers: [...new Set(remote.map((l) => l.itemIndex).filter((n) => (seen.has(n) ? true : (seen.add(n), false))))],
+  };
+}
+
+async function closeRun(runId: string, status: string, data: Prisma.SyncRunUpdateInput = {}) {
+  await db.syncRun.update({ where: { id: runId }, data: { status, finishedAt: new Date(), ...data } });
+}
+
+async function attention(run: RunWithSale, err: PlatformError) {
+  await noteConnectionError(run.sale.connectionId, err);
+  await db.syncRun.update({ where: { id: run.id }, data: { status: "NEEDS_ATTENTION", error: err.message } });
+}
+
+/**
+ * One pass over the run. Throws JobDeferred when it has to wait (rate limit, a retry that is not due yet).
+ * `alive` is the job's heartbeat: false means another worker owns the job now.
+ */
+export async function processRun(runId: string, alive: () => Promise<boolean> = async () => true) {
+  const run = await db.syncRun.findUnique({ where: { id: runId }, include: { sale: { include: { connection: true } } } });
+  if (!run || (run.status !== "QUEUED" && run.status !== "RUNNING")) return;
+  await db.syncRun.update({ where: { id: run.id }, data: { status: "RUNNING", startedAt: run.startedAt ?? new Date(), error: null } });
+  const blockers = writeBlockers(run.sale.connection);
+  if (blockers.length) return attention(run, new PlatformError("writes_disabled", blockers.join(". ")));
+
+  let platform: SalesPlatform;
+  let cache: RemoteLot[] | null = null;
+  const listLots = async (fresh?: boolean) => {
+    if (!cache || fresh) cache = await platform.listLots(run.sale.externalId);
+    return cache;
+  };
+  try {
+    platform = platformFor(run.sale.connection, { writes: true }).platform;
+  } catch (err) {
+    if (err instanceof PlatformError) return attention(run, err);
+    throw err;
+  }
+
+  // a lot that was being worked on when the process died is simply taken again
+  await db.syncRunItem.updateMany({ where: { runId, status: "RUNNING" }, data: { status: "PENDING" } });
+  for (;;) {
+    const state = await db.syncRun.findUniqueOrThrow({ where: { id: runId }, select: { cancelRequestedAt: true, status: true } });
+    if (state.status !== "RUNNING") return;
+    if (state.cancelRequestedAt) return closeRun(runId, "CANCELLED");
+    if (!(await alive())) throw new LeaseLost();
+    const item = await db.syncRunItem.findFirst({ where: { runId, status: "PENDING", OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] }, orderBy: { lotNumber: "asc" } });
+    if (!item) break;
+    await db.syncRunItem.update({ where: { id: item.id }, data: { status: "RUNNING" } });
+    try {
+      await syncItem(run, item, platform, listLots);
+    } catch (err) {
+      if (err instanceof PlatformError && needsPerson(err)) {
+        await db.syncRunItem.update({ where: { id: item.id }, data: { status: "PENDING", error: err.message, errorKind: "auth" } });
+        return attention(run, err);
+      }
+      if (err instanceof PlatformError && err.kind === "rate_limit") {
+        await db.syncRunItem.update({ where: { id: item.id }, data: { status: "PENDING" } });
+        throw new JobDeferred(err.opts.retryAfterMs ?? 60_000, "ביטספיריט מגביל את קצב הבקשות. הסנכרון ימשיך מעצמו.");
+      }
+      const message = err instanceof PlatformError ? err.message : "תקלה פנימית בעיבוד הלוט";
+      if (!(err instanceof PlatformError)) log.error("bidspirit lot sync failed", { runId, lotId: item.lotId, err });
+      const attempts = item.attempts + 1;
+      if (err instanceof PlatformError && err.kind === "temporary" && attempts < MAX_LOT_ATTEMPTS) {
+        await db.syncRunItem.update({ where: { id: item.id }, data: { status: "PENDING", attempts, error: message, errorKind: "temporary", nextAttemptAt: new Date(Date.now() + backoffMs(attempts)) } });
+      } else {
+        await db.syncRunItem.update({ where: { id: item.id }, data: { attempts } });
+        await failLot(item, message, err instanceof PlatformError && err.kind === "temporary" ? "temporary" : "manual");
+      }
+    }
+  }
+
+  const later = await db.syncRunItem.findFirst({ where: { runId, status: "PENDING" }, orderBy: { nextAttemptAt: "asc" } });
+  if (later) throw new JobDeferred(Math.max(1000, (later.nextAttemptAt?.getTime() ?? Date.now()) - Date.now()), "ממתין לניסיון חוזר");
+
+  const items = await db.syncRunItem.findMany({ where: { runId }, select: { status: true } });
+  const ok = items.filter((i) => i.status === "DONE" || i.status === "NOOP").length;
+  let summary: Prisma.InputJsonValue | undefined;
+  try {
+    summary = asJson(await catalogCheck(run, listLots));
+  } catch (err) {
+    summary = asJson({ error: err instanceof Error ? err.message : "לא ניתן לקרוא את הקטלוג" });
+  }
+  const status = ok === items.length ? "SUCCEEDED" : ok === 0 ? "FAILED" : "PARTIAL";
+  await closeRun(runId, status, { summary });
+  await markFirstSync(run.sale);
+}
+
+/** "the catalog was uploaded" only when every active lot is verified on the platform */
+async function markFirstSync(sale: ExternalSale) {
+  if (sale.firstSyncCompletedAt) return;
+  const active = await db.lot.findMany({ where: { catalogId: sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true } });
+  const synced = await db.externalLot.count({ where: { saleId: sale.id, lotId: { in: active.map((l) => l.id) }, syncedAt: { not: null }, status: "SYNCED" } });
+  if (active.length && synced === active.length) await db.externalSale.updateMany({ where: { id: sale.id, firstSyncCompletedAt: null }, data: { firstSyncCompletedAt: new Date() } });
+}
+
+/** The background job gave up (repeated crashes): the run is closed, what was done stays recorded. */
+export async function failRun(runId: string, error: string) {
+  const run = await db.syncRun.findUnique({ where: { id: runId } });
+  if (!run || !ACTIVE_RUN.includes(run.status)) return;
+  await db.syncRunItem.updateMany({ where: { runId, status: { in: ["PENDING", "RUNNING"] } }, data: { status: "FAILED", error, errorKind: "temporary", finishedAt: new Date() } });
+  await closeRun(runId, "FAILED", { error });
+}
+
+/** A run whose job disappeared (deleted queue row, interrupted deploy) is queued again. */
+export async function recoverSyncRuns() {
+  const runs = await db.syncRun.findMany({ where: { status: { in: ["QUEUED", "RUNNING"] }, createdAt: { lt: new Date(Date.now() - 60_000) } }, take: 20 });
+  for (const run of runs) {
+    const job = run.jobId ? await db.job.findUnique({ where: { id: run.jobId }, select: { status: true } }) : null;
+    if (job && (job.status === "QUEUED" || job.status === "RUNNING")) continue;
+    const next = await enqueueJob({ organizationId: run.organizationId, type: "EXTERNAL_SYNC", payload: { runId: run.id } });
+    await db.syncRun.update({ where: { id: run.id }, data: { jobId: next.id } });
+  }
+}
+
+async function runForUser(user: UserPrincipal, runId: string) {
+  const run = await db.syncRun.findFirst({ where: { id: runId, organizationId: user.organizationId }, include: { sale: true } });
+  if (!run) throw notFound("הסנכרון");
+  await catalogContext(user, run.sale.catalogId);
+  return run;
+}
+
+/** After the connection was fixed (new password, verification code): continue from where it stopped. */
+export async function resumeRun(user: UserPrincipal, runId: string) {
+  if (!canUser(user, "bidspirit.sync")) throw forbidden();
+  const run = await runForUser(user, runId);
+  if (run.status !== "NEEDS_ATTENTION") throw new AppError("CONFLICT", "הסנכרון אינו ממתין לטיפול");
+  const job = await enqueueJob({ organizationId: run.organizationId, type: "EXTERNAL_SYNC", payload: { runId }, createdById: user.userId });
+  await db.syncRun.update({ where: { id: runId }, data: { status: "QUEUED", jobId: job.id, error: null } });
+  await audit(user, { action: "bidspirit.sync_resumed", entityType: "catalog", entityId: run.sale.catalogId, data: { runId } });
+}
+
+export async function cancelRun(user: UserPrincipal, runId: string) {
+  if (!canUser(user, "bidspirit.sync")) throw forbidden();
+  const run = await runForUser(user, runId);
+  if (!ACTIVE_RUN.includes(run.status)) throw new AppError("CONFLICT", "הסנכרון כבר הסתיים");
+  await db.syncRun.update({ where: { id: runId }, data: { cancelRequestedAt: new Date() } });
+  // a running job stops between lots; a waiting one has nothing to stop
+  if (run.status !== "RUNNING") await closeRun(runId, "CANCELLED");
+  await audit(user, { action: "bidspirit.sync_cancelled", entityType: "catalog", entityId: run.sale.catalogId, data: { runId } });
+}
+
+/** "בדיקת הבדלים" against the platform itself: reads only, marks lots that were changed there. */
+export async function checkRemote(user: UserPrincipal, catalogId: string) {
+  const { connection, link } = await catalogContext(user, catalogId);
+  if (!connection || !link) throw new AppError("CONFLICT", "הקטלוג אינו מקושר למכירה");
+  const { platform } = platformFor(connection, { writes: false });
+  const rows = await db.externalLot.findMany({ where: { saleId: link.id, externalId: { not: null }, status: { in: ["SYNCED", "CONFLICT"] }, syncedAt: { not: null } } });
+  let changed = 0;
+  await onPlatform(connection.id, async () => {
+    for (const row of rows) {
+      const remote = await platform.getLot(link.externalId, row.externalId!);
+      const changes = remote && row.remoteBaseline ? remoteChanges(row.remoteBaseline as unknown as Baseline, remote) : [];
+      if (!remote || changes.length) {
+        changed++;
+        const message = remote ? `הפריט שונה ישירות בביטספיריט: ${changes.map((c) => c.label).join(", ")}` : "הפריט כבר לא קיים בביטספיריט";
+        await db.externalLot.update({ where: { id: row.id }, data: { status: "CONFLICT", lastError: message, conflict: asJson({ kind: remote ? "remote_changed" : "remote_missing", message, changes, externalId: row.externalId }) } });
+      } else if (row.status === "CONFLICT" && (row.conflict as { kind?: string } | null)?.kind?.startsWith("remote_")) {
+        await db.externalLot.update({ where: { id: row.id }, data: { status: "SYNCED", lastError: null, conflict: Prisma.DbNull } });
+      }
+    }
+  });
+  await db.externalSale.update({ where: { id: link.id }, data: { lastCheckedAt: new Date() } });
+  await audit(user, { action: "bidspirit.remote_checked", entityType: "catalog", entityId: catalogId, data: { checked: rows.length, changed } });
+  return { checked: rows.length, changed };
+}
+
+export async function postponeLot(user: UserPrincipal, lotId: string, hash: string) {
+  await getLotForUser(user, lotId);
+  const rows = await db.externalLot.findMany({ where: { lotId, organizationId: user.organizationId } });
+  if (!rows.length) throw notFound("הלוט בביטספיריט");
+  await db.externalLot.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { postponedHash: hash } });
+}

@@ -1,0 +1,557 @@
+import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
+import sharp from "sharp";
+import { beforeAll, describe, expect, it } from "vitest";
+import { db } from "@/server/db";
+import { storage } from "@/server/storage";
+import type { UserPrincipal } from "@/server/auth/principal";
+import { JobDeferred, LeaseLost } from "@/server/jobs/queue";
+import { assignToCatalog } from "@/server/services/assignments";
+import { createCatalog } from "@/server/services/catalogs";
+import { createItem, updateItem } from "@/server/services/inventory";
+import { approveReview } from "@/server/services/item-review";
+import { setLotApproval } from "@/server/services/lot-approval";
+import { mergeLots, removeBookFromLot } from "@/server/services/lot-members";
+import { setStartingPrice } from "@/server/services/lot-pricing";
+import { updateLot } from "@/server/services/lots";
+import { softDeleteAssets } from "@/server/services/assets";
+import { renderFinal } from "@/server/services/designs";
+import { connectionOfHouse, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
+import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
+import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
+import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
+import { MOCK_MFA_CODE, type FaultKind, type MockSale } from "@/server/bidspirit/mock";
+import type { LotPayload } from "@/server/bidspirit/mapper";
+import { consignorOf, hasDb, makeOrg } from "./helpers";
+
+process.env.BIDSPIRIT_MOCK_DIR = path.resolve(__dirname, "../../.data/it-bidspirit-mock");
+
+/*
+ * The whole path from approved books to a verified platform catalog, against the in-process mock (the real client and
+ * adapter run unchanged). Numbers in the test names are the 20 required scenarios.
+ */
+
+type Org = Awaited<ReturnType<typeof makeOrg>>;
+let photoNumber = 0;
+
+async function realPhoto(organizationId: string, itemId: string, category: "COVER" | "INTERIOR" = "INTERIOR") {
+  const n = ++photoNumber;
+  const bytes = await sharp({ create: { width: 320, height: 240, channels: 3, background: { r: (n * 37) % 255, g: (n * 71) % 255, b: (n * 13) % 255 } } }).jpeg().toBuffer();
+  const key = `it/bidspirit/${randomUUID()}.jpg`;
+  await storage().putBuffer(key, bytes, "image/jpeg");
+  const asset = await db.photoAsset.create({
+    data: {
+      organizationId,
+      inventoryItemId: itemId,
+      category,
+      captureId: randomUUID(),
+      source: "IMPORT",
+      sequence: n,
+      sortOrder: n,
+      capturedAt: new Date(),
+      files: { create: [{ role: "PRIMARY", originalFilename: `p${n}.jpg`, mimeType: "image/jpeg", extension: "jpg", sizeBytes: BigInt(bytes.length), sha256: createHash("sha256").update(bytes).digest("hex"), storageKey: key, uploadStatus: "VERIFIED", verifiedAt: new Date() }] },
+    },
+  });
+  await db.inventoryItem.update({ where: { id: itemId }, data: { photoCount: { increment: 1 } } });
+  return { asset, key };
+}
+
+/** A photographed, analysed and approved book. */
+async function readyBook(admin: UserPrincipal, title: string, photos = 2, consignorId?: string) {
+  const { item } = await createItem(admin, { title, consignorId: consignorId ?? (await consignorOf(admin)), catalogHeadline: `כותרת: ${title}`, catalogDescription: `תיאור מלא של ${title}.\nשורה שנייה עם "מירכאות" ו־מקף.`, conditionNotes: "מצב טוב", opId: randomUUID() });
+  const made = [];
+  for (let i = 0; i < photos; i++) made.push(await realPhoto(admin.organizationId, item.id, i === 0 ? "COVER" : "INTERIOR"));
+  await db.inventoryItem.update({ where: { id: item.id }, data: { photoStatus: "COMPLETED", photoCompletedAt: new Date(), aiStatus: "COMPLETED", aiCompletedAt: new Date() } });
+  await approve(admin, item.id);
+  return { itemId: item.id, photos: made };
+}
+
+async function approve(admin: UserPrincipal, itemId: string) {
+  const item = await db.inventoryItem.findUniqueOrThrow({ where: { id: itemId } });
+  await approveReview(admin, itemId, { detailsVersion: item.detailsVersion });
+}
+
+async function readyLot(admin: UserPrincipal, catalogId: string, title: string, price = "100", photos = 2) {
+  const book = await readyBook(admin, title, photos);
+  const lot = await assignToCatalog(admin, book.itemId, { catalogId });
+  await setStartingPrice(admin, lot.id, { price });
+  return { lotId: lot.id, ...book };
+}
+
+async function setup(tag: string) {
+  const org = await makeOrg(tag);
+  const catalog = await createCatalog(org.admin, { auctionHouseId: org.house.id, number: `B${Date.now() % 100000}`, name: `קטלוג ${tag}` });
+  await saveConnection(org.admin, org.house.id, { mode: "MOCK" });
+  const connection = (await connectionOfHouse(org.house.id))!;
+  return { org, catalog, connection, mock: mockStoreOf(connection.id) };
+}
+type Setup = Awaited<ReturnType<typeof setup>>;
+
+const link = (s: Setup, saleId = "227") => linkSale(s.org.admin, s.catalog.id, { saleId });
+const remoteSale = (s: Setup, id = "227"): MockSale => s.mock.read().sales.find((x) => String(x.id) === id)!;
+const remoteLot = (s: Setup, itemIndex: number) => remoteSale(s).lots.find((l) => String(l.itemIndex) === String(itemIndex))!;
+const calls = (s: Setup, part: string) => Object.entries(s.mock.read().calls).filter(([k]) => k.includes(part)).reduce((n, [, v]) => n + v, 0);
+
+function fault(s: Setup, op: string, kind: FaultKind, times = 1, after = 0) {
+  const state = s.mock.read();
+  state.faults.push({ op, kind, times, after });
+  s.mock.write(state);
+}
+
+/** Runs a synchronization to its end the way the worker would, without waiting out the retry delays. */
+async function drain(runId: string) {
+  for (let i = 0; i < 40; i++) {
+    try {
+      await processRun(runId);
+    } catch (err) {
+      if (!(err instanceof JobDeferred)) throw err;
+      await db.syncRunItem.updateMany({ where: { runId }, data: { nextAttemptAt: null } });
+      continue;
+    }
+    break;
+  }
+  return db.syncRun.findUniqueOrThrow({ where: { id: runId }, include: { items: { orderBy: { lotNumber: "asc" } } } });
+}
+
+async function sync(s: Setup, input: Parameters<typeof startSync>[2] = {}) {
+  const r = await startSync(s.org.admin, s.catalog.id, input);
+  expect(r.runId).not.toBeNull();
+  return drain(r.runId!);
+}
+
+const notReady = (s: Setup, input: Parameters<typeof startSync>[2] = {}) =>
+  startSync(s.org.admin, s.catalog.id, input).then(
+    () => Promise.reject(new Error("expected the sync to be blocked")),
+    (err: { details?: { code?: string; issues?: { type: string; lotId: string; href: string }[] } }) => err.details!,
+  );
+
+describe.skipIf(!hasDb)("bidspirit: first upload", () => {
+  let s: Setup;
+  const lots: Awaited<ReturnType<typeof readyLot>>[] = [];
+  beforeAll(async () => {
+    s = await setup("bs-first");
+    for (let i = 1; i <= 3; i++) lots.push(await readyLot(s.org.admin, s.catalog.id, `ספר ${i}`, String(100 * i)));
+    await link(s);
+  });
+
+  it("2. one unapproved lot blocks the whole first upload, and nothing is written", async () => {
+    await updateItem(s.org.admin, lots[1]!.itemId, { catalogDescription: "תיאור ששונה אחרי האישור" });
+    const before = calls(s, "saveAuctionLot");
+    const d = await notReady(s);
+    expect(d.code).toBe("NOT_READY");
+    expect(d.issues!.map((i) => [i.type, i.lotId])).toEqual([["APPROVAL", lots[1]!.lotId]]);
+    expect(d.issues![0]!.href).toBe(`/lots/${lots[1]!.lotId}`);
+    expect(calls(s, "saveAuctionLot")).toBe(before);
+    await approve(s.org.admin, lots[1]!.itemId);
+  });
+
+  it("3. a missing picture file blocks the upload", async () => {
+    const key = lots[2]!.photos[1]!.key;
+    const bytes = await storage().getBuffer(key);
+    await storage().delete(key);
+    const d = await notReady(s);
+    expect(d.issues!.map((i) => i.type)).toEqual(["IMAGES"]);
+    await storage().putBuffer(key, bytes, "image/jpeg");
+  });
+
+  it("4. a missing or fractional price blocks the upload", async () => {
+    await setStartingPrice(s.org.admin, lots[0]!.lotId, { price: null });
+    expect((await notReady(s)).issues!.map((i) => i.type)).toEqual(["PRICE"]);
+    await setStartingPrice(s.org.admin, lots[0]!.lotId, { price: "99.50" });
+    expect((await notReady(s)).issues!.map((i) => i.type)).toEqual(["PRICE"]);
+    await setStartingPrice(s.org.admin, lots[0]!.lotId, { price: "100" });
+  });
+
+  it("only a user with the permission may send, and a risky approval needs its own", async () => {
+    await expect(startSync(s.org.editor, s.catalog.id, {})).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const syncOnly = { ...s.org.editor, extraPermissions: ["bidspirit.sync"] } as UserPrincipal;
+    await expect(startSync(syncOnly, s.catalog.id, { approvals: { removeImages: true } })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("19. a second synchronization cannot start while one is unfinished", async () => {
+    const results = await Promise.allSettled([startSync(s.org.admin, s.catalog.id, {}), startSync(s.org.admin, s.catalog.id, {})]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(await db.syncRun.count({ where: { sale: { catalogId: s.catalog.id } } })).toBe(1);
+  });
+
+  it("1. an approved catalog is uploaded, read back and verified", async () => {
+    const run = await db.syncRun.findFirstOrThrow({ where: { sale: { catalogId: s.catalog.id } } });
+    const done = await drain(run.id);
+    expect(done.status).toBe("SUCCEEDED");
+    expect(done.items.map((i) => [i.status, i.action])).toEqual([["DONE", "CREATE"], ["DONE", "CREATE"], ["DONE", "CREATE"]]);
+    const remote = remoteSale(s).lots;
+    expect(remote.map((l) => [l.itemIndex, l.startPrice, l.imageNames.length])).toEqual([["1", "100", 2], ["2", "200", 2], ["3", "300", 2]]);
+    expect(remote[0]!.mainLangName).toBe("כותרת: ספר 1");
+    expect(remote[0]!.mainLangDesc).toContain("\nשורה שנייה");
+    const overview = await catalogOverview(s.org.admin, s.catalog.id);
+    expect(overview.counts).toMatchObject({ total: 3, synced: 3, failed: 0, changed: 0 });
+    expect(overview.link!.firstSyncCompletedAt).not.toBeNull();
+    expect(done.summary).toMatchObject({ avotLots: 3, remoteLots: 3, missingRemote: [], duplicateNumbers: [] });
+  });
+
+  it("7. the original upload is stored and can never be rewritten", async () => {
+    const row = await db.externalLot.findFirstOrThrow({ where: { lotId: lots[0]!.lotId } });
+    const original = row.originalSnapshot as unknown as LotPayload & { externalId: string };
+    expect(original.fields.startPrice).toBe("100");
+    expect(original.images).toHaveLength(2);
+    expect(original.externalId).toBe(row.externalId);
+    await expect(db.externalLot.update({ where: { id: row.id }, data: { originalSnapshot: { changed: true } } })).rejects.toThrow();
+  });
+
+  it("15. synchronizing again with no change does nothing", async () => {
+    const before = calls(s, "saveAuctionLot") + calls(s, "uploadFile");
+    expect(await startSync(s.org.admin, s.catalog.id, {})).toMatchObject({ runId: null, lots: 0 });
+    // an internal note is not published, so it is not a change
+    await updateItem(s.org.admin, lots[0]!.itemId, { internalNotes: "הערה פנימית" });
+    expect(await startSync(s.org.admin, s.catalog.id, {})).toMatchObject({ runId: null });
+    expect(calls(s, "saveAuctionLot") + calls(s, "uploadFile")).toBe(before);
+  });
+
+  it("8, 9, 10. a price change waits, and only that lot is updated", async () => {
+    await setStartingPrice(s.org.admin, lots[1]!.lotId, { price: "250" });
+    const view = await lotSyncDetail(s.org.admin, lots[1]!.lotId);
+    expect(view.linked && view.view!.state).toBe("CHANGED");
+    expect(view.linked && view.view!.diff!.fields).toEqual([{ field: "startPrice", label: "מחיר פתיחה", before: "200", after: "250" }]);
+    const saves = calls(s, "saveAuctionLot");
+    const uploads = calls(s, "uploadFile");
+    const id = remoteLot(s, 2).id;
+    const run = await sync(s);
+    expect(run.items.map((i) => [i.lotNumber, i.action])).toEqual([[2, "UPDATE"]]);
+    expect(calls(s, "saveAuctionLot")).toBe(saves + 1);
+    expect(calls(s, "uploadFile")).toBe(uploads);
+    expect(remoteSale(s).lots).toHaveLength(3);
+    expect(remoteLot(s, 2)).toMatchObject({ id, startPrice: "250" });
+    const row = await db.externalLot.findFirstOrThrow({ where: { lotId: lots[1]!.lotId } });
+    expect((row.originalSnapshot as unknown as LotPayload).fields.startPrice).toBe("200");
+    expect((row.syncedSnapshot as unknown as LotPayload).fields.startPrice).toBe("250");
+  });
+
+  it("11. a replaced picture is deleted only with approval and nothing is duplicated", async () => {
+    const replaced = lots[0]!.photos[1];
+    const namesBefore = [...remoteLot(s, 1).imageNames];
+    await softDeleteAssets(s.org.admin, [replaced!.asset.id]);
+    await realPhoto(s.org.org.id, lots[0]!.itemId);
+    const uploads = calls(s, "uploadFile");
+    const refused = await sync(s);
+    expect(refused.items[0]).toMatchObject({ status: "CONFLICT" });
+    expect(remoteLot(s, 1).imageNames).toEqual(namesBefore);
+    expect(calls(s, "uploadFile")).toBe(uploads);
+    const run = await sync(s, { approvals: { removeImages: true } });
+    expect(run.status).toBe("SUCCEEDED");
+    expect(calls(s, "uploadFile")).toBe(uploads + 1);
+    const after = remoteLot(s, 1).imageNames;
+    expect(after).toHaveLength(2);
+    expect(after[0]).toBe(namesBefore[0]);
+    expect(after).not.toContain(namesBefore[1]);
+  });
+
+  it("18. an unapproved change cannot be sent", async () => {
+    await updateItem(s.org.admin, lots[2]!.itemId, { catalogHeadline: "כותרת שעוד לא אושרה" });
+    const view = await lotSyncDetail(s.org.admin, lots[2]!.lotId);
+    expect(view.linked && view.view).toMatchObject({ state: "WAITING_APPROVAL", canSync: false });
+    expect((await notReady(s, { kind: "LOTS", lotIds: [lots[2]!.lotId] })).code).toBe("NOT_READY");
+    const r = await startSync(s.org.admin, s.catalog.id, {});
+    expect(r.runId).toBeNull();
+    expect(r.skipped.map((i) => i.type)).toEqual(["APPROVAL"]);
+    expect(remoteLot(s, 3).mainLangName).toBe("כותרת: ספר 3");
+    await approve(s.org.admin, lots[2]!.itemId);
+    expect((await sync(s, { kind: "LOTS", lotIds: [lots[2]!.lotId] })).status).toBe("SUCCEEDED");
+    expect(remoteLot(s, 3).mainLangName).toBe("כותרת שעוד לא אושרה");
+  });
+
+  it("16. an edit made while a run is working is not mixed into it", async () => {
+    await setStartingPrice(s.org.admin, lots[0]!.lotId, { price: "111" });
+    const r = await startSync(s.org.admin, s.catalog.id, {});
+    await setStartingPrice(s.org.admin, lots[0]!.lotId, { price: "122" });
+    const run = await drain(r.runId!);
+    expect(run.status).toBe("SUCCEEDED");
+    expect(remoteLot(s, 1).startPrice).toBe("111");
+    const view = await lotSyncDetail(s.org.admin, lots[0]!.lotId);
+    expect(view.linked && view.view!.state).toBe("CHANGED");
+    await sync(s);
+    expect(remoteLot(s, 1).startPrice).toBe("122");
+  });
+
+  it("17. a change made directly on the platform is detected and not silently overwritten", async () => {
+    const state = s.mock.read();
+    const lot = state.sales[0]!.lots.find((l) => l.itemIndex === "2")!;
+    lot.mainLangName = "שונה בביטספיריט";
+    lot.secondLangName = "English name set there";
+    s.mock.write(state);
+    expect(await checkRemote(s.org.admin, s.catalog.id)).toMatchObject({ changed: 1 });
+    const view = await lotSyncDetail(s.org.admin, lots[1]!.lotId);
+    expect(view.linked && view.view!.state).toBe("CONFLICT");
+    await setStartingPrice(s.org.admin, lots[1]!.lotId, { price: "260" });
+    const refused = await sync(s);
+    expect(refused.items[0]!.status).toBe("CONFLICT");
+    expect(remoteLot(s, 2)).toMatchObject({ mainLangName: "שונה בביטספיריט", startPrice: "250" });
+    const run = await sync(s, { kind: "RETRY", approvals: { overwriteRemote: true } });
+    expect(run.status).toBe("SUCCEEDED");
+    // our fields are back; a field AVOT does not manage is preserved
+    expect(remoteLot(s, 2)).toMatchObject({ mainLangName: "כותרת: ספר 2", startPrice: "260", secondLangName: "English name set there" });
+  });
+
+  it("20. a lot that does not read back as sent is not marked synchronized", async () => {
+    await updateItem(s.org.admin, lots[0]!.itemId, { catalogDescription: "תיאור חדש וארוך מספיק כדי להיקטע בדרך" });
+    await approve(s.org.admin, lots[0]!.itemId);
+    fault(s, "saveAuctionLot", "corrupt");
+    const run = await sync(s);
+    expect(run.status).toBe("FAILED");
+    expect(run.items[0]).toMatchObject({ status: "FAILED", errorKind: "manual" });
+    expect(run.items[0]!.error).toContain("תיאור");
+    const view = await lotSyncDetail(s.org.admin, lots[0]!.lotId);
+    expect(view.linked && view.view!.state).toBe("ERROR");
+    expect(view.linked && view.verification!.checks.find((c) => c.field === "mainLangDesc")!.result).toBe("mismatch");
+    // what is on the platform is the half-written text: replacing it is a retry the person approves
+    const retried = await sync(s, { kind: "RETRY", approvals: { overwriteRemote: true } });
+    expect(retried.status).toBe("SUCCEEDED");
+  });
+});
+
+describe.skipIf(!hasDb)("bidspirit: a combined lot", () => {
+  let s: Setup;
+  let lotId: string;
+  const books: Awaited<ReturnType<typeof readyLot>>[] = [];
+  beforeAll(async () => {
+    s = await setup("bs-combined");
+    books.push(await readyLot(s.org.admin, s.catalog.id, "ספר א", "100", 4));
+    books.push(await readyLot(s.org.admin, s.catalog.id, "ספר ב", "100", 3));
+    books.push(await readyLot(s.org.admin, s.catalog.id, "ספר ג", "100", 5));
+    lotId = books[0]!.lotId;
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: books.map((b) => b.lotId), keepLotId: lotId, startingPrice: "500" });
+    await updateLot(s.org.admin, lotId, { title: "שלושה ספרים", description: "תיאור משותף לשלושת הספרים" });
+    await link(s);
+  });
+
+  it("a combined lot needs its own approval", async () => {
+    expect((await notReady(s)).issues!.map((i) => i.type)).toEqual(["APPROVAL"]);
+    await setLotApproval(s.org.admin, lotId, { approve: true });
+    // the approval starts the lot's designed cover; the upload waits for it
+    expect((await notReady(s)).issues!.map((i) => i.type)).toEqual(["COVER"]);
+    // this lot is published with the plain photographs
+    await db.itemDesign.updateMany({ where: { lotId }, data: { plainChosen: true } });
+  });
+
+  it("5, 6. three books go up as ONE lot with all 12 pictures in order", async () => {
+    const run = await sync(s);
+    expect(run.status).toBe("SUCCEEDED");
+    const remote = remoteSale(s).lots;
+    expect(remote).toHaveLength(1);
+    expect(remote[0]).toMatchObject({ itemIndex: "1", mainLangName: "שלושה ספרים", mainLangDesc: "תיאור משותף לשלושת הספרים", startPrice: "500" });
+    expect(remote[0]!.imageNames).toHaveLength(12);
+    const row = await db.externalLot.findFirstOrThrow({ where: { lotId }, include: { images: { orderBy: { position: "asc" } } } });
+    expect(row.images.map((i) => i.remoteName)).toEqual(remote[0]!.imageNames);
+    expect(row.images.map((i) => i.inventoryItemId)).toEqual([...Array(4).fill(books[0]!.itemId), ...Array(3).fill(books[1]!.itemId), ...Array(5).fill(books[2]!.itemId)]);
+    expect(row.images.filter((i) => i.isMain)).toHaveLength(1);
+    expect(row.images[0]!.isMain).toBe(true);
+    const state = s.mock.read();
+    expect(row.images.map((i) => state.pictures[`${remote[0]!.id}/${i.remoteName}`])).toEqual(row.images.map((i) => i.contentHash));
+  });
+
+  it("14. changing a book inside the lot marks the whole lot; changing the pictures' order uploads nothing", async () => {
+    await updateItem(s.org.admin, books[1]!.itemId, { conditionNotes: "קרע קטן בדף השער" });
+    let view = await lotSyncDetail(s.org.admin, lotId);
+    expect(view.linked && view.view!.state).toBe("WAITING_APPROVAL");
+    await approve(s.org.admin, books[1]!.itemId);
+    view = await lotSyncDetail(s.org.admin, lotId);
+    expect(view.linked && view.view!.state).toBe("CHANGED");
+    expect(view.linked && view.view!.changes).toContain("מצב השתנה");
+    const uploads = calls(s, "uploadFile");
+    expect((await sync(s)).status).toBe("SUCCEEDED");
+    expect(calls(s, "uploadFile")).toBe(uploads);
+
+    // the 12th picture becomes the main one
+    const last = books[2]!.photos[4]!.asset.id;
+    await db.lot.update({ where: { id: lotId }, data: { primaryAssetId: last } });
+    const before = [...remoteSale(s).lots[0]!.imageNames];
+    expect((await sync(s)).status).toBe("SUCCEEDED");
+    expect(calls(s, "uploadFile")).toBe(uploads);
+    expect(remoteSale(s).lots[0]!.imageNames).toEqual([before[11], ...before.slice(0, 11)]);
+  });
+
+  it("removing a book updates the same platform lot, deleting its pictures only with approval", async () => {
+    const id = remoteSale(s).lots[0]!.id;
+    await removeBookFromLot(s.org.admin, lotId, books[2]!.itemId);
+    await updateLot(s.org.admin, lotId, { description: "תיאור לשני ספרים" });
+    await db.lot.update({ where: { id: lotId }, data: { primaryAssetId: null, descriptionNeedsUpdate: false } });
+    await setLotApproval(s.org.admin, lotId, { approve: true });
+    await db.itemDesign.updateMany({ where: { lotId }, data: { plainChosen: true } });
+    const r = await startSync(s.org.admin, s.catalog.id, { kind: "LOTS", lotIds: [lotId] });
+    const refused = await drain(r.runId!);
+    expect(refused.items[0]!.status).toBe("CONFLICT");
+    expect(remoteSale(s).lots.find((l) => l.id === id)!.imageNames).toHaveLength(12);
+    const run = await sync(s, { kind: "LOTS", lotIds: [lotId], approvals: { removeImages: true } });
+    expect(run.status).toBe("SUCCEEDED");
+    expect(remoteSale(s).lots.find((l) => l.id === id)!.imageNames).toHaveLength(7);
+  });
+});
+
+describe.skipIf(!hasDb)("bidspirit: the designed cover", () => {
+  it("a current cover is the first picture; a re-made one replaces it", async () => {
+    const s = await setup("bs-cover");
+    const books = [await readyLot(s.org.admin, s.catalog.id, "ספר א", "100", 2), await readyLot(s.org.admin, s.catalog.id, "ספר ב", "100", 2)];
+    const lotId = books[0]!.lotId;
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: books.map((b) => b.lotId), keepLotId: lotId, startingPrice: "300" });
+    await updateLot(s.org.admin, lotId, { title: "שני ספרים", description: "תיאור משותף לשני הספרים" });
+    await setLotApproval(s.org.admin, lotId, { approve: true });
+    const design = await db.itemDesign.findFirstOrThrow({ where: { lotId } });
+    await renderFinal(design.id);
+    expect((await db.itemDesign.findUniqueOrThrow({ where: { id: design.id } })).status).toBe("READY");
+    await link(s);
+    expect((await sync(s)).status).toBe("SUCCEEDED");
+    const row = await db.externalLot.findFirstOrThrow({ where: { lotId }, include: { images: { orderBy: { position: "asc" } } } });
+    expect(row.images).toHaveLength(5);
+    expect(row.images[0]).toMatchObject({ sourceKey: `d:${design.id}`, isMain: true });
+    expect(remoteSale(s).lots[0]!.imageNames[0]).toBe(row.images[0]!.remoteName);
+
+    // a new title makes the published cover out of date: the lot waits instead of losing its cover
+    await updateLot(s.org.admin, lotId, { title: "שני ספרים נדירים" });
+    await setLotApproval(s.org.admin, lotId, { approve: true });
+    const waiting = await lotSyncDetail(s.org.admin, lotId);
+    expect(waiting.linked && waiting.view!.canSync).toBe(false);
+    await renderFinal(design.id);
+    const run = await sync(s, { approvals: { removeImages: true } });
+    expect(run.status).toBe("SUCCEEDED");
+    expect(remoteSale(s).lots[0]!.imageNames).toHaveLength(5);
+    expect(remoteSale(s).lots[0]!.imageNames[0]).not.toBe(row.images[0]!.remoteName);
+  });
+});
+
+describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
+  const fresh = async (tag: string, count = 2, photos = 3) => {
+    const s = await setup(tag);
+    for (let i = 1; i <= count; i++) await readyLot(s.org.admin, s.catalog.id, `ספר ${i}`, "100", photos);
+    await link(s);
+    return s;
+  };
+  const exact = (s: Setup, count: number, photos: number) => {
+    expect(remoteSale(s).lots.map((l) => l.imageNames.length)).toEqual(Array(count).fill(photos));
+    expect(Object.keys(s.mock.read().pictures)).toHaveLength(count * photos);
+  };
+
+  it("12. a failure in the middle of the pictures is retried without duplicates", async () => {
+    const s = await fresh("bs-retry");
+    fault(s, "uploadFileFromBinaryData", "http500", 1, 1);
+    fault(s, "addToLot", "network", 1, 3);
+    const run = await sync(s);
+    expect(run.status).toBe("SUCCEEDED");
+    expect(run.items.some((i) => i.attempts > 0)).toBe(true);
+    exact(s, 2, 3);
+  });
+
+  it("13. lost answers (lot created, picture attached) never create a second copy", async () => {
+    const s = await fresh("bs-lost");
+    fault(s, "saveAuctionLot", "lost_response");
+    fault(s, "addToLot", "lost_response", 1, 1);
+    fault(s, "setImageInd", "lost_response");
+    const run = await sync(s);
+    expect(run.status).toBe("SUCCEEDED");
+    exact(s, 2, 3);
+  });
+
+  it("13. a run interrupted between lots continues where it stopped", async () => {
+    const s = await fresh("bs-crash", 3, 2);
+    const { runId } = await startSync(s.org.admin, s.catalog.id, {});
+    let beats = 0;
+    await expect(processRun(runId!, async () => ++beats <= 1)).rejects.toBeInstanceOf(LeaseLost);
+    expect(remoteSale(s).lots).toHaveLength(1);
+    expect((await catalogOverview(s.org.admin, s.catalog.id)).link!.firstSyncCompletedAt).toBeNull();
+    const run = await drain(runId!);
+    expect(run.status).toBe("SUCCEEDED");
+    exact(s, 3, 2);
+  });
+
+  it("a partly failed first upload is not reported as uploaded, and continues safely", async () => {
+    const s = await fresh("bs-partial", 3, 2);
+    fault(s, "saveAuctionLot", "reject", 1, 1);
+    const run = await sync(s);
+    expect(run.status).toBe("PARTIAL");
+    expect(run.items.map((i) => i.status)).toEqual(["DONE", "FAILED", "DONE"]);
+    expect((await catalogOverview(s.org.admin, s.catalog.id)).link!.firstSyncCompletedAt).toBeNull();
+    const again = await sync(s);
+    expect(again.status).toBe("SUCCEEDED");
+    expect(again.items.map((i) => i.action)).toEqual(["NOOP", "CREATE", "NOOP"]);
+    expect((await catalogOverview(s.org.admin, s.catalog.id)).link!.firstSyncCompletedAt).not.toBeNull();
+  });
+
+  it("an ended session is renewed; a rate limit waits; a corrupt file fails only its lot", async () => {
+    const s = await fresh("bs-session", 2, 2);
+    fault(s, "saveAuctionLot", "session_expired");
+    fault(s, "uploadFileFromBinaryData", "rate_limit");
+    const first = await sync(s);
+    expect(first.status).toBe("SUCCEEDED");
+    exact(s, 2, 2);
+
+    const lot = await db.lot.findFirstOrThrow({ where: { catalogId: s.catalog.id, lotNumber: 2 } });
+    const broken = await realPhoto(s.org.org.id, lot.inventoryItemId);
+    await storage().putBuffer(broken.key, Buffer.from("not an image"), "image/jpeg");
+    const run = await sync(s);
+    expect(run.items[0]).toMatchObject({ status: "FAILED", errorKind: "manual" });
+    expect(run.items[0]!.error).toContain("פגום");
+    exact(s, 2, 2);
+  });
+
+  it("a verification code stops the run until a person enters it, without login loops", async () => {
+    const s = await fresh("bs-mfa", 1, 2);
+    fault(s, "saveAuctionLot", "mfa");
+    const { runId } = await startSync(s.org.admin, s.catalog.id, {});
+    await processRun(runId!);
+    expect((await runDetail(s.org.admin, runId!)).status).toBe("NEEDS_ATTENTION");
+    expect((await connectionOfHouse(s.org.house.id))!.status).toBe("MFA_REQUIRED");
+    await expect(startSync(s.org.admin, s.catalog.id, {})).rejects.toMatchObject({ details: { code: "SYNC_ACTIVE" } });
+    await submitMfa(s.org.admin, s.org.house.id, { code: MOCK_MFA_CODE, via: "totp" });
+    await resumeRun(s.org.admin, runId!);
+    expect((await drain(runId!)).status).toBe("SUCCEEDED");
+    exact(s, 1, 2);
+  });
+
+  it("an unknown lot with our number is not overwritten without explicit approval", async () => {
+    const s = await setup("bs-foreign");
+    const mine = await readyLot(s.org.admin, s.catalog.id, "ספר שלנו");
+    const state = s.mock.read();
+    state.sales[0]!.lots.push({ id: 5, itemIndex: "1", mainLangName: "פריט של מישהו אחר", startPrice: "7", imageNames: ["x.jpg"] });
+    s.mock.write(state);
+    const check = await inspectSale(s.org.admin, s.catalog.id, { saleNumber: "45" });
+    expect(check).toMatchObject({ lotsCount: 1, collisions: [{ lotNumber: 1, remoteTitle: "פריט של מישהו אחר" }] });
+    await link(s);
+    const refused = await sync(s);
+    expect(refused.items[0]!.status).toBe("CONFLICT");
+    expect(remoteSale(s).lots[0]).toMatchObject({ mainLangName: "פריט של מישהו אחר", imageNames: ["x.jpg"] });
+    const run = await sync(s, { approvals: { adoptExisting: [mine.lotId] } });
+    expect(run.status).toBe("SUCCEEDED");
+    expect(remoteSale(s).lots).toHaveLength(1);
+    // the picture that is not ours stays, after ours
+    expect(remoteSale(s).lots[0]!.imageNames.at(-1)).toBe("x.jpg");
+    expect(remoteSale(s).lots[0]!.imageNames).toHaveLength(3);
+  });
+
+  it("a published sale needs approval; a new sale can be created and linked", async () => {
+    const s = await setup("bs-sale");
+    await readyLot(s.org.admin, s.catalog.id, "ספר");
+    await createSale(s.org.admin, s.catalog.id, { name: "מכירה חדשה", number: "99", date: "2027-02-01", time: "19:00" });
+    const overview = await catalogOverview(s.org.admin, s.catalog.id);
+    expect(overview.link).toMatchObject({ number: "99", name: "מכירה חדשה", currency: "USD", createdHere: true });
+    const state = s.mock.read();
+    state.sales.find((x) => x.number === "99")!.published = true;
+    s.mock.write(state);
+    await expect(startSync(s.org.admin, s.catalog.id, {})).rejects.toMatchObject({ details: { code: "PUBLISHED_SALE" } });
+    expect((await sync(s, { approvals: { publishedSale: true } })).status).toBe("SUCCEEDED");
+  });
+
+  it("a real server is read-only by default and credentials never reach the screens", async () => {
+    const s = await setup("bs-real");
+    const dto = await saveConnection(s.org.admin, s.org.house.id, { mode: "LIVE", baseUrl: "https://otzarot.bidspirit.com", user: "manager@example.test", password: "s3cret-password", token: "bsk_secret_token" });
+    expect(JSON.stringify(dto)).not.toContain("s3cret-password");
+    expect(JSON.stringify(dto)).not.toContain("bsk_secret_token");
+    expect(dto).toMatchObject({ hasPassword: true, hasToken: true, writesEnabled: false });
+    expect(dto.blockers.join(" ")).toContain("לא אומתו");
+    const row = (await connectionOfHouse(s.org.house.id))!;
+    expect(row.secretsEnc).not.toContain("s3cret");
+    await expect(setWrites(s.org.admin, s.org.house.id, { enabled: true, confirm: "wrong" })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(saveConnection(s.org.admin, s.org.house.id, { mode: "LIVE", baseUrl: "https://evil.example.com" })).rejects.toMatchObject({ code: "VALIDATION" });
+    // another server: the stored credentials do not follow
+    const moved = await saveConnection(s.org.admin, s.org.house.id, { mode: "TEST", baseUrl: "https://otzarot-qa.bidspirit.com" });
+    expect(moved).toMatchObject({ hasPassword: false, hasToken: false });
+  });
+});

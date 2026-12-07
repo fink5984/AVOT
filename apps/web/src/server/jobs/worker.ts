@@ -15,7 +15,8 @@ import { runCompletionJob } from "../services/approval-completion";
 import { runDesignRenderJob } from "../services/designs";
 import { runDirectionJob } from "../services/art-direction";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
-import { concurrencyFromEnv, LANES, laneOf, maxAttempts, type Concurrency, type Lane } from "./lanes";
+import { failRun, processRun, recoverSyncRuns } from "../bidspirit/sync";
+import { concurrencyFromEnv, LANES, laneOf, maxAttempts, MAX_SYNC_DEFERRALS, type Concurrency, type Lane } from "./lanes";
 import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
 
 /*
@@ -60,6 +61,7 @@ async function handle(job: Job) {
   else if (job.type === "AI_REWRITE") await runAiRewriteJob(job);
   else if (job.type === "CATALOG_FINALIZE") await ((job.payload as { mode?: string }).mode === "complete" ? runCompletionJob(job) : runFinalizeJob(job));
   else if (job.type === "DESIGN_RENDER") await ((job.payload as { mode?: string }).mode === "direct" ? runDirectionJob(job) : runDesignRenderJob(job));
+  else if (job.type === "EXTERNAL_SYNC") await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });
     if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);
@@ -82,7 +84,8 @@ export async function runJob(job: Job) {
     if (err instanceof LeaseLost) return;
     if (err instanceof JobDeferred) {
       // waiting for a quota or for photos: back to the queue, the slot is free meanwhile
-      if (await deferJob(job, err.retryAfterMs, err.waitReason)) return;
+      if (await deferJob(job, err.retryAfterMs, err.waitReason, job.type === "EXTERNAL_SYNC" ? MAX_SYNC_DEFERRALS : undefined)) return;
+      if (job.type === "EXTERNAL_SYNC") await failRun((job.payload as { runId: string }).runId, err.waitReason).catch(() => undefined);
       await finishJob(job, "FAILED", `המשימה נדחתה יותר מדי פעמים: ${err.waitReason}`);
       return;
     }
@@ -93,6 +96,7 @@ export async function runJob(job: Job) {
     log.error("job failed", { jobId: job.id, type: job.type, attempt: job.attempts, retry, err });
     if (retry) await retryJob(job, 30_000 * job.attempts, message);
     else await finishJob(job, "FAILED", message);
+    if (!retry && job.type === "EXTERNAL_SYNC") await failRun((job.payload as { runId: string }).runId, "הסנכרון נקטע שוב ושוב").catch(() => undefined);
     if (!retry && job.type === "PROCESS_FINAL") await markFinalFailed((job.payload as { assetId: string }).assetId, message).catch(() => undefined);
   } finally {
     clearInterval(beat);
@@ -179,6 +183,7 @@ async function maintenance() {
 
     // AI runs whose background job was lost never leave the item "analysing" forever
     await recoverOrphanRuns();
+    await recoverSyncRuns();
 
     // the call ledger is kept for monitoring and cost reports; unfinished leftovers are closed
     await db.aiCall.updateMany({ where: { finishedAt: null, leaseUntil: { lt: new Date() } }, data: { finishedAt: new Date(), ok: false, errorKind: "interrupted" } });

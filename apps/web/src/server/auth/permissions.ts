@@ -129,6 +129,16 @@ export const PERMISSIONS = {
   "consignorChange.view": ["ADMIN", "EDITOR", "VIEWER"],
   /** start handling, approve (all / per field / after editing) or reject a consignor's proposal: the same people who edit books */
   "consignorChange.decide": ["ADMIN", "EDITOR"],
+
+  /* publishing to Bidspirit */
+  /** the synchronization screens: states, differences, history */
+  "bidspirit.view": ["ADMIN", "EDITOR", "VIEWER"],
+  /** run the readiness check and compare with the platform (reads only) */
+  "bidspirit.check": ["ADMIN", "EDITOR"],
+  /** link / create a sale and send the catalog. Admins by role; anyone else only when granted */
+  "bidspirit.sync": ["ADMIN"],
+  /** allow a risky step: delete replaced pictures, overwrite changes made on the platform, take over an existing lot, write to a published sale */
+  "bidspirit.approve": ["ADMIN"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -138,11 +148,13 @@ export function can(role: Role, permission: Permission): boolean {
 }
 
 /** Permissions an admin may grant to an individual user on top of their role (user management screen). */
-export const GRANTABLE_PERMISSIONS = ["item.review.approve", "pick.release.unpaid", "shipment.partial"] as const satisfies readonly Permission[];
+export const GRANTABLE_PERMISSIONS = ["item.review.approve", "pick.release.unpaid", "shipment.partial", "bidspirit.sync", "bidspirit.approve"] as const satisfies readonly Permission[];
 export const GRANTABLE_LABEL: Record<(typeof GRANTABLE_PERMISSIONS)[number], string> = {
   "item.review.approve": "אישור סופי של פרטי ספרים",
   "pick.release.unpaid": "שחרור לליקוט לפני תשלום",
   "shipment.partial": "אישור משלוח חלקי",
+  "bidspirit.sync": "סנכרון קטלוג לביטספיריט",
+  "bidspirit.approve": "אישור פעולות סנכרון בעלות סיכון",
 };
 
 /** The role's permissions plus the ones granted to this person. Use it for every check that can be granted individually. */

@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 export const metadata = { title: "ניטור AI" };
 export const dynamic = "force-dynamic";
 
-const LANE: Record<string, string> = { interactive: "תיקונים אינטראקטיביים", analysis: "ניתוח ספרים", image: "עיבוד תמונות", render: "רינדור", maintenance: "תחזוקה וייצוא" };
+const LANE: Record<string, string> = { interactive: "תיקונים אינטראקטיביים", analysis: "ניתוח ספרים", image: "עיבוד תמונות", render: "רינדור", maintenance: "תחזוקה וייצוא", external: "סנכרון לביטספיריט" };
 const TYPE: Record<string, string> = { AI_ANALYZE: "ניתוח", AI_REWRITE: "תיקון ממוקד", CATALOG_FINALIZE: "התאמה לאחר אישור", DESIGN_RENDER: "רינדור עיצוב", PROCESS_ASSET: "תצוגה מקדימה", PROCESS_FINAL: "עיבוד תמונה", EXPORT_ZIP: "ייצוא", DELETE_ITEMS: "מחיקת ספרים", DELETE_CATALOGS: "מחיקת קטלוגים", PURGE_TRASH: "ניקוי סל" };
 const sec = (n: number | null) => (n === null ? "-" : n < 90 ? `${n.toFixed(1)} שנ׳` : `${(n / 60).toFixed(1)} דק׳`);
 const pct = (n: number) => `${(n * 100).toFixed(1)}%`;

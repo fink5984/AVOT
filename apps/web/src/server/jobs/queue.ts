@@ -126,8 +126,8 @@ export async function retryJob(job: Pick<Job, "id" | "lockToken">, delayMs: numb
 }
 
 /** Back to the queue without counting the attempt. false = deferred too many times (the caller fails it). */
-export async function deferJob(job: Pick<Job, "id" | "lockToken" | "deferrals" | "attempts">, delayMs: number, waitReason: string): Promise<boolean> {
-  if (job.deferrals >= MAX_DEFERRALS) return false;
+export async function deferJob(job: Pick<Job, "id" | "lockToken" | "deferrals" | "attempts">, delayMs: number, waitReason: string, max: number = MAX_DEFERRALS): Promise<boolean> {
+  if (job.deferrals >= max) return false;
   await db.job.updateMany({
     where: { id: job.id, ...(job.lockToken ? { lockToken: job.lockToken } : {}) },
     data: { status: "QUEUED", runAfter: new Date(Date.now() + delayMs), attempts: Math.max(0, job.attempts - 1), deferrals: { increment: 1 }, waitReason: waitReason.slice(0, 300), error: null, lockToken: null, leaseExpiresAt: null },

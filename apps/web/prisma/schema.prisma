@@ -246,6 +246,8 @@ enum JobType {
   CATALOG_FINALIZE
   /// render one designed cover (preview or final) with the design engine
   DESIGN_RENDER
+  /// a catalog synchronization to an external sales platform (src/server/bidspirit)
+  EXTERNAL_SYNC
 }
 
 enum PrintJobKind {
@@ -922,6 +924,7 @@ model Catalog {
   orders       BuyerOrder[]
   purchases    Purchase[]
   saleImports  SaleResultImport[]
+  externalSales ExternalSale[]
 
   @@unique([auctionHouseId, number])
   @@index([organizationId, status])
@@ -2614,4 +2617,209 @@ model ItemDesignRender {
   design ItemDesign @relation(fields: [designId], references: [id], onDelete: Cascade)
 
   @@index([designId, createdAt])
+}
+
+/**
+ * ─────────────────────────── External sales platforms (Bidspirit) ───────────────────────────
+ * AVOT is the source of truth of the catalog; the platform is where it is published. Additive tables only: nothing
+ * in the books, lots or approvals changed. The rows are scoped by "environment" (mock, or the API host), so a sale
+ * linked while rehearsing against the mock is never mistaken for a real one.
+ */
+
+/// One auction house's connection to one platform.
+model PlatformConnection {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  auctionHouseId String    @db.Uuid
+  platform       String    @default("bidspirit")
+  /// MOCK | TEST | LIVE
+  mode           String    @default("MOCK")
+  /// "https://<house>.bidspirit.com" (TEST / LIVE only)
+  baseUrl        String?
+  /// the admin's explicit switch for writing to a real server (the server env must allow it too)
+  writesEnabled  Boolean   @default(false)
+  writesEnabledAt   DateTime?
+  writesEnabledById String? @db.Uuid
+  /// AES-GCM (server/crypto encryptSecret): { user, password } / { token }. Never leaves the server.
+  secretsEnc     String?
+  /// AES-GCM: the session cookie of the last login
+  sessionEnc     String?
+  /// NOT_TESTED | OK | AUTH_FAILED | MFA_REQUIRED | STALE_CLIENT | ERROR
+  status         String    @default("NOT_TESTED")
+  statusMessage  String?
+  checkedAt      DateTime?
+  /// display name of the signed-in account (not a secret)
+  accountLabel   String?
+  /// clientVersion, picture options, request rate
+  settings       Json      @default("{}")
+  /// operations proven by a real smoke test, per environment: { "<env>": { "<operation>": "<ISO date>" } }
+  verified       Json      @default("{}")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  sales ExternalSale[]
+
+  @@unique([auctionHouseId, platform])
+  @@index([organizationId])
+}
+
+/// A catalog linked to a sale on the platform. At most one live link per catalog and environment, and a platform sale
+/// belongs to one catalog (partial unique indexes in the migration).
+model ExternalSale {
+  id                  String    @id @default(uuid()) @db.Uuid
+  organizationId      String    @db.Uuid
+  catalogId           String    @db.Uuid
+  connectionId        String    @db.Uuid
+  platform            String    @default("bidspirit")
+  /// "mock:<connectionId>" or the API host
+  environment         String
+  externalId          String
+  externalNumber      String?
+  name                String?
+  currency            String?
+  /// true when the currency was declared by a person because the platform's answer did not carry it
+  currencyDeclared    Boolean   @default(false)
+  createdHere         Boolean   @default(false)
+  /// the sale's categories on the platform, [{ id, name }]: a book's category is matched to them by name
+  categories          Json      @default("[]")
+  linkedById          String?   @db.Uuid
+  linkedAt            DateTime  @default(now())
+  unlinkedAt          DateTime?
+  /// set when every lot of the catalog was uploaded AND verified for the first time
+  firstSyncCompletedAt DateTime?
+  lastCheckedAt       DateTime?
+
+  connection PlatformConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  catalog    Catalog            @relation(fields: [catalogId], references: [id], onDelete: Cascade)
+  lots       ExternalLot[]
+  runs       SyncRun[]
+
+  @@index([organizationId])
+  @@index([catalogId, environment])
+}
+
+/// A catalog lot on the platform. originalSnapshot is written once (a database trigger refuses a second write).
+model ExternalLot {
+  id               String    @id @default(uuid()) @db.Uuid
+  organizationId   String    @db.Uuid
+  saleId           String    @db.Uuid
+  /// the AVOT lot. Not a foreign key: the record of what was published outlives a deleted lot
+  lotId            String    @db.Uuid
+  externalId       String?
+  externalIndex    String?
+  /// NEW | SYNCED | ERROR | CONFLICT
+  status           String    @default("NEW")
+  /// set before a "create lot" request and cleared when its outcome is known: while set, never create again blindly
+  createStartedAt  DateTime?
+  originalSnapshot Json?
+  originalAt       DateTime?
+  originalById     String?   @db.Uuid
+  syncedSnapshot   Json?
+  syncedHash       String?
+  syncedAt         DateTime?
+  syncedById       String?   @db.Uuid
+  /// the managed values as READ BACK after the last verified sync: a later difference was made on the platform
+  remoteBaseline   Json?
+  verification     Json?
+  conflict         Json?
+  lastError        String?
+  /// "later": the pending change the person postponed
+  postponedHash    String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  sale   ExternalSale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  images ExternalImage[]
+
+  @@unique([saleId, lotId])
+  @@index([lotId])
+}
+
+/// One picture of a platform lot. Replaced / removed pictures stay as RETIRED history.
+model ExternalImage {
+  id              String   @id @default(uuid()) @db.Uuid
+  externalLotId   String   @db.Uuid
+  /// "a:<assetId>" photo | "c:<cropId>" close-up | "d:<designId>" designed cover
+  sourceKey       String
+  /// changes when the picture itself changed (replaced, rotated, reprocessed, re-rendered)
+  fingerprint     String
+  inventoryItemId String?  @db.Uuid
+  /// sha256 of the bytes sent
+  contentHash     String?
+  position        Int      @default(0)
+  isMain          Boolean  @default(false)
+  /// the temporary server path of an uploaded, not yet attached file
+  uploadedFile    String?
+  /// the lot's picture names just before an attach whose outcome is unknown
+  attachBefore    Json?
+  /// the picture's name on the platform
+  remoteName      String?
+  /// UPLOADED | ATTACHING | ATTACHED | RETIRED
+  status          String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  lot ExternalLot @relation(fields: [externalLotId], references: [id], onDelete: Cascade)
+
+  @@index([externalLotId, status])
+}
+
+/// One synchronization. At most one unfinished run per linked sale (partial unique index).
+model SyncRun {
+  id                String    @id @default(uuid()) @db.Uuid
+  organizationId    String    @db.Uuid
+  saleId            String    @db.Uuid
+  /// INITIAL | CHANGES | LOTS | RETRY
+  kind              String
+  /// QUEUED | RUNNING | NEEDS_ATTENTION | SUCCEEDED | PARTIAL | FAILED | CANCELLED
+  status            String    @default("QUEUED")
+  /// what the person explicitly allowed for this run: { removeImages, overwriteRemote, adoptExisting, publishedSale }
+  approvals         Json      @default("{}")
+  /// end-of-run check of the whole platform catalog
+  summary           Json?
+  error             String?
+  jobId             String?   @db.Uuid
+  createdById       String?   @db.Uuid
+  createdAt         DateTime  @default(now())
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  cancelRequestedAt DateTime?
+
+  sale  ExternalSale  @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  items SyncRunItem[]
+
+  @@index([saleId, createdAt])
+  @@index([organizationId, status])
+}
+
+/// One lot of a run, with the FROZEN data the run sends (edits made during the run wait for the next one).
+model SyncRunItem {
+  id            String    @id @default(uuid()) @db.Uuid
+  runId         String    @db.Uuid
+  externalLotId String    @db.Uuid
+  lotId         String    @db.Uuid
+  lotNumber     Int
+  title         String
+  payload       Json
+  /// PENDING | RUNNING | DONE | NOOP | FAILED | CONFLICT
+  status        String    @default("PENDING")
+  /// CREATE | UPDATE | NOOP
+  action        String?
+  changes       Json?
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime?
+  imagesTotal   Int       @default(0)
+  imagesDone    Int       @default(0)
+  error         String?
+  /// temporary | manual | auth | conflict
+  errorKind     String?
+  log           Json?
+  externalId    String?
+  finishedAt    DateTime?
+
+  run SyncRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, externalLotId])
+  @@index([externalLotId])
+  @@index([lotId])
 }

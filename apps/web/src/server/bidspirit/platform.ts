@@ -1,0 +1,106 @@
+/*
+ * What the synchronization needs from ANY external sales platform. The sync, the diff, the readiness rules and the
+ * screens speak only this; Bidspirit's URLs and field names stay inside adapter.ts / client.ts. Another platform is a
+ * second implementation of SalesPlatform and a second field mapper.
+ */
+
+/** every kind of request the integration is able to make. There is no "delete sale / lot", bids, billing or publish. */
+export const OPERATIONS = [
+  "login",
+  "listSales",
+  "getSale",
+  "createSale",
+  "getCatalog",
+  "getLot",
+  "createLot",
+  "updateLot",
+  "uploadImage",
+  "attachImage",
+  "orderImages",
+  "removeImage",
+  "listCategories",
+  "setTags",
+] as const;
+export type Operation = (typeof OPERATIONS)[number];
+
+export interface RemoteSale {
+  id: string;
+  /** the house's own (commercial) sale number */
+  number: string | null;
+  name: string | null;
+  currency: string | null;
+  /** null = the answer did not say */
+  published: boolean | null;
+  state: string | null;
+  date: string | null;
+}
+
+export interface RemoteLot {
+  id: string;
+  itemIndex: string;
+  /** the platform's own fields, as received */
+  fields: Record<string, unknown>;
+  /** picture names in display order; null = the answer did not carry them */
+  images: string[] | null;
+}
+
+export interface RemoteCategory {
+  id: string;
+  name: string;
+}
+
+export interface NewSaleInput {
+  name: string;
+  number: string;
+  date: string;
+  time: string;
+  currency: string;
+}
+
+export interface SalesPlatform {
+  listSales(): Promise<RemoteSale[]>;
+  getSale(saleId: string): Promise<RemoteSale | null>;
+  createSale(input: NewSaleInput): Promise<string>;
+  listLots(saleId: string): Promise<RemoteLot[]>;
+  getLot(saleId: string, lotId: string): Promise<RemoteLot | null>;
+  /** `existing` = the lot as it is now: everything in it that AVOT does not manage is sent back unchanged */
+  saveLot(saleId: string, values: Record<string, string>, existing: RemoteLot | null): Promise<string>;
+  uploadImage(fileName: string, bytes: Buffer): Promise<string>;
+  /** attaches an uploaded file at the end of the lot's pictures and returns the new names */
+  attachImage(lotId: string, uploadedFile: string): Promise<string[]>;
+  moveImage(lotId: string, name: string, index: number): Promise<void>;
+  removeImage(lotId: string, name: string): Promise<void>;
+  listCategories(saleId: string): Promise<RemoteCategory[]>;
+  setTags(saleId: string, lotId: string, tags: string[]): Promise<void>;
+}
+
+export type PlatformErrorKind =
+  /** network, timeout, 5xx: worth trying again later */
+  | "temporary"
+  | "rate_limit"
+  /** wrong credentials, no permission, session could not be renewed */
+  | "auth"
+  /** a two-step verification code is needed */
+  | "mfa"
+  /** the platform's client version moved on */
+  | "stale_client"
+  /** the platform understood and refused */
+  | "rejected"
+  /** the answer does not look like what we know: never guessed around */
+  | "contract"
+  /** writing is switched off here */
+  | "writes_disabled";
+
+export class PlatformError extends Error {
+  constructor(
+    readonly kind: PlatformErrorKind,
+    message: string,
+    readonly opts: { retryAfterMs?: number; /** a write whose effect is unknown: look before doing it again */ outcomeUnknown?: boolean; operation?: Operation } = {},
+  ) {
+    super(message);
+    this.name = "PlatformError";
+  }
+}
+
+/** errors that stop a whole run until a person fixes the connection */
+export const needsPerson = (e: unknown) => e instanceof PlatformError && (e.kind === "auth" || e.kind === "mfa" || e.kind === "stale_client" || e.kind === "writes_disabled");
