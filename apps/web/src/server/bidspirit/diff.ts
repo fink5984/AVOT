@@ -1,3 +1,4 @@
+import { htmlToText, RICH_FIELDS } from "./html";
 import { fieldLabel, type LotPayload } from "./mapper";
 
 /* The semantic difference between what was last sent (and verified) and what AVOT would send now. */
@@ -17,7 +18,9 @@ export function diffPayload(before: LotPayload, after: LotPayload): LotDiff {
     if (after.fields[f] === undefined) continue;
     const a = before.fields[f] ?? "";
     const b = after.fields[f]!;
-    if (a !== b) fields.push({ field: f, label: fieldLabel(f), before: a, after: b });
+    // shown to a person as text, not as markup
+    const show = (v: string) => (RICH_FIELDS.has(f) ? htmlToText(v) : v);
+    if (a !== b) fields.push({ field: f, label: fieldLabel(f), before: show(a), after: show(b) });
   }
 
   const old = new Map(before.images.map((i) => [i.key, i]));

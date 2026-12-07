@@ -212,6 +212,8 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       if (!p("itemIndex")) return fail("VALIDATION", "itemIndex is required");
       const fields: Record<string, unknown> = {};
       for (const [k, v] of params) if (!["localId", "clientVersion", "auctionId", "id", "imageNames", "imagesListStr"].includes(k)) fields[k] = v;
+      // like the real server: long texts are HTML, so a plain line break turns into a space and quotes are encoded
+      for (const k of ["mainLangDesc", "mainLangConditionReport"]) if (typeof fields[k] === "string") fields[k] = (fields[k] as string).replace(/\s*\n\s*/g, " ").replace(/"/g, "&quot;");
       const id = p("id");
       if (id) {
         const lot = sale.lots.find((l) => String(l.id) === id);

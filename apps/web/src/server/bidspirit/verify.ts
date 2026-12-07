@@ -1,3 +1,4 @@
+import { htmlToText, RICH_FIELDS, stripMarks } from "./html";
 import { fieldLabel, type LotPayload } from "./mapper";
 import { currencyCode, type RemoteLot } from "./platform";
 
@@ -31,6 +32,7 @@ const NUMERIC = new Set(["startPrice", "categoryId"]);
 export function normalizeValue(field: string, v: unknown): string {
   if (v === null || v === undefined) return "";
   let s = String(v);
+  if (RICH_FIELDS.has(field)) return htmlToText(s, true);
   if (NUMERIC.has(field) && s.trim() !== "" && Number.isFinite(Number(s))) return String(Number(s));
   if (field === "currency") return currencyCode(s);
   s = s
@@ -119,8 +121,9 @@ export function remoteChanges(baseline: Baseline, remote: RemoteLot, intended: R
     if (!(field in remote.fields) && ours !== "") continue;
     const theirs = normalizeValue(field, remote.fields[field]);
     if (theirs === ours) continue;
-    if (field in intended && sameValue(field, intended[field], theirs)) continue;
-    out.push({ field, label: fieldLabel(field), ours, theirs });
+    // "theirs" is already normalized: only the intended value is normalized here
+    if (field in intended && normalizeValue(field, intended[field]) === theirs) continue;
+    out.push({ field, label: fieldLabel(field), ours: stripMarks(ours), theirs: stripMarks(theirs) });
   }
   if (baseline.images && remote.images && baseline.images.join("|") !== remote.images.join("|")) {
     out.push({ field: "images", label: "תמונות", ours: baseline.images.join(", "), theirs: remote.images.join(", ") });

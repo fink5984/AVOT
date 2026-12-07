@@ -184,7 +184,7 @@ describe.skipIf(!hasDb)("bidspirit: first upload", () => {
     const remote = remoteSale(s).lots;
     expect(remote.map((l) => [l.itemIndex, l.startPrice, l.imageNames.length])).toEqual([["1", "100", 2], ["2", "200", 2], ["3", "300", 2]]);
     expect(remote[0]!.mainLangName).toBe("כותרת: ספר 1");
-    expect(remote[0]!.mainLangDesc).toContain("\nשורה שנייה");
+    expect(remote[0]!.mainLangDesc).toContain("<br />שורה שנייה עם &quot;מירכאות&quot;");
     const overview = await catalogOverview(s.org.admin, s.catalog.id);
     expect(overview.counts).toMatchObject({ total: 3, synced: 3, failed: 0, changed: 0 });
     expect(overview.link!.firstSyncCompletedAt).not.toBeNull();

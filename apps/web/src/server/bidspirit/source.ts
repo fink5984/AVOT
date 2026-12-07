@@ -8,6 +8,7 @@ import { defaultSourceKind, sourceFileOf, sourceFingerprint } from "../services/
 import { photoReadinessMany, type PhotoReadiness } from "../services/photo-readiness";
 import { isLotTextApproved } from "../services/lot-approval-state";
 import { sameText } from "../ai/text";
+import { ITEM_FORMAT_FIELDS, readTextFormat } from "@/lib/rich-text";
 import type { PictureRef, SourceLot } from "./mapper";
 import { PHOTO_CATEGORIES } from "@avot/shared";
 
@@ -159,6 +160,9 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     /* texts and values */
     const title = combined ? lot.title : lot.shortDescription?.trim() || first.catalogHeadline;
     const description = combined ? lot.description : lot.description?.trim() || first.catalogDescription;
+    // the formatting belongs to whichever text is published: the lot's own, or the book's draft
+    const descriptionFormat =
+      combined || lot.description?.trim() ? readTextFormat(lot.textFormat).description : readTextFormat(first.textFormat, ITEM_FORMAT_FIELDS).catalogDescription;
     const authors = new Set(items.map((it) => (it.author ?? "").trim()));
     const author = combined ? (authors.size === 1 ? [...authors][0]! : null) : lot.author;
     const condition = combined
@@ -173,6 +177,7 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
       lotNumber: lot.lotNumber,
       title: title ?? null,
       description: description ?? null,
+      descriptionFormat: descriptionFormat ?? null,
       author: author ?? null,
       condition: condition || null,
       price: money(lot.startingPrice),

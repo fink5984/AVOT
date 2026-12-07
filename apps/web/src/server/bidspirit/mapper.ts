@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { segmentsFor, trimSegments, type Segment } from "@/lib/rich-text";
+import { toHtml } from "./html";
 
 /*
  * AVOT's published form of a lot -> the Bidspirit fields. Pure: the input is what source.ts read, the output is the
@@ -25,6 +27,8 @@ export interface SourceLot {
   lotNumber: number;
   title: string | null;
   description: string | null;
+  /** bold / underline of the description, as AVOT keeps it */
+  descriptionFormat?: Segment[] | null;
   author: string | null;
   condition: string | null;
   /** USD, "150.00" */
@@ -65,7 +69,7 @@ export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
 /** AVOT keeps lot prices in USD */
 export const AVOT_CURRENCY = "USD";
 
-/** Plain text only: how Bidspirit shows HTML or Markdown is unverified, so no markup is ever sent. */
+/** one-line fields are sent as plain text; the description and condition as HTML (html.ts) */
 export const plain = (s: string | null | undefined) => (s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
 
 export const priceValue = (price: string | null) => (price === null ? "" : String(Number(price)));
@@ -81,13 +85,13 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   const fields: Record<string, string> = {
     itemIndex: String(s.lotNumber),
     mainLangName: plain(s.title),
-    mainLangDesc: plain(s.description),
+    mainLangDesc: toHtml(trimSegments(segmentsFor(s.description, s.descriptionFormat))),
     mainLangAuthor: plain(s.author),
     startPrice: priceValue(s.price),
     currency: AVOT_CURRENCY,
     internalCatalogNumber: s.members.map((m) => m.inventoryNumber).join(" "),
   };
-  if (o.sendCondition) fields.mainLangConditionReport = plain(s.condition);
+  if (o.sendCondition) fields.mainLangConditionReport = toHtml([{ t: plain(s.condition) }]);
   // no match: the category on the platform is left alone
   if (categoryId) fields.categoryId = categoryId;
   return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags };

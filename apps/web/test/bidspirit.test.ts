@@ -7,7 +7,8 @@ import { diffPayload } from "@/server/bidspirit/diff";
 import { toUploadJpeg } from "@/server/bidspirit/images";
 import { mapLot, payloadHash, type SourceLot } from "@/server/bidspirit/mapper";
 import { memoryStore, MOCK_MFA_CODE, mockTransport } from "@/server/bidspirit/mock";
-import { remoteChanges, verifyLot } from "@/server/bidspirit/verify";
+import { htmlToText } from "@/server/bidspirit/html";
+import { remoteChanges, sameValue, verifyLot } from "@/server/bidspirit/verify";
 
 const source: SourceLot = {
   lotId: "l1",
@@ -30,7 +31,7 @@ const map = (s: SourceLot) => mapLot(s, { sendCondition: true, categoryIds: new 
 describe("bidspirit mapping and diff", () => {
   it("maps plain text, whole prices and a category matched by name", () => {
     const p = map(source);
-    expect(p.fields).toMatchObject({ itemIndex: "57", mainLangName: "ספר", mainLangDesc: 'שורה ראשונה\nשורה "שנייה"', mainLangAuthor: "", startPrice: "150", currency: "USD", categoryId: "8", internalCatalogNumber: "10000001" });
+    expect(p.fields).toMatchObject({ itemIndex: "57", mainLangName: "ספר", mainLangDesc: 'שורה ראשונה<br />שורה "שנייה"', mainLangAuthor: "", startPrice: "150", currency: "USD", categoryId: "8", internalCatalogNumber: "10000001" });
     expect(mapLot(source, { sendCondition: false, categoryIds: new Map() }).fields).not.toHaveProperty("categoryId");
   });
 
@@ -47,6 +48,22 @@ describe("bidspirit mapping and diff", () => {
     const replaced = diffPayload(before, map({ ...source, images: [source.images[0]!, { ...source.images[1]!, fingerprint: "z" }] }));
     expect(replaced.images).toMatchObject({ replaced: ["2"], added: [], removed: [], reordered: false });
     expect(diffPayload(before, before).any).toBe(false);
+  });
+});
+
+describe("bidspirit long texts are HTML", () => {
+  it("sends line breaks, bold and underline as markup, and escapes what is only text", () => {
+    const p = map({ ...source, description: "כותרת <ו> & עוד\nשורה", descriptionFormat: [{ t: "כותרת", b: true }, { t: " <ו> & " }, { t: "עוד", u: true }, { t: "\nשורה" }] });
+    expect(p.fields.mainLangDesc).toBe("<b>כותרת</b> &lt;ו&gt; &amp; <u>עוד</u><br />שורה");
+  });
+
+  it("compares what a reader sees, not how the server re-wrote it", () => {
+    const sent = '<b>כותרת</b> "א"<br />שורה שנייה';
+    expect(sameValue("mainLangDesc", sent, "<div>\n  <strong>כותרת</strong> &quot;א&quot;\n  <br>\n  שורה שנייה\n</div>")).toBe(true);
+    // a lost line break or a lost bold is a real difference
+    expect(sameValue("mainLangDesc", sent, '<b>כותרת</b> "א" שורה שנייה')).toBe(false);
+    expect(sameValue("mainLangDesc", sent, 'כותרת "א"<br />שורה שנייה')).toBe(false);
+    expect(htmlToText("<p><br /></p> \n<p>א&nbsp;ב</p>")).toBe("א ב");
   });
 });
 

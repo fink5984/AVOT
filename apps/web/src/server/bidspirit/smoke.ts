@@ -4,6 +4,7 @@ import type { PlatformConnection } from "@prisma/client";
 import { INTERNAL, OFFICIAL } from "./client";
 import { environmentOf, platformFor, recordVerified, writeBlockers, OPERATION_LABEL } from "./connection";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
+import { toHtml } from "./html";
 import { toUploadJpeg } from "./images";
 import { AVOT_CURRENCY, type LotPayload, type PictureRef } from "./mapper";
 import { OPERATIONS, PlatformError, type Operation, type RemoteLot, type SalesPlatform } from "./platform";
@@ -98,7 +99,7 @@ function testPayload(number: number, title: string, description: string, price: 
     lotId: `smoke-${number}`,
     lotNumber: number,
     title,
-    fields: { itemIndex: String(number), mainLangName: title, mainLangDesc: description, startPrice: price, currency: AVOT_CURRENCY, internalCatalogNumber: `AVOT-TEST-${number}` },
+    fields: { itemIndex: String(number), mainLangName: title, mainLangDesc: toHtml([{ t: description }]), startPrice: price, currency: AVOT_CURRENCY, internalCatalogNumber: `AVOT-TEST-${number}` },
     images: pictures.map(picture),
     members: [],
     tags: [],
@@ -199,11 +200,27 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
     });
 
     const index = o.index ?? 9001;
-    await attempt("מספרי הניסוי פנויים", async () => {
+    // a test lot this trial made earlier (an interrupted or failed run) is continued, not duplicated
+    const earlier = new Map<number, RemoteLot>();
+    await attempt("מספרי הניסוי", async () => {
       const taken = lots.filter((l) => [String(index), String(index + 1)].includes(l.itemIndex));
-      if (taken.length) throw new Error(`כבר קיימים פריטים במספרים ${taken.map((l) => l.itemIndex).join(", ")}. בחרו --index אחר.`);
-      return { value: true, detail: `${index}, ${index + 1}` };
+      const foreign = taken.filter((l) => l.fields.internalCatalogNumber !== `AVOT-TEST-${l.itemIndex}`);
+      if (foreign.length) throw new Error(`כבר קיימים פריטים במספרים ${foreign.map((l) => l.itemIndex).join(", ")} שלא נוצרו בניסוי. בחרו --index אחר.`);
+      for (const l of taken) earlier.set(Number(l.itemIndex), l);
+      return { value: true, detail: taken.length ? `ממשיכים את פריטי הניסוי הקיימים: ${taken.map((l) => l.itemIndex).join(", ")}` : `${index}, ${index + 1} פנויים` };
     });
+    /** the memory of an earlier run's lot: its pictures were uploaded in the order of their names */
+    const resume = async (number: number, pictures: string[]) => {
+      const memory = memoryState();
+      const lot = earlier.get(number);
+      if (lot) {
+        memory.state.externalId = lot.id;
+        for (const [position, name] of [...(lot.images ?? [])].sort().slice(0, pictures.length).entries()) {
+          memory.state.images.push(await memory.store.addImage({ sourceKey: pictures[position]!, fingerprint: "1", inventoryItemId: null, contentHash: null, position, isMain: position === 0, uploadedFile: null, attachBefore: null, remoteName: name, status: "ATTACHED" }));
+        }
+      }
+      return memory;
+    };
 
     const bytes = new Map<string, Buffer>();
     for (const [i, key] of ["1", "2", "3", "4", "5", "6"].entries()) bytes.set(key, await toUploadJpeg(await testPicture(key, i === 1), 0));
@@ -229,21 +246,21 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       return r;
     };
 
-    const a = memoryState();
+    const a = await resume(index, ["1", "2", "3"]);
     const lotA = testPayload(index, "AVOT TEST - פריט ניסיון (למחוק)", 'שורה ראשונה.\nשורה שנייה עם "מירכאות", מקף־עברי ו-100% תווים & <סוגריים>.', "11", ["1", "2", "3"]);
-    const first = await attempt("יצירת פריט ניסיון עם 3 תמונות", async () => {
+    const first = await attempt("פריט ניסיון עם 3 תמונות", async () => {
       const r = done(await run(platform, lotA, a));
       report.testLots.push({ number: index, id: r.externalId });
-      return { value: r, detail: `מזהה ${r.externalId}; סדר 1,2,3 אומת`, ops: ["createLot", "getLot", "getCatalog", "uploadImage", "attachImage"] };
+      return { value: r, detail: `מזהה ${r.externalId}; סדר 1,2,3 אומת`, ops: r.action === "CREATE" ? ["createLot", "getLot", "getCatalog", "uploadImage", "attachImage"] : ["getLot", "getCatalog"] };
     });
-    step("בדיקה בעין", null, "פתחו את הפריט בביטספיריט: תמונה 2 צריכה להיות ישרה (UP למטה), והתיאור בשתי שורות עם כל התווים");
+    step("בדיקה בעין", null, `פתחו בביטספיריט: בפריט ${index} תמונה 2 ישרה (UP למטה) והתיאור בשורות נפרדות; בפריט ${index + 1} המילים "שלושה ספרים" מודגשות`);
 
     await attempt("שינוי סדר התמונות", async () => {
       done(await run(platform, { ...lotA, images: ["3", "1", "2"].map(picture) }, a));
       return { value: true, detail: "3,1,2 אומת", ops: ["orderImages"] };
     });
     await attempt("עדכון מחיר ותיאור", async () => {
-      const changed = { ...lotA, images: ["3", "1", "2"].map(picture), fields: { ...lotA.fields, startPrice: "22", mainLangDesc: "תיאור מעודכן של פריט הניסיון." } };
+      const changed = { ...lotA, images: ["3", "1", "2"].map(picture), fields: { ...lotA.fields, startPrice: "22", mainLangDesc: toHtml([{ t: "תיאור מעודכן של פריט הניסיון.\nעם שורה שנייה." }]) } };
       const r = done(await run(platform, changed, a));
       if (r.externalId !== first.externalId) throw new Error("נוצר פריט חדש במקום עדכון");
       const same = (await platform.listLots(sale.id)).filter((l) => l.itemIndex === String(index));
@@ -251,8 +268,10 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       return { value: true, detail: "אותו מזהה, בלי כפילות", ops: ["updateLot"] };
     });
 
-    const b = memoryState();
-    const lotB = testPayload(index + 1, "AVOT TEST - לוט משולב (למחוק)", "שלושה ספרים בלוט אחד.\nספר א, ספר ב, ספר ג.", "33", ["1", "2", "3", "4", "5", "6"]);
+    const b = await resume(index + 1, ["1", "2", "3", "4", "5", "6"]);
+    const lotB = testPayload(index + 1, "AVOT TEST - לוט משולב (למחוק)", "", "33", ["1", "2", "3", "4", "5", "6"]);
+    // line breaks and bold, the way a catalog description is written
+    lotB.fields.mainLangDesc = toHtml([{ t: "שלושה ספרים", b: true }, { t: " בלוט אחד.\nספר א, ספר ב, ספר ג." }]);
     await attempt("לוט משולב עם כשל באמצע וחידוש", async () => {
       let attached = 0;
       // the third attach happens on the server and its answer is "lost"
@@ -263,17 +282,20 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
           return names;
         },
       });
-      await run(flaky, lotB, b).then(
-        () => Promise.reject(new Error("הכשל המבוקר לא קרה")),
-        (err) => {
-          if (!(err instanceof PlatformError)) throw err;
-        },
-      );
+      // on a lot an earlier run already filled there is nothing left to interrupt
+      if (!earlier.has(index + 1)) {
+        await run(flaky, lotB, b).then(
+          () => Promise.reject(new Error("הכשל המבוקר לא קרה")),
+          (err) => {
+            if (!(err instanceof PlatformError)) throw err;
+          },
+        );
+      }
       const r = done(await run(platform, lotB, b));
       report.testLots.push({ number: index + 1, id: r.externalId });
       const lot = await platform.getLot(sale.id, r.externalId, String(index + 1));
       if (lot?.images?.length !== 6) throw new Error(`בפריט ${lot?.images?.length ?? "?"} תמונות במקום 6`);
-      return { value: true, detail: "6 תמונות, בלי כפילות" };
+      return { value: true, detail: "6 תמונות, בלי כפילות", ops: earlier.has(index + 1) ? [] : ["createLot", "uploadImage", "attachImage"] };
     });
 
     if (o.removeImage) {
