@@ -33,6 +33,8 @@ describe("bidspirit mapping and diff", () => {
     const p = map(source);
     expect(p.fields).toMatchObject({ itemIndex: "57", mainLangName: "ספר", mainLangDesc: 'שורה ראשונה<br />שורה "שנייה"', mainLangAuthor: "", startPrice: "150", currency: "USD", categoryId: "8", internalCatalogNumber: "10000001" });
     expect(mapLot(source, { sendCondition: false, categoryIds: new Map() }).fields).not.toHaveProperty("categoryId");
+    // a combined lot carries every book's inventory number
+    expect(map({ ...source, members: [...source.members, { itemId: "i2", inventoryNumber: "10000002", title: "ב" }] }).fields.internalCatalogNumber).toBe("10000001, 10000002");
   });
 
   it("the hash changes only with what is sent", () => {

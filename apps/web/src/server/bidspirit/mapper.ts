@@ -89,7 +89,8 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
     mainLangAuthor: plain(s.author),
     startPrice: priceValue(s.price),
     currency: AVOT_CURRENCY,
-    internalCatalogNumber: s.members.map((m) => m.inventoryNumber).join(" "),
+    // every book of a combined lot: it says which books to pull from the warehouse
+    internalCatalogNumber: s.members.map((m) => m.inventoryNumber).join(", "),
   };
   if (o.sendCondition) fields.mainLangConditionReport = toHtml([{ t: plain(s.condition) }]);
   // no match: the category on the platform is left alone
