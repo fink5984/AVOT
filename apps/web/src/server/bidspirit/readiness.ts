@@ -75,7 +75,6 @@ export function lotIssues(lot: LoadedLot, all: LoadedLot[], ctx: ReadinessContex
     if (b.openConsignorRequest) add("PENDING_CHANGES", named(b.inventoryNumber, "שינוי שהציע המפקיד ממתין להחלטה"), { href: bookHref(b.itemId) });
     if (!b.photos.ready) add("PHOTOGRAPHY", named(b.inventoryNumber, b.photos.reason ?? "הצילום לא הושלם"), { href: bookHref(b.itemId) });
     if (b.aiStatus === "QUEUED" || b.aiStatus === "RUNNING") add("AI", named(b.inventoryNumber, "ניתוח AI פעיל כרגע"), { href: bookHref(b.itemId) });
-    else if (!b.aiCompletedAt) add("AI", named(b.inventoryNumber, "הספר לא עבר ניתוח AI ראשוני"), { href: bookHref(b.itemId) });
     if (!b.consignorId) add("CONSIGNOR", named(b.inventoryNumber, "לספר לא משויך מפקיד"), { href: `/inventory/${b.itemId}` });
   }
   if (f.combined) {

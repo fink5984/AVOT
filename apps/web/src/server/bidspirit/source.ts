@@ -41,7 +41,6 @@ export interface LotFacts {
     inventoryNumber: string;
     reviewStatus: string;
     aiStatus: string;
-    aiCompletedAt: Date | null;
     consignorId: string | null;
     photos: PhotoReadiness;
     openConsignorRequest: boolean;
@@ -197,7 +196,6 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
         inventoryNumber: it.inventoryNumber,
         reviewStatus: it.reviewStatus,
         aiStatus: it.aiStatus,
-        aiCompletedAt: it.aiCompletedAt,
         consignorId: it.consignorId,
         photos: photoReady.get(it.id)!,
         openConsignorRequest: waiting.has(it.id),

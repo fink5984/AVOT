@@ -559,6 +559,17 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     expect((await sync(s)).status).toBe("SUCCEEDED");
   });
 
+  it("an approved book needs no AI analysis; one that is being analysed waits", async () => {
+    const s = await fresh("bs-noai", 1, 2);
+    const lot = await db.lot.findFirstOrThrow({ where: { catalogId: s.catalog.id } });
+    await db.inventoryItem.update({ where: { id: lot.inventoryItemId }, data: { aiStatus: "NOT_RUN", aiCompletedAt: null } });
+    expect((await catalogOverview(s.org.admin, s.catalog.id)).lots[0]).toMatchObject({ state: "READY", issues: [] });
+    await db.inventoryItem.update({ where: { id: lot.inventoryItemId }, data: { aiStatus: "RUNNING" } });
+    expect((await notReady(s)).issues!.map((i) => i.type)).toEqual(["AI"]);
+    await db.inventoryItem.update({ where: { id: lot.inventoryItemId }, data: { aiStatus: "NOT_RUN" } });
+    expect((await sync(s)).status).toBe("SUCCEEDED");
+  });
+
   it("a published sale needs approval; a new sale can be created and linked", async () => {
     const s = await setup("bs-sale");
     await readyLot(s.org.admin, s.catalog.id, "ספר");
