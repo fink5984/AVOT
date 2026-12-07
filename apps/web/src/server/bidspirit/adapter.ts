@@ -1,5 +1,5 @@
 import { BidspiritClient, INTERNAL, OFFICIAL } from "./client";
-import { PlatformError, type NewSaleInput, type Operation, type RemoteCategory, type RemoteLot, type RemoteSale, type SalesPlatform } from "./platform";
+import { currencyCode, currencySign, PlatformError, type NewSaleInput, type Operation, type RemoteCategory, type RemoteLot, type RemoteSale, type SalesPlatform } from "./platform";
 
 /*
  * Bidspirit's answers into the platform shapes. The reference documents only some of the internal API's answers, so
@@ -40,7 +40,7 @@ export function parseSale(raw: unknown): RemoteSale | null {
     id,
     number: text(raw.number),
     name: text(raw.name) ?? text(raw.mainLangName),
-    currency: text(raw.currency),
+    currency: text(raw.currency) ? currencyCode(text(raw.currency)!) : null,
     published: typeof raw.published === "boolean" ? raw.published : null,
     state: text(raw.state),
     date: text(raw.date) ?? (days ? text(days.date) : null),
@@ -59,6 +59,22 @@ export function flattenFields(raw: Rec): { values: Record<string, string>; dropp
   }
   return { values, dropped };
 }
+
+/** what the admin console sends along with a lot (taken from a flow that created lots on the real server) */
+const LOT_TARGET = { catalogType: "AUCTION", categoryToUpdateType: "auction" };
+const NEW_LOT = {
+  newLot: "true",
+  isHidden: "false",
+  viewOnly: "false",
+  removedFromAuction: "false",
+  hiddenInPortal: "false",
+  largeDisplay: "false",
+  isGem: "false",
+  workInProgress: "false",
+  eroticContent: "false",
+  criminalContent: "false",
+  tags: "",
+};
 
 export class BidspiritAdapter implements SalesPlatform {
   constructor(readonly client: BidspiritClient) {}
@@ -117,7 +133,10 @@ export class BidspiritAdapter implements SalesPlatform {
 
   async saveLot(saleId: string, values: Record<string, string>, existing: RemoteLot | null): Promise<string> {
     const base = existing ? flattenFields(existing.fields).values : {};
-    const form: Record<string, string> = { ...base, ...values, auctionId: saleId };
+    const form: Record<string, string> = { ...(existing ? base : NEW_LOT), ...LOT_TARGET, ...values, auctionId: saleId };
+    if (values.currency) form.currency = currencySign(values.currency);
+    // never "new" on an update, whatever the lot read back happens to carry
+    if (existing) delete form.newLot;
     if (existing) form.id = existing.id;
     else delete form.id;
     const r = await this.client.internal(INTERNAL.saveLot, form);

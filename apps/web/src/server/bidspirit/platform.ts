@@ -49,6 +49,12 @@ export interface RemoteCategory {
   name: string;
 }
 
+const CURRENCY_SIGNS: Record<string, string> = { $: "USD", "₪": "ILS", "€": "EUR", "£": "GBP" };
+
+/** Bidspirit writes a currency as its sign ("$", seen on the real server); everything inside AVOT uses the code */
+export const currencyCode = (v: string) => CURRENCY_SIGNS[v.trim()] ?? v.trim().toUpperCase();
+export const currencySign = (code: string) => Object.entries(CURRENCY_SIGNS).find(([, c]) => c === code)?.[0] ?? code;
+
 export interface NewSaleInput {
   name: string;
   number: string;

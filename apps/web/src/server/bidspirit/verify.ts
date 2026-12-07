@@ -1,5 +1,5 @@
 import { fieldLabel, type LotPayload } from "./mapper";
-import type { RemoteLot } from "./platform";
+import { currencyCode, type RemoteLot } from "./platform";
 
 /*
  * Verification by reading back. A successful HTTP answer is not a synchronized lot: a lot counts as synchronized only
@@ -32,7 +32,7 @@ export function normalizeValue(field: string, v: unknown): string {
   if (v === null || v === undefined) return "";
   let s = String(v);
   if (NUMERIC.has(field) && s.trim() !== "" && Number.isFinite(Number(s))) return String(Number(s));
-  if (field === "currency") return s.trim().toUpperCase();
+  if (field === "currency") return currencyCode(s);
   s = s
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/&quot;/g, '"')

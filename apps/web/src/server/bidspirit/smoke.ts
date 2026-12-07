@@ -1,7 +1,7 @@
 import "server-only";
 import sharp from "sharp";
 import type { PlatformConnection } from "@prisma/client";
-import { OFFICIAL } from "./client";
+import { INTERNAL, OFFICIAL } from "./client";
 import { environmentOf, platformFor, recordVerified, writeBlockers, OPERATION_LABEL } from "./connection";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { toUploadJpeg } from "./images";
@@ -136,7 +136,8 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
   });
 
   try {
-    await attempt("התחברות", async () => ({ value: await client.login(), ops: ["login"] }));
+    // an admin read proves the sign-in; a verified one is reused, so no new code is asked
+    await attempt("התחברות", async () => ({ value: await client.internal(INTERNAL.getAll), ops: ["login"] }));
     if (client.hasToken) await attempt("API רשמי: whoami", async () => ({ value: await client.official(OFFICIAL.whoami) }));
     await attempt("רשימת מכירות", async () => {
       const sales = await platform.listSales();

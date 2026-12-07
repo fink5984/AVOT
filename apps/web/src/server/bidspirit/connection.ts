@@ -11,7 +11,7 @@ import { decryptSecret, encryptSecret } from "../crypto";
 import type { UserPrincipal } from "../auth/principal";
 import { assertHouse, canSeeHouse } from "../auth/houses";
 import { BidspiritAdapter } from "./adapter";
-import { BidspiritClient, DEFAULT_CLIENT_VERSION, OFFICIAL, type Transport } from "./client";
+import { BidspiritClient, DEFAULT_CLIENT_VERSION, INTERNAL, OFFICIAL, type SessionState, type Transport } from "./client";
 import { fileStore, freshState, mockTransport, type MockFault, type MockStore } from "./mock";
 import { PlatformError, type Operation } from "./platform";
 
@@ -155,12 +155,13 @@ export function platformFor(c: PlatformConnection, o: BuildOptions) {
   // after a refused password nothing logs in by itself: repeated attempts could lock the account
   if (!mock && !o.interactive && c.status === "AUTH_FAILED") throw new PlatformError("auth", "ההתחברות נכשלה. יש לבדוק את החיבור בהגדרות לפני ניסיון נוסף.", { operation: "login" });
   const secrets: Secrets = mock ? { user: "mock@avot.local", password: "mock", token: "mock-token" } : secretsOf(c);
-  let cookie: string | null = null;
+  let session: SessionState | null = null;
   if (c.sessionEnc) {
     try {
-      cookie = decryptSecret(c.sessionEnc);
+      const stored = JSON.parse(decryptSecret(c.sessionEnc)) as Partial<SessionState>;
+      if (stored.cookies && stored.localId && stored.clientVersion) session = stored as SessionState;
     } catch {
-      cookie = null;
+      session = null;
     }
   }
   const client = new BidspiritClient({
@@ -173,10 +174,10 @@ export function platformFor(c: PlatformConnection, o: BuildOptions) {
     clientVersion: settingsOf(c).clientVersion,
     localId: `avot-${c.id}`,
     session: {
-      get: () => cookie,
+      get: () => session,
       set: async (value) => {
-        cookie = value;
-        await db.platformConnection.update({ where: { id: c.id }, data: { sessionEnc: value ? encryptSecret(value) : null } });
+        session = value;
+        await db.platformConnection.update({ where: { id: c.id }, data: { sessionEnc: value ? encryptSecret(JSON.stringify(value)) : null } });
       },
     },
     minIntervalMs: mock ? 0 : 500,
@@ -280,16 +281,17 @@ async function connectionOrThrow(user: UserPrincipal, houseId: string) {
   return { house, c };
 }
 
-/** Log in and read the list of sales: reads only. */
+/** Read the list of sales (signing in if needed): reads only. A verified sign-in is reused, so no new code is asked. */
 export async function testConnection(user: UserPrincipal, houseId: string) {
   const { house, c } = await connectionOrThrow(user, houseId);
   let patch: { status: string; statusMessage: string | null; accountLabel?: string | null };
   try {
     const { client, platform } = platformFor(c, { writes: false, interactive: true });
-    const { account } = await client.login();
     if (client.hasToken) await client.official(OFFICIAL.whoami);
+    // the sales through the admin account itself, so a token alone never hides a broken sign-in
+    await client.internal(INTERNAL.getAll);
     const sales = await platform.listSales();
-    patch = { status: "OK", statusMessage: `החיבור תקין. ${sales.length} מכירות בחשבון.`, accountLabel: account };
+    patch = { status: "OK", statusMessage: `החיבור תקין. ${sales.length} מכירות בחשבון.`, ...(client.account ? { accountLabel: client.account } : {}) };
   } catch (err) {
     if (!(err instanceof PlatformError)) throw err;
     patch = { status: STATUS_OF[err.kind] ?? "ERROR", statusMessage: err.message };
@@ -299,7 +301,22 @@ export async function testConnection(user: UserPrincipal, houseId: string) {
   return connectionDto(saved, house);
 }
 
-export const mfaSchema = z.object({ code: z.string().trim().regex(/^[0-9]{4,10}$/, "הקוד הוא ספרות בלבד"), via: z.enum(["totp", "phone"]).default("totp") });
+export const mfaSchema = z.object({ code: z.string().trim().regex(/^[0-9]{4,10}$/, "הקוד הוא ספרות בלבד"), via: z.enum(["totp", "phone"]).default("phone") });
+
+/** "שליחת קוד לטלפון": only on a person's click, and only while a code is awaited. */
+export async function sendMfaCode(user: UserPrincipal, houseId: string) {
+  const { house, c } = await connectionOrThrow(user, houseId);
+  if (c.status !== "MFA_REQUIRED") throw new AppError("CONFLICT", "אין כרגע המתנה לקוד. לחצו קודם על \"בדיקת חיבור\".");
+  try {
+    await platformFor(c, { writes: false, interactive: true }).client.sendMfaCode();
+  } catch (err) {
+    if (!(err instanceof PlatformError)) throw err;
+    throw new AppError("CONFLICT", err.message);
+  }
+  const saved = await db.platformConnection.update({ where: { id: c.id }, data: { statusMessage: "קוד נשלח לטלפון. הזינו אותו כאן.", checkedAt: new Date() } });
+  await audit(user, { action: "bidspirit.mfa_code_sent", entityType: "settings", entityId: c.id });
+  return connectionDto(saved, house);
+}
 
 export async function submitMfa(user: UserPrincipal, houseId: string, input: z.infer<typeof mfaSchema>) {
   const { house, c } = await connectionOrThrow(user, houseId);

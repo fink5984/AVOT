@@ -32,18 +32,18 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [form, setForm] = useState(() => formOf(initial));
   const [code, setCode] = useState("");
-  const [via, setVia] = useState<"totp" | "phone">("totp");
+  const [via, setVia] = useState<"totp" | "phone">("phone");
   const [confirm, setConfirm] = useState("");
   const url = `/api/integrations/bidspirit/connections/${c.houseId}`;
   const real = form.mode !== "MOCK";
 
-  async function run(key: string, fn: () => Promise<ConnectionDto>, done?: (c: ConnectionDto) => string) {
+  async function run(key: string, fn: () => Promise<ConnectionDto>, done?: (c: ConnectionDto) => string, failed?: (c: ConnectionDto) => boolean) {
     setBusy(key);
     try {
       const next = await fn();
       setC(next);
       setForm(formOf(next));
-      if (done) toast.success(done(next));
+      if (done) toast[failed?.(next) ? "warning" : "success"](done(next));
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -117,11 +117,6 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
               </Select>
             )}
           </Field>
-          {real && (
-            <Field label="גרסת הממשק של ביטספיריט" hint="לעדכן רק אם מופיעה הודעה שהגרסה התעדכנה">
-              {(p) => <Input {...p} dir="ltr" value={form.settings.clientVersion} onChange={(e) => setForm({ ...form, settings: { ...form.settings, clientVersion: e.target.value } })} />}
-            </Field>
-          )}
           <Checkbox label="תמונת השער המעוצבת ראשונה" checked={form.settings.includeCover} onChange={(e) => setForm({ ...form, settings: { ...form.settings, includeCover: e.target.checked } })} />
           <Checkbox label="לשלוח את שדה המצב בנפרד" checked={form.settings.sendCondition} onChange={(e) => setForm({ ...form, settings: { ...form.settings, sendCondition: e.target.checked } })} />
         </fieldset>
@@ -131,7 +126,7 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
             שמירה
           </Button>
           {c.configured && (
-            <Button icon={<PlugZap />} loading={busy === "test"} onClick={() => run("test", () => api<ConnectionDto>(`${url}/test`, { method: "POST", json: {} }), (n) => CONNECTION_STATUS_LABEL[n.status] ?? "נבדק")}>
+            <Button icon={<PlugZap />} loading={busy === "test"} onClick={() => run("test", () => api<ConnectionDto>(`${url}/test`, { method: "POST", json: {} }), (n) => CONNECTION_STATUS_LABEL[n.status] ?? "נבדק", (n) => n.status !== "OK")}>
               בדיקת חיבור
             </Button>
           )}
@@ -150,7 +145,12 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
         )}
 
         {c.status === "MFA_REQUIRED" && (
-          <div className="flex flex-wrap items-end gap-3 rounded-lg bg-warn-soft p-4">
+          <div className="flex flex-wrap items-end gap-3 rounded-lg bg-warn-soft p-4" data-testid="mfa-box">
+            {via === "phone" && (
+              <Button loading={busy === "send"} onClick={() => run("send", () => api<ConnectionDto>(`${url}/mfa/send`, { method: "POST", json: {} }), () => "הקוד נשלח לטלפון")}>
+                שליחת קוד לטלפון
+              </Button>
+            )}
             <Field label="קוד אימות דו-שלבי" className="w-48">
               {(p) => <Input {...p} dir="ltr" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} />}
             </Field>

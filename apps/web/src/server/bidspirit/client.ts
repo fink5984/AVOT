@@ -6,6 +6,10 @@ import { PlatformError, type Operation } from "./platform";
  *             admin interface's code: names are exact, most answer shapes are unverified);
  *   official  <base>/api/thirdparty/v1/server/<path>.api with a Bearer token (documented; must be enabled by support).
  *
+ * Signing in follows the admin console itself (checked against the real server): open the console page for a session
+ * cookie, read the public settings for the device id and current client version, then sign in. An account with two-step
+ * verification then answers "mfaSessionExpired", and every admin call says SESSION_ENDED until the code is entered.
+ *
  * Only the paths listed here can be requested. Writes are refused unless the caller was built with writes allowed.
  * Passwords, tokens, cookies and request bodies are never logged and never part of an error message.
  */
@@ -19,7 +23,9 @@ interface Endpoint {
 }
 
 export const INTERNAL = {
+  settings: { path: "/system/settings/getPublicSettings", write: false, op: "login" },
   login: { path: "/admin/system/sessions/create", write: false, op: "login" },
+  sendCode: { path: "/admin/system/sessions/mfa/sendMfaCodeToAdmin", write: false, op: "login" },
   check: { path: "/admin/system/sessions/check", write: false, op: "login" },
   totp: { path: "/admin/system/sessions/mfa/checkAdminTotpMfaCode", write: false, op: "login" },
   phoneCode: { path: "/admin/system/sessions/mfa/checkAdminPhoneMfaCode", write: false, op: "login" },
@@ -43,9 +49,16 @@ export const OFFICIAL = {
   saveAuction: { path: "auctions/saveAuction", write: true, op: "createSale" },
 } as const satisfies Record<string, Endpoint>;
 
+/** the sign-in as a browser would keep it */
+export interface SessionState {
+  cookies: Record<string, string>;
+  localId: string;
+  clientVersion: string;
+}
+
 export interface SessionStore {
-  get(): string | null;
-  set(cookie: string | null): void | Promise<void>;
+  get(): SessionState | null;
+  set(state: SessionState | null): void | Promise<void>;
 }
 
 export interface ClientOptions {
@@ -67,11 +80,28 @@ export const DEFAULT_CLIENT_VERSION = "3.5.3662";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function cookiesOf(res: Response): string | null {
+export const CONSOLE_PATH = "/html/adminConsole/";
+const SESSION_COOKIE = "JSESSIONID";
+
+/** the answer's cookies on top of the ones we hold; null = nothing changed */
+function mergeCookies(current: Record<string, string>, res: Response): Record<string, string> | null {
   const headers = res.headers as Headers & { getSetCookie?: () => string[] };
   const all = headers.getSetCookie?.() ?? (res.headers.get("set-cookie") ? [res.headers.get("set-cookie")!] : []);
-  const pairs = all.map((c) => c.split(";")[0]!.trim()).filter(Boolean);
-  return pairs.length ? pairs.join("; ") : null;
+  let changed = false;
+  const next = { ...current };
+  for (const line of all) {
+    const pair = line.split(";")[0]!;
+    const eq = pair.indexOf("=");
+    if (eq < 1) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    const gone = !value || /max-age=0(;|$)/i.test(line);
+    if (gone ? !(name in next) : next[name] === value) continue;
+    changed = true;
+    if (gone) delete next[name];
+    else next[name] = value;
+  }
+  return changed ? next : null;
 }
 
 export class BidspiritClient {
@@ -136,10 +166,61 @@ export class BidspiritClient {
     return u.toString();
   }
 
-  private form(e: Endpoint, params: Record<string, string>) {
-    const body = new URLSearchParams({ ...params, localId: this.o.localId, clientVersion: this.o.clientVersion }).toString();
-    const cookie = this.o.session.get();
-    return this.send(e, this.url(e.path), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8", ...(cookie ? { cookie } : {}) }, body });
+  private state(): SessionState {
+    return this.o.session.get() ?? { cookies: {}, localId: this.o.localId, clientVersion: this.o.clientVersion };
+  }
+
+  private hasSession() {
+    return !!this.o.session.get() && Object.keys(this.state().cookies).length > 0;
+  }
+
+  /** the headers the admin console itself sends (the client names itself honestly) */
+  private headers(extra: Record<string, string> = {}) {
+    const base = this.o.baseUrl.replace(/\/$/, "");
+    const cookie = Object.entries(this.state().cookies).map(([k, v]) => `${k}=${v}`).join("; ");
+    return { "x-requested-with": "XMLHttpRequest", origin: base, referer: `${base}${CONSOLE_PATH}`, "user-agent": "AVOT-Studio", ...(cookie ? { cookie } : {}), ...extra };
+  }
+
+  private async keep(res: Response) {
+    const state = this.state();
+    const cookies = mergeCookies(state.cookies, res);
+    if (cookies) await this.o.session.set({ ...state, cookies });
+  }
+
+  private async form(e: Endpoint, params: Record<string, string>) {
+    const { localId, clientVersion } = this.state();
+    const body = new URLSearchParams({ ...params, localId, clientVersion }).toString();
+    const sent = await this.send(e, this.url(e.path), { method: "POST", headers: this.headers({ "content-type": "application/x-www-form-urlencoded; charset=utf-8" }), body });
+    await this.keep(sent.res);
+    return sent;
+  }
+
+  /** the console page: only its session cookie matters */
+  private async openConsole() {
+    const res = await this.slot(async () => {
+      try {
+        return await this.o.transport(`${this.o.baseUrl.replace(/\/$/, "")}${CONSOLE_PATH}`, { method: "GET", headers: this.headers(), signal: AbortSignal.timeout(this.o.timeoutMs ?? 60_000) });
+      } catch {
+        throw new PlatformError("temporary", "אין תקשורת עם ביטספיריט", { operation: "login" });
+      }
+    });
+    if (res.status >= 500) throw new PlatformError("temporary", `תקלה בשרת ביטספיריט (${res.status})`, { operation: "login" });
+    await this.keep(res);
+  }
+
+  /** the device id the server gives the console, and the client version it expects now */
+  private async readSettings() {
+    const e = INTERNAL.settings;
+    const sent = await this.send(e, this.url(e.path, { sessionType: "ADMIN" }), { method: "GET", headers: this.headers() });
+    await this.keep(sent.res);
+    const r = this.unwrap(e, sent.body);
+    if (!isRecord(r)) return;
+    const state = this.state();
+    await this.o.session.set({
+      ...state,
+      localId: typeof r.localId === "string" && r.localId ? r.localId : state.localId,
+      clientVersion: typeof r.version === "string" && /^[0-9.]{1,20}$/.test(r.version) ? r.version : state.clientVersion,
+    });
   }
 
   /** Unwraps { response } and turns the platform's errorType into ours. */
@@ -160,22 +241,39 @@ export class BidspiritClient {
   /** a message of the platform, with anything that is ours and secret removed */
   private safeText(v: unknown) {
     let s = String(v ?? "").slice(0, 300);
-    for (const secret of [this.o.password, this.o.token, this.o.session.get()]) if (secret) s = s.split(secret).join("***");
+    for (const secret of [this.o.password, this.o.token, ...Object.values(this.o.session.get()?.cookies ?? {})]) if (secret) s = s.split(secret).join("***");
     return s;
   }
 
+  /** the signed-in person's name, from the last sign-in */
+  account: string | null = null;
+
+  /** A fresh sign-in. Throws "mfa" (with the pending session kept) when a verification code is still needed. */
   async login(): Promise<{ account: string | null }> {
     if (!this.o.user || !this.o.password) throw new PlatformError("auth", "לא הוגדרו פרטי התחברות לביטספיריט", { operation: "login" });
-    await this.o.session.set(null);
+    // what identifies this device stays, as in a browser; the old session does not
+    const { [SESSION_COOKIE]: _old, ...device } = this.state().cookies;
+    await this.o.session.set({ ...this.state(), cookies: device });
+    await this.openConsole();
+    await this.readSettings();
     const e = INTERNAL.login;
-    const { res, body } = await this.form(e, { user: this.o.user, password: this.o.password, systemPassword: "", remember: "false" });
+    const { body } = await this.form(e, { user: this.o.user, password: this.o.password, systemPassword: "", remember: "true" });
     const r = this.unwrap(e, body);
     if (r === null) throw new PlatformError("auth", "ביטספיריט דחה את שם המשתמש או הסיסמה", { operation: "login" });
-    const cookie = cookiesOf(res);
-    if (!cookie) throw new PlatformError("contract", "ההתחברות הצליחה אך לא התקבלה עוגיית סשן", { operation: "login" });
-    await this.o.session.set(cookie);
+    if (!Object.keys(this.state().cookies).length) throw new PlatformError("contract", "ההתחברות הצליחה אך לא התקבלה עוגיית סשן", { operation: "login" });
     const user = isRecord(r) && isRecord(r.user) ? r.user : null;
-    return { account: user ? String(user.name ?? user.email ?? "") || null : null };
+    this.account = user ? String(user.fullName ?? user.name ?? user.email ?? "") || null : null;
+    if (isRecord(r) && r.mfaSessionExpired === true) {
+      throw new PlatformError("mfa", user?.mfaDevice === "PHONE" ? "הסיסמה התקבלה. נדרש קוד אימות שנשלח לטלפון: לחצו \"שליחת קוד לטלפון\" והזינו אותו." : "הסיסמה התקבלה. נדרש קוד אימות דו-שלבי.", { operation: "login" });
+    }
+    return { account: this.account };
+  }
+
+  /** Asks Bidspirit to text the account holder a code. Only a person's click calls this. */
+  async sendMfaCode() {
+    const e = INTERNAL.sendCode;
+    const { body } = await this.form(e, { via: "sms", lang: "he" });
+    if (this.unwrap(e, body) === false) throw new PlatformError("rejected", "ביטספיריט לא שלח קוד", { operation: "login" });
   }
 
   async submitMfaCode(code: string, via: "totp" | "phone") {
@@ -187,43 +285,43 @@ export class BidspiritClient {
   }
 
   /**
-   * A call of the internal API. A session that ended is renewed once and the request repeated: the platform refused it
-   * before doing anything, so repeating cannot duplicate.
+   * Repeats a request that the platform refused BEFORE doing anything (ended session, newer client version), so it
+   * cannot duplicate.
    */
+  private async renewing<T>(call: () => Promise<T>): Promise<T> {
+    if (!this.hasSession()) await this.login();
+    try {
+      return await call();
+    } catch (err) {
+      if (!(err instanceof PlatformError) || !this.hasCredentials) throw err;
+      if (err.kind === "auth") await this.login();
+      else if (err.kind === "stale_client") await this.readSettings();
+      else throw err;
+      return call();
+    }
+  }
+
+  /** A call of the internal API. */
   async internal(e: Endpoint, params: Record<string, string> = {}): Promise<unknown> {
     this.guard(e);
-    if (!this.o.session.get()) await this.login();
-    try {
-      return this.unwrap(e, (await this.form(e, params)).body);
-    } catch (err) {
-      if (!(err instanceof PlatformError) || err.kind !== "auth" || !this.hasCredentials) throw err;
-      await this.login();
-      return this.unwrap(e, (await this.form(e, params)).body);
-    }
+    return this.renewing(async () => this.unwrap(e, (await this.form(e, params)).body));
   }
 
   /** The one request that is not a form: the file's bytes are the body. */
   async uploadBinary(fileName: string, bytes: Buffer): Promise<unknown> {
     const e = INTERNAL.upload;
     this.guard(e);
-    if (!this.o.session.get()) await this.login();
-    const call = async () => {
-      const cookie = this.o.session.get();
-      const { body } = await this.send(e, this.url(e.path, { fileName, localId: this.o.localId, clientVersion: this.o.clientVersion }), {
+    return this.renewing(async () => {
+      const sent = await this.send(e, this.url(e.path, { fileName, localId: this.state().localId }), {
         method: "POST",
-        headers: { "content-type": "application/octet-stream", ...(cookie ? { cookie } : {}) },
+        headers: this.headers({ "content-type": "application/octet-stream" }),
         body: new Uint8Array(bytes),
       });
+      await this.keep(sent.res);
+      const body = sent.body;
       // the reference shows both { response: { uploadedFile } } and, for the sibling upload, a bare { uploadedFile }
       return isRecord(body) && !("response" in body) && "uploadedFile" in body ? body : this.unwrap(e, body);
-    };
-    try {
-      return await call();
-    } catch (err) {
-      if (!(err instanceof PlatformError) || err.kind !== "auth" || !this.hasCredentials) throw err;
-      await this.login();
-      return call();
-    }
+    });
   }
 
   /* ───────────── official Server API ───────────── */

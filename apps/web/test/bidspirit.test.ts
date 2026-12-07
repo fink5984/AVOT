@@ -1,12 +1,12 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { BidspiritAdapter, flattenFields, parseLot } from "@/server/bidspirit/adapter";
-import { BidspiritClient, type Transport } from "@/server/bidspirit/client";
+import { BidspiritAdapter, flattenFields, parseLot, parseSale } from "@/server/bidspirit/adapter";
+import { BidspiritClient, INTERNAL, type SessionState, type Transport } from "@/server/bidspirit/client";
 import { normalizeBaseUrl } from "@/server/bidspirit/connection";
 import { diffPayload } from "@/server/bidspirit/diff";
 import { toUploadJpeg } from "@/server/bidspirit/images";
 import { mapLot, payloadHash, type SourceLot } from "@/server/bidspirit/mapper";
-import { memoryStore, mockTransport } from "@/server/bidspirit/mock";
+import { memoryStore, MOCK_MFA_CODE, mockTransport } from "@/server/bidspirit/mock";
 import { remoteChanges, verifyLot } from "@/server/bidspirit/verify";
 
 const source: SourceLot = {
@@ -76,10 +76,11 @@ describe("bidspirit verification", () => {
 });
 
 describe("bidspirit client", () => {
-  const client = (transport: Transport, writes: boolean) => {
-    let cookie: string | null = null;
-    return new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport, writes, user: "u", password: "top-secret", token: "t", clientVersion: "1", localId: "l", session: { get: () => cookie, set: (v) => void (cookie = v) } });
+  const memory = (initial: SessionState | null = null) => {
+    let state = initial;
+    return { get: () => state, set: (v: SessionState | null) => void (state = v) };
   };
+  const client = (transport: Transport, writes: boolean, session = memory()) => new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport, writes, user: "u", password: "top-secret", token: "t", clientVersion: "1", localId: "l", session });
 
   it("sends nothing that writes when writing is off", async () => {
     const store = memoryStore();
@@ -103,11 +104,46 @@ describe("bidspirit client", () => {
     const empty: Transport = async () => new Response("{}", { headers: { "set-cookie": "s=1" } });
     // a refused password is recognised as such (and then nothing retries by itself)
     await expect(client(empty, true).login()).rejects.toMatchObject({ kind: "auth" });
-    let cookie: string | null = "s=1";
-    const signedIn = new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport: empty, writes: true, clientVersion: "1", localId: "l", session: { get: () => cookie, set: (v) => void (cookie = v) } });
+    const signedIn = client(empty, true, memory({ cookies: { JSESSIONID: "1" }, localId: "l", clientVersion: "1" }));
     const adapter = new BidspiritAdapter(signedIn);
     await expect(adapter.moveImage("1", "a.jpg", 0)).resolves.toBeUndefined();
     await expect(adapter.getLot("1", "2")).resolves.toBeNull();
+  });
+
+  it("signs in as the admin console does, asks for the code, and keeps the verified sign-in", async () => {
+    const store = memoryStore();
+    store.write({ ...store.read(), mfaRequired: true });
+    const seen: string[] = [];
+    const inner = mockTransport(store);
+    const spy: Transport = (url, init) => (seen.push(new URL(url).pathname), inner(url, init));
+    const session = memory();
+    const first = client(spy, false, session);
+    await expect(first.internal(INTERNAL.getAll)).rejects.toMatchObject({ kind: "mfa" });
+    expect(seen).toEqual(["/html/adminConsole/", "/api/system/settings/getPublicSettings.api", "/api/admin/system/sessions/create.api"]);
+    expect(session.get()).toMatchObject({ localId: "mock-local", clientVersion: "1.0.0", cookies: { SystemIdentity: "mock-device" } });
+    await first.sendMfaCode();
+    await first.submitMfaCode(MOCK_MFA_CODE, "phone");
+    // another client of the same stored sign-in does not sign in again, so no new code is needed
+    seen.length = 0;
+    await client(spy, false, session).internal(INTERNAL.getAll);
+    expect(seen).toEqual(["/api/admin/auctions/get/getAll.api"]);
+  });
+
+  it("creates a lot with the console's own fields and the currency sign", async () => {
+    const sent: URLSearchParams[] = [];
+    const store = memoryStore();
+    const inner = mockTransport(store);
+    const spy: Transport = (url, init) => {
+      if (url.includes("saveAuctionLot")) sent.push(new URLSearchParams(init.body as string));
+      return inner(url, init);
+    };
+    const adapter = new BidspiritAdapter(client(spy, true));
+    const id = await adapter.saveLot("227", { itemIndex: "1", currency: "USD" }, null);
+    expect(Object.fromEntries(sent[0]!)).toMatchObject({ newLot: "true", catalogType: "AUCTION", currency: "$", itemIndex: "1" });
+    await adapter.saveLot("227", { itemIndex: "1", currency: "USD" }, await adapter.getLot("227", id));
+    expect(sent[1]!.has("newLot")).toBe(false);
+    expect(sent[1]!.get("id")).toBe(id);
+    expect(parseSale({ id: 1, currency: "$" })!.currency).toBe("USD");
   });
 
   it("does not guess an unknown answer", async () => {

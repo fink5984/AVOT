@@ -159,30 +159,33 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
   const params = typeof body === "string" ? new URLSearchParams(body) : url.searchParams;
   const p = (k: string) => params.get(k);
 
+  if (pathname === "/html/adminConsole/") return new Response("<html></html>", { headers: { "content-type": "text/html", "set-cookie": `JSESSIONID=${randomUUID()}; Path=/; HttpOnly` } });
+  if (pathname === "/system/settings/getPublicSettings") return ok({ localId: "mock-local", version: "1.0.0" });
+
+  const token = /JSESSIONID=([0-9a-f-]+)/.exec(headers.cookie ?? "")?.[1];
   if (pathname === "/admin/system/sessions/create") {
-    if (!p("user") || !p("password") || p("password") === MOCK_BAD_PASSWORD) return ok(null);
-    const token = randomUUID();
+    if (!token || !p("user") || !p("password") || p("password") === MOCK_BAD_PASSWORD) return ok(null);
     state.sessions = [...state.sessions.slice(-5), token];
-    return ok({ user: { email: p("user"), name: "מנהל סימולציה" }, downloadToken: "mock" }, { "set-cookie": `mock_session=${token}; Path=/; HttpOnly` });
+    return ok({ user: { email: p("user"), fullName: "מנהל סימולציה", mfaDevice: "PHONE" }, mfaSessionExpired: state.mfaRequired }, { "set-cookie": "SystemIdentity=mock-device; Path=/; HttpOnly" });
   }
 
-  const token = /mock_session=([0-9a-f-]+)/.exec(headers.cookie ?? "")?.[1];
-  if (!token || !state.sessions.includes(token)) return fail("SESSION_ENDED", "not logged in");
-  if (pathname === "/admin/system/sessions/mfa/checkAdminTotpMfaCode" || pathname === "/admin/system/sessions/mfa/checkAdminPhoneMfaCode") {
+  const signedIn = !!token && state.sessions.includes(token);
+  if (signedIn && pathname === "/admin/system/sessions/mfa/sendMfaCodeToAdmin") return p("via") === "sms" ? ok(null) : fail("VALIDATION", "unknown way to send");
+  if (signedIn && (pathname === "/admin/system/sessions/mfa/checkAdminTotpMfaCode" || pathname === "/admin/system/sessions/mfa/checkAdminPhoneMfaCode")) {
     if (p("code") !== MOCK_MFA_CODE) return ok(false);
     state.mfaRequired = false;
     return ok(true);
   }
-  if (state.mfaRequired) return fail("MFA_EXPIRED", "mfa required");
+  // as the real server does: until the code is entered, an admin call is simply "not signed in"
+  if (pathname === "/admin/system/sessions/check") return ok(signedIn && !state.mfaRequired ? { user: { fullName: "מנהל סימולציה" } } : null);
+  if (!signedIn || state.mfaRequired) return fail("SESSION_ENDED", "Admin session has ended");
 
   switch (pathname) {
-    case "/admin/system/sessions/check":
-      return ok({ user: { name: "מנהל סימולציה" } });
     case "/admin/auctions/get/getAll":
       return ok(state.sales.map((x) => ({ id: x.id, number: x.number, name: x.name })));
     case "/admin/auctions/get/getFull": {
       const sale = saleOf(state, p("auctionId"));
-      return ok(sale ? { id: sale.id, number: sale.number, name: sale.name, currency: sale.currency, published: sale.published, state: sale.state, days: [{ date: sale.date }] } : null);
+      return ok(sale ? { id: sale.id, number: sale.number, name: sale.name, currency: sale.currency === "USD" ? "$" : sale.currency, published: sale.published, state: sale.state, days: [{ date: sale.date }] } : null);
     }
     case "/admin/auctions/catalog/getCatalogDataForAuction": {
       const sale = saleOf(state, p("auctionId"));
