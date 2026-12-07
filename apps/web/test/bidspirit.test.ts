@@ -12,7 +12,6 @@ import { remoteChanges, verifyLot } from "@/server/bidspirit/verify";
 const source: SourceLot = {
   lotId: "l1",
   lotNumber: 57,
-  sortOrder: 57,
   title: "ספר ",
   description: 'שורה ראשונה  \r\nשורה "שנייה"',
   author: null,
@@ -107,7 +106,7 @@ describe("bidspirit client", () => {
     const signedIn = client(empty, true, memory({ cookies: { JSESSIONID: "1" }, localId: "l", clientVersion: "1" }));
     const adapter = new BidspiritAdapter(signedIn);
     await expect(adapter.moveImage("1", "a.jpg", 0)).resolves.toBeUndefined();
-    await expect(adapter.getLot("1", "2")).resolves.toBeNull();
+    await expect(signedIn.internal(INTERNAL.lotByIndex, { auctionId: "1", itemIndex: "2" })).resolves.toBeNull();
   });
 
   it("signs in as the admin console does, asks for the code, and keeps the verified sign-in", async () => {
@@ -144,10 +143,15 @@ describe("bidspirit client", () => {
     expect(sent[1]!.has("newLot")).toBe(false);
     expect(sent[1]!.get("id")).toBe(id);
     expect(parseSale({ id: 1, currency: "$" })!.currency).toBe("USD");
+    // as the real server describes a sale
+    const sale = (state: string, publishedToPortal: boolean) => parseSale({ id: 225, auctionNumber: "7", mainLangName: "ניסוי", currency: "$", state, publishedToPortal, auctionDays: [{ startDate: "2026-07-30" }] })!;
+    expect(sale("PENDING", false)).toMatchObject({ number: "7", name: "ניסוי", published: false, date: "2026-07-30" });
+    expect(sale("PENDING", true).published).toBe(true);
+    expect(sale("ARCHIVED", false).published).toBe(true);
   });
 
   it("does not guess an unknown answer", async () => {
-    const odd: Transport = async () => new Response(JSON.stringify({ response: { items: [] } }), { headers: { "set-cookie": "s=1" } });
+    const odd: Transport = async () => new Response(JSON.stringify({ response: { rows: [] } }), { headers: { "set-cookie": "s=1" } });
     await expect(new BidspiritAdapter(client(odd, true)).listLots("1")).rejects.toMatchObject({ kind: "contract" });
     expect(parseLot({ id: 1 })).toBeNull();
     expect(parseLot({ id: 1, itemIndex: 5 })).toMatchObject({ images: null });

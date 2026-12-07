@@ -452,7 +452,7 @@ export async function checkRemote(user: UserPrincipal, catalogId: string) {
   let changed = 0;
   await onPlatform(connection.id, async () => {
     for (const row of rows) {
-      const remote = await platform.getLot(link.externalId, row.externalId!);
+      const remote = await platform.getLot(link.externalId, row.externalId!, row.externalIndex ?? undefined);
       const changes = remote && row.remoteBaseline ? remoteChanges(row.remoteBaseline as unknown as Baseline, remote) : [];
       if (!remote || changes.length) {
         changed++;

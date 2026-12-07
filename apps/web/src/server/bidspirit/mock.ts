@@ -130,7 +130,18 @@ function takeFault(state: MockState, pathname: string): FaultKind | null {
 
 const saleOf = (s: MockState, id: string | null) => s.sales.find((x) => String(x.id) === id);
 const lotOf = (s: MockState, id: string | null) => s.sales.flatMap((x) => x.lots).find((x) => String(x.id) === id);
-const lotView = (l: MockLot) => ({ ...l, imagesListStr: l.imageNames.join(",") });
+const lotView = ({ imageNames, ...l }: MockLot) => ({ ...l, imagesListStr: imageNames.join(","), imagesBase: String(l.id), imageSeq: imageNames.length });
+/** an auction as the admin interface lists it */
+const adminSale = (x: MockSale) => ({
+  id: x.id,
+  auctionNumber: x.number,
+  mainLangName: x.name,
+  currency: x.currency === "USD" ? "$" : x.currency,
+  publishedToPortal: x.published,
+  state: x.state,
+  auctionDays: [{ ind: 1, startDate: x.date, startTime: x.time }],
+  itemsCount: x.lots.length,
+});
 
 /** Handles one request against the state (mutates it). */
 function handle(state: MockState, url: URL, method: string, headers: Record<string, string>, body: string | Uint8Array | undefined): Response {
@@ -182,18 +193,18 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
 
   switch (pathname) {
     case "/admin/auctions/get/getAll":
-      return ok(state.sales.map((x) => ({ id: x.id, number: x.number, name: x.name })));
+      return ok(state.sales.map(adminSale));
     case "/admin/auctions/get/getFull": {
       const sale = saleOf(state, p("auctionId"));
-      return ok(sale ? { id: sale.id, number: sale.number, name: sale.name, currency: sale.currency === "USD" ? "$" : sale.currency, published: sale.published, state: sale.state, days: [{ date: sale.date }] } : null);
+      return ok(sale ? adminSale(sale) : null);
     }
     case "/admin/auctions/catalog/getCatalogDataForAuction": {
       const sale = saleOf(state, p("auctionId"));
-      return sale ? ok({ auctionId: sale.id, lots: sale.lots.map(lotView) }) : fail("NOT_FOUND", "no such auction");
+      return sale ? ok({ categories: sale.categories, leadingBids: {}, items: sale.lots.map(lotView), soldBids: {}, users: [] }) : fail("NOT_FOUND", "no such auction");
     }
-    case "/admin/auctions/catalog/edit/getLotInfoForEdit": {
-      const lot = saleOf(state, p("auctionId"))?.lots.find((l) => String(l.id) === p("lotId"));
-      return ok(lot ? { lot: lotView(lot) } : null);
+    case "/admin/auctions/catalog/search/getItemInfoByIndex": {
+      const lot = saleOf(state, p("auctionId"))?.lots.find((l) => String(l.itemIndex) === p("itemIndex"));
+      return ok(lot ? { lot: lotView(lot), isPast: false } : null);
     }
     case "/admin/auctions/catalog/edit/saveAuctionLot": {
       const sale = saleOf(state, p("auctionId"));
@@ -250,8 +261,10 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       return ok(null);
     }
     case "/admin/catalog/categories/getCategories":
-      return ok(saleOf(state, p("catalogId"))?.categories ?? []);
+      // the real server's catalog type is an upper-case value
+      return p("catalogType") === "AUCTION" ? ok(saleOf(state, p("catalogId"))?.categories ?? []) : fail("UNKNOWN", `No enum constant CatalogType.${p("catalogType")}`);
     case "/admin/catalog/categories/setLotsTags": {
+      if (p("catalogType") !== "AUCTION") return fail("UNKNOWN", `No enum constant CatalogType.${p("catalogType")}`);
       for (const id of (p("lotIds") ?? "").split(",")) {
         const lot = lotOf(state, id);
         if (lot) lot.tags = p("tags") ?? "";

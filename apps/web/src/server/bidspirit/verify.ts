@@ -25,7 +25,7 @@ export interface Verification {
 
 /** without these a lot is not "synchronized" */
 const CORE = new Set(["itemIndex", "mainLangName", "mainLangDesc", "startPrice", "images", "unique"]);
-const NUMERIC = new Set(["startPrice", "saleOrder", "categoryId"]);
+const NUMERIC = new Set(["startPrice", "categoryId"]);
 
 /** Differences of form that mean nothing: line endings, <br>, the common entities, trailing spaces, 150.00 = 150. */
 export function normalizeValue(field: string, v: unknown): string {

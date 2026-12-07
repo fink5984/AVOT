@@ -68,7 +68,8 @@ export interface SalesPlatform {
   getSale(saleId: string): Promise<RemoteSale | null>;
   createSale(input: NewSaleInput): Promise<string>;
   listLots(saleId: string): Promise<RemoteLot[]>;
-  getLot(saleId: string, lotId: string): Promise<RemoteLot | null>;
+  /** `itemIndex` = the number the lot most likely has: a platform may only be able to read one lot by it */
+  getLot(saleId: string, lotId: string, itemIndex?: string): Promise<RemoteLot | null>;
   /** `existing` = the lot as it is now: everything in it that AVOT does not manage is sent back unchanged */
   saveLot(saleId: string, values: Record<string, string>, existing: RemoteLot | null): Promise<string>;
   uploadImage(fileName: string, bytes: Buffer): Promise<string>;

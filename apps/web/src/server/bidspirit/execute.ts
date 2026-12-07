@@ -94,7 +94,7 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
   };
   const managed = Object.keys(payload.fields);
   const read = async (id: string) => {
-    const lot = await platform.getLot(saleId, id);
+    const lot = await platform.getLot(saleId, id, payload.fields.itemIndex);
     if (!lot) throw new PlatformError("contract", "הפריט שנשמר לא נמצא בקריאה חוזרת", { operation: "getLot" });
     return lot;
   };
@@ -103,7 +103,7 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
   let remote: RemoteLot | null = null;
   let adopted = false;
   if (state.externalId) {
-    remote = await platform.getLot(saleId, state.externalId);
+    remote = await platform.getLot(saleId, state.externalId, payload.fields.itemIndex);
     if (!remote) {
       if (!approvals.overwriteRemote) return conflict({ kind: "remote_missing", message: "הפריט שסונכרן בעבר כבר לא קיים בביטספיריט", externalId: state.externalId });
       note("הפריט לא קיים עוד בביטספיריט; נוצר מחדש באישור");

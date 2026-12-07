@@ -32,7 +32,8 @@ export const INTERNAL = {
   getAll: { path: "/admin/auctions/get/getAll", write: false, op: "listSales" },
   getFull: { path: "/admin/auctions/get/getFull", write: false, op: "getSale" },
   catalog: { path: "/admin/auctions/catalog/getCatalogDataForAuction", write: false, op: "getCatalog" },
-  lotInfo: { path: "/admin/auctions/catalog/edit/getLotInfoForEdit", write: false, op: "getLot" },
+  // not catalog/edit/getLotInfoForEdit: on the real server that answers with the lot's bids and bidders, not the lot
+  lotByIndex: { path: "/admin/auctions/catalog/search/getItemInfoByIndex", write: false, op: "getLot" },
   saveLot: { path: "/admin/auctions/catalog/edit/saveAuctionLot", write: true, op: "updateLot" },
   upload: { path: "/admin/system/upload/uploadFileFromBinaryData", write: true, op: "uploadImage" },
   addToLot: { path: "/admin/catalog/images/addToLot", write: true, op: "attachImage" },

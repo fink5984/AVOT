@@ -23,7 +23,6 @@ export interface PictureRef {
 export interface SourceLot {
   lotId: string;
   lotNumber: number;
-  sortOrder: number;
   title: string | null;
   description: string | null;
   author: string | null;
@@ -59,7 +58,6 @@ export const MANAGED_FIELDS = {
   currency: "מטבע",
   categoryId: "קטגוריה",
   internalCatalogNumber: "מספרי מלאי",
-  saleOrder: "סדר במכירה",
 } as const;
 export type ManagedField = keyof typeof MANAGED_FIELDS;
 export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
@@ -88,7 +86,6 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
     startPrice: priceValue(s.price),
     currency: AVOT_CURRENCY,
     internalCatalogNumber: s.members.map((m) => m.inventoryNumber).join(" "),
-    saleOrder: String(s.sortOrder),
   };
   if (o.sendCondition) fields.mainLangConditionReport = plain(s.condition);
   // no match: the category on the platform is left alone

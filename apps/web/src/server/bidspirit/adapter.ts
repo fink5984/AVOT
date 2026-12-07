@@ -35,15 +35,22 @@ export function parseSale(raw: unknown): RemoteSale | null {
   if (!isRecord(raw)) return null;
   const id = text(raw.id);
   if (!id) return null;
-  const days = Array.isArray(raw.days) && isRecord(raw.days[0]) ? raw.days[0] : null;
+  // internal: auctionDays[].startDate; official: days[].date
+  const list = Array.isArray(raw.auctionDays) ? raw.auctionDays : Array.isArray(raw.days) ? raw.days : [];
+  const day = isRecord(list[0]) ? list[0] : null;
+  const state = text(raw.state);
+  // internal: publishedToPortal, and a sale that left "PENDING" has been in front of the public; official: published
+  const published =
+    typeof raw.published === "boolean" ? raw.published : typeof raw.publishedToPortal === "boolean" ? raw.publishedToPortal || (state !== null && state !== "PENDING") : null;
+  const currency = text(raw.currency);
   return {
     id,
-    number: text(raw.number),
+    number: text(raw.number) ?? text(raw.auctionNumber),
     name: text(raw.name) ?? text(raw.mainLangName),
-    currency: text(raw.currency) ? currencyCode(text(raw.currency)!) : null,
-    published: typeof raw.published === "boolean" ? raw.published : null,
-    state: text(raw.state),
-    date: text(raw.date) ?? (days ? text(days.date) : null),
+    currency: currency ? currencyCode(currency) : null,
+    published,
+    state,
+    date: text(raw.date) ?? (day ? (text(day.startDate) ?? text(day.date)) : null),
   };
 }
 
@@ -117,18 +124,23 @@ export class BidspiritAdapter implements SalesPlatform {
 
   async listLots(saleId: string): Promise<RemoteLot[]> {
     const r = await this.client.internal(INTERNAL.catalog, { auctionId: saleId });
-    if (!isRecord(r) || !Array.isArray(r.lots)) contract("getCatalog", "הקטלוג חזר ללא רשימת lots");
-    const lots = r.lots.map(parseLot);
+    if (!isRecord(r) || !Array.isArray(r.items)) contract("getCatalog", "הקטלוג חזר ללא רשימת items");
+    const lots = r.items.map(parseLot);
     if (lots.some((l) => !l)) contract("getCatalog", "פריט בקטלוג חזר ללא id או itemIndex");
     return lots as RemoteLot[];
   }
 
-  async getLot(saleId: string, lotId: string): Promise<RemoteLot | null> {
-    const r = await this.client.internal(INTERNAL.lotInfo, { auctionId: saleId, lotId });
-    if (r === null) return null;
-    const lot = parseLot(isRecord(r) ? r.lot : null);
-    if (!lot) contract("getLot", "פרטי הפריט חזרו ללא lot.id / lot.itemIndex");
-    return lot;
+  /** One lot can only be read by its number; a lot that was renumbered is looked up in the whole catalog. */
+  async getLot(saleId: string, lotId: string, itemIndex?: string): Promise<RemoteLot | null> {
+    if (itemIndex) {
+      const r = await this.client.internal(INTERNAL.lotByIndex, { auctionId: saleId, itemIndex });
+      if (r !== null) {
+        const lot = parseLot(isRecord(r) ? r.lot : null);
+        if (!lot) contract("getLot", "פרטי הפריט חזרו ללא lot.id / lot.itemIndex");
+        if (lot.id === lotId) return lot;
+      }
+    }
+    return (await this.listLots(saleId)).find((l) => l.id === lotId) ?? null;
   }
 
   async saveLot(saleId: string, values: Record<string, string>, existing: RemoteLot | null): Promise<string> {
@@ -171,7 +183,7 @@ export class BidspiritAdapter implements SalesPlatform {
   }
 
   async listCategories(saleId: string): Promise<RemoteCategory[]> {
-    const r = await this.client.internal(INTERNAL.categories, { catalogType: "auction", catalogId: saleId });
+    const r = await this.client.internal(INTERNAL.categories, { catalogType: LOT_TARGET.catalogType, catalogId: saleId });
     if (!Array.isArray(r)) return [];
     return r.flatMap((c) => {
       if (!isRecord(c)) return [];
@@ -182,6 +194,6 @@ export class BidspiritAdapter implements SalesPlatform {
   }
 
   async setTags(saleId: string, lotId: string, tags: string[]) {
-    await this.client.internal(INTERNAL.setTags, { catalogType: "auction", catalogId: saleId, lotIds: lotId, tags: tags.join(",") });
+    await this.client.internal(INTERNAL.setTags, { catalogType: LOT_TARGET.catalogType, catalogId: saleId, lotIds: lotId, tags: tags.join(",") });
   }
 }

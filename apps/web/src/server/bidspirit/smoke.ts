@@ -170,11 +170,18 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       const l = await platform.listLots(sale.id);
       return { value: l, detail: `${l.length} פריטים`, ops: ["getCatalog"] };
     });
+    // categories are optional: a failure is reported and the trial goes on
     await attempt("קטגוריות", async () => {
       const c = await platform.listCategories(sale.id);
       return { value: c, detail: `${c.length} קטגוריות`, ops: c.length ? ["listCategories"] : [] };
-    });
-    if (lots[0]) await attempt("קריאת פריט קיים", async () => ({ value: await platform.getLot(sale.id, lots[0]!.id), ops: ["getLot"] }));
+    }).catch(() => undefined);
+    if (lots[0]) {
+      await attempt("קריאת פריט קיים", async () => {
+        const lot = await platform.getLot(sale.id, lots[0]!.id, lots[0]!.itemIndex);
+        if (!lot) throw new Error("הפריט לא נקרא לפי המספר שלו");
+        return { value: lot, detail: `מספר ${lot.itemIndex}, ${lot.images?.length ?? "?"} תמונות`, ops: ["getLot"] };
+      });
+    }
 
     if (!o.write) {
       step("בדיקות כתיבה", null, "הרצה לקריאה בלבד (ללא --write)");
@@ -264,7 +271,7 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       );
       const r = done(await run(platform, lotB, b));
       report.testLots.push({ number: index + 1, id: r.externalId });
-      const lot = await platform.getLot(sale.id, r.externalId);
+      const lot = await platform.getLot(sale.id, r.externalId, String(index + 1));
       if (lot?.images?.length !== 6) throw new Error(`בפריט ${lot?.images?.length ?? "?"} תמונות במקום 6`);
       return { value: true, detail: "6 תמונות, בלי כפילות" };
     });
@@ -279,7 +286,7 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
     if (o.tags) {
       await attempt("תגיות", async () => {
         await platform.setTags(sale.id, first.externalId, ["avot-test"]);
-        const lot = await platform.getLot(sale.id, first.externalId);
+        const lot = await platform.getLot(sale.id, first.externalId, String(index));
         const back = String(lot?.fields.tags ?? "");
         return { value: true, detail: back.includes("avot-test") ? "נקראו בחזרה" : "נשלחו; לא ניתן לאמת בקריאה", ops: back.includes("avot-test") ? ["setTags"] : [] };
       });

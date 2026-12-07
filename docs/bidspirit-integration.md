@@ -61,7 +61,6 @@ AVOT היא מקור האמת של הקטלוג. Bidspirit היא מערכת ה�
 | `currency` | `USD` |
 | `categoryId` | הקטגוריה הראשית, לפי **שם זהה** בקטגוריות המכירה. אין התאמה = לא נשלח |
 | `internalCatalogNumber` | מספרי המלאי של ספרי הלוט |
-| `saleOrder` | סדר הלוט בקטלוג |
 | תגיות (`setLotsTags`) | יתר הקטגוריות; נשלח רק אם הפעולה אומתה בניסוי |
 
 **לא נשלחים** ונשמרים כמו שהם בביטספיריט: שפה שנייה, הערכות (`minEstimate`/`maxEstimate` - ההערכה באבות פנימית), `reservedPrice`, `buyoutPrice`, וכל שאר השדות. בעדכון טוענים את הפריט, משנים רק את השדות המנוהלים ושולחים את כולו.
@@ -73,16 +72,16 @@ AVOT היא מקור האמת של הקטלוג. Bidspirit היא מערכת ה�
 ## נתיבי API
 
 **פנימי** (`POST <base>/api<path>.api`, שדות טופס, עוגיית סשן, `localId` ו-`clientVersion`):
-`/admin/system/sessions/create` · `.../check` · `.../mfa/checkAdminTotpMfaCode` · `.../mfa/checkAdminPhoneMfaCode` · `/admin/auctions/get/getAll` · `/admin/auctions/get/getFull` · `/admin/auctions/catalog/getCatalogDataForAuction` · `/admin/auctions/catalog/edit/getLotInfoForEdit` · `/admin/auctions/catalog/edit/saveAuctionLot` · `/admin/system/upload/uploadFileFromBinaryData` (גוף בינארי) · `/admin/catalog/images/addToLot` · `.../setImageInd` · `.../remove` · `/admin/catalog/categories/getCategories` · `.../setLotsTags`
+`/admin/system/sessions/create` · `.../check` · `.../mfa/checkAdminTotpMfaCode` · `.../mfa/checkAdminPhoneMfaCode` · `/admin/auctions/get/getAll` · `/admin/auctions/get/getFull` · `/admin/auctions/catalog/getCatalogDataForAuction` · `/admin/auctions/catalog/search/getItemInfoByIndex` · `/admin/auctions/catalog/edit/saveAuctionLot` · `/admin/system/upload/uploadFileFromBinaryData` (גוף בינארי) · `/admin/catalog/images/addToLot` · `.../setImageInd` · `.../remove` · `/admin/catalog/categories/getCategories` · `.../setLotsTags`
 
 **רשמי** (`<base>/api/thirdparty/v1/server/`, טוקן Bearer): `meta/whoami` · `auctions/list` · `auctions/get` · `auctions/saveAuction`
 
-`getItemInfoByIndex` אינו בשימוש: איתור לפי מספר נעשה מקריאת הקטלוג כולו. `/admin/auctions/create` אינו בשימוש: התשובה והמשך הגדרת המכירה אינם ידועים; יצירת מכירה רק דרך ה-API הרשמי. אין שום נתיב של מחיקת מכירה או פריט, פרסום, הצעות או תשלומים.
+**נמצא מול השרת האמיתי:** רשימת הפריטים בקטלוג נקראת `items` (לא `lots`); `getLotInfoForEdit` מחזיר את ההצעות והמציעים ולא את הפריט, ולכן אינו בשימוש - פריט נקרא לפי מספרו ב-`getItemInfoByIndex`; מכירה: `auctionNumber`, `mainLangName`, `publishedToPortal`, `state`, `auctionDays`; תמונות ב-`imagesListStr` מופרדות בפסיק; `saleOrder` לא קיים. `/admin/auctions/create` אינו בשימוש: התשובה והמשך הגדרת המכירה אינם ידועים; יצירת מכירה רק דרך ה-API הרשמי. אין שום נתיב של מחיקת מכירה או פריט, פרסום, הצעות או תשלומים.
 
 ### הנחות שלא אומתו (הניסוי החי בודק אותן)
 
-1. שמות השדות בקריאה חוזרת זהים לשמות בשמירה.
-2. רשימת התמונות חוזרת ב-`imageNames` או `imagesListStr`.
+1. שמירה מקבלת את אותם שמות שדות שחוזרים בקריאה.
+2. (אומת) רשימת התמונות ב-`imagesListStr`.
 3. `addToLot` של קובץ אחד מחזיר שם אחד.
 4. `setImageInd` מזיז את התמונה למקום ומסיט את האחרות.
 5. `saveAuctionLot` מחזיר את הפריט עם `id`.

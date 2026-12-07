@@ -172,7 +172,6 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     const source: SourceLot = {
       lotId: lot.id,
       lotNumber: lot.lotNumber,
-      sortOrder: lot.sortOrder,
       title: title ?? null,
       description: description ?? null,
       author: author ?? null,
