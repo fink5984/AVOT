@@ -34,7 +34,7 @@ export const RUN_STATUS_LABEL: Record<string, string> = {
   CANCELLED: "בוטל",
 };
 
-export const RUN_KIND_LABEL: Record<string, string> = { INITIAL: "העלאה ראשונה", CHANGES: "עדכון שינויים", LOTS: "עדכון לוט", RETRY: "ניסיון חוזר" };
+export const RUN_KIND_LABEL: Record<string, string> = { INITIAL: "העלאה ראשונה", CHANGES: "עדכון שינויים", LOTS: "עדכון לוט", RETRY: "ניסיון חוזר", AUTO: "סנכרון אוטומטי" };
 
 export const ITEM_STATUS_LABEL: Record<string, string> = { PENDING: "בתור", RUNNING: "בטיפול", DONE: "הושלם", NOOP: "ללא שינוי", FAILED: "נכשל", CONFLICT: "התנגשות" };
 

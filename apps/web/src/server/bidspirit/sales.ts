@@ -11,7 +11,7 @@ import { PlatformError, type RemoteSale } from "./platform";
 import { AVOT_CURRENCY } from "./mapper";
 
 /*
- * Which platform sale a catalog is published to: a new one (hidden and unpublished) or an existing
+ * Which platform sale a catalog is published to: a new one (visible, not published to the portal) or an existing
  * one that was read and checked first. Linking writes nothing on the platform; nothing here publishes a sale.
  */
 
@@ -159,7 +159,8 @@ export async function createSale(user: UserPrincipal, catalogId: string, input: 
     }
   });
   await audit(user, { action: "bidspirit.sale_created", entityType: "catalog", entityId: catalogId, data: { saleId: id, number: input.number } });
-  return linkSale(user, catalogId, { saleId: id }, true);
+  const sale = await linkSale(user, catalogId, { saleId: id }, true);
+  return db.externalSale.update({ where: { id: sale.id }, data: { autoSync: true, autoSyncById: user.userId } });
 }
 
 export async function unlinkSale(user: UserPrincipal, catalogId: string) {

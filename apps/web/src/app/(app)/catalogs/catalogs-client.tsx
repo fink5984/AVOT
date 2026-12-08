@@ -92,7 +92,7 @@ export function CatalogFormDialog({ open, onClose, initial, houseId, houseName }
         const r = await api<{ catalog: { id: string } }>("/api/catalogs", { method: "POST", json: body });
         toast.success("הקטלוג נוצר");
         onClose();
-        router.push(`/catalogs/${r.catalog.id}`);
+        router.push(`/catalogs/${r.catalog.id}?sale=new`);
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -181,7 +181,7 @@ export function CatalogActions({ catalog, canDelete }: { catalog: CatalogFormVal
         json: { number: f.get("number"), name: f.get("name") },
       });
       toast.success("נוצר קטלוג חדש עם אותן הגדרות");
-      router.push(`/catalogs/${r.catalog.id}`);
+      router.push(`/catalogs/${r.catalog.id}?sale=new`);
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {

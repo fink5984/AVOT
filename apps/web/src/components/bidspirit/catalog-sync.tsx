@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ArrowUpFromLine, ChevronDown, ChevronLeft, ListChecks, RefreshCw, RotateCcw, ScanSearch, Unlink } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/field";
+import { Checkbox, Select } from "@/components/ui/field";
 import { Dialog } from "@/components/ui/dialog";
 import { EmptyState, Panel, Progress, Stat } from "@/components/ui/misc";
 import { Tabs } from "@/components/ui/tabs";
@@ -59,7 +59,8 @@ export function CatalogSync({ initial, canManageConnection }: { initial: Catalog
   }
 
   const { counts, link, connection, perms } = data;
-  const first = !link?.firstSyncCompletedAt;
+  // with automatic synchronization lots go up one by one: there is no all-or-nothing first upload
+  const first = !link?.firstSyncCompletedAt && !link?.autoSync;
   const waiting = data.lots.filter((l) => l.canSync).length;
   const retryable = counts.failed + counts.conflicts;
   const canRun = perms.sync && !data.activeRun && !data.blockers.length;
@@ -125,6 +126,26 @@ export function CatalogSync({ initial, canManageConnection }: { initial: Catalog
       )}
 
       {!link && (perms.sync ? <SaleLinkPanel overview={data} onLinked={() => void refresh()} /> : <Panel bodyClassName="p-5 text-[13.5px] text-muted">הקטלוג עדיין לא מקושר למכירה. קישור דורש הרשאת סנכרון.</Panel>)}
+
+      {link && (
+        <div className="card space-y-1.5 px-5 py-3" data-testid="auto-sync">
+          <Checkbox
+            label="סנכרון אוטומטי"
+            checked={link.autoSync}
+            disabled={!perms.sync || !perms.approve || busy === "auto"}
+            onChange={(e) => {
+              const on = e.target.checked;
+              void act("auto", async () => (await api(`${base}/auto`, { method: "POST", json: { on } }), await refresh()));
+            }}
+          />
+          <p className="text-[12.5px] text-muted">כל פריט שאושר עולה לבד, וכל שינוי מתעדכן תוך כדקה. פריט שיצא מהקטלוג מוסתר בביטספיריט, לא נמחק.</p>
+          {link.autoPaused && (
+            <p className="text-[13px] text-warn" role="status">
+              הסנכרון האוטומטי מושהה: {link.autoPaused}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="card grid grid-cols-2 divide-x divide-rule sm:grid-cols-5" data-testid="sync-counts">
         <Stat label="מסונכרנים" tone="green" value={counts.synced} sub={`מתוך ${counts.total} לוטים`} />
@@ -291,7 +312,7 @@ function Readiness({ data }: { data: CatalogSyncOverview }) {
         <div className="min-w-48 flex-1">
           <p className="mb-1.5 text-[13.5px] font-medium">
             <span className="num">{ready}</span> מתוך <span className="num">{data.counts.total}</span> לוטים מוכנים
-            {data.counts.notReady > 0 && !data.link?.firstSyncCompletedAt && <span className="text-danger"> · ההעלאה הראשונה חסומה עד שכולם יהיו מוכנים</span>}
+            {data.counts.notReady > 0 && !data.link?.firstSyncCompletedAt && !data.link?.autoSync && <span className="text-danger"> · ההעלאה הראשונה חסומה עד שכולם יהיו מוכנים</span>}
           </p>
           <Progress value={ready} max={data.counts.total} />
         </div>
@@ -412,7 +433,7 @@ function History({ runs }: { runs: RunSummary[] }) {
                   <span className="max-w-64 truncate">{i.title}</span>
                   <span className={cn(i.status === "FAILED" || i.status === "CONFLICT" ? "text-danger" : "text-muted")}>
                     {ITEM_STATUS_LABEL[i.status]}
-                    {i.action === "CREATE" ? " · נוצר" : i.action === "UPDATE" ? " · עודכן" : ""}
+                    {i.action === "CREATE" ? " · נוצר" : i.action === "UPDATE" ? " · עודכן" : i.action === "HIDE" ? " · הוסתר" : ""}
                   </span>
                   <span className="text-muted">{i.changes.join(", ")}</span>
                   {i.externalId && <span className="num text-muted">מזהה {i.externalId}</span>}

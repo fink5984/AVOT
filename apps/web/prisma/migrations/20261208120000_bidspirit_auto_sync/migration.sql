@@ -1,0 +1,3 @@
+ALTER TABLE "ExternalSale" ADD COLUMN "autoSync" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "ExternalSale" ADD COLUMN "autoSyncById" UUID;
+ALTER TABLE "ExternalLot" ADD COLUMN "hiddenAt" TIMESTAMP(3);

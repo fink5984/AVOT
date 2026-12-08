@@ -2680,6 +2680,9 @@ model ExternalSale {
   /// true when the currency was declared by a person because the platform's answer did not carry it
   currencyDeclared    Boolean   @default(false)
   createdHere         Boolean   @default(false)
+  /// approved lots and later changes are sent by themselves; the person who switched it on is recorded on the runs
+  autoSync            Boolean   @default(false)
+  autoSyncById        String?   @db.Uuid
   /// the sale's categories on the platform, [{ id, name }]: a book's category is matched to them by name
   categories          Json      @default("[]")
   linkedById          String?   @db.Uuid
@@ -2709,6 +2712,8 @@ model ExternalLot {
   externalIndex    String?
   /// the number it got on the platform because its own was taken there (null = the AVOT lot number)
   numberOverride   Int?
+  /// set while AVOT keeps the item hidden there (the lot left the catalog); cleared when it is published again
+  hiddenAt         DateTime?
   /// NEW | SYNCED | ERROR | CONFLICT
   status           String    @default("NEW")
   /// set before a "create lot" request and cleared when its outcome is known: while set, never create again blindly

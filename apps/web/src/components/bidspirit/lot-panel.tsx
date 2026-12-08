@@ -44,7 +44,7 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
         {data.mode === "MOCK" && <p className="text-[12px] text-info">סימולציה</p>}
         {changed && !view.postponed && view.state !== "SYNCING" && (
           <p className="rounded-md bg-accent-soft px-3 py-2 font-medium text-accent-2" role="status">
-            הפריט עודכן באבות, אך השינויים עדיין לא עודכנו בביטספיריט.
+            הפריט עודכן באבות, אך השינויים עדיין לא עודכנו בביטספיריט.{data.autoSync && !blocking.length && " הם יישלחו לבד תוך כדקה."}
           </p>
         )}
         {view.state === "WAITING_APPROVAL" && <p className="font-medium text-warn">ממתין לאישור. אפשר לסנכרן רק אחרי שהאישור יושלם.</p>}
@@ -78,7 +78,7 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
                 עדכן עכשיו
               </Button>
             )}
-            {changed && !view.postponed && (
+            {changed && !view.postponed && !data.autoSync && (
               <Button size="sm" onClick={() => void api(`/api/lots/${lotId}/bidspirit`, { method: "POST", json: { postpone: view.hash } }).then(load)}>
                 מאוחר יותר
               </Button>

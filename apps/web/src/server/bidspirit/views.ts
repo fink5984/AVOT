@@ -5,6 +5,7 @@ import { notFound } from "../errors";
 import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { getLotForUser } from "../services/lots";
+import { autoPaused } from "./auto";
 import { writeBlockers } from "./connection";
 import { describeDiff, diffPayload, type LotDiff } from "./diff";
 import type { Conflict } from "./execute";
@@ -130,6 +131,8 @@ export async function catalogOverview(user: UserPrincipal, catalogId: string, op
           currencyDeclared: link.currencyDeclared,
           linkedAt: link.linkedAt.toISOString(),
           createdHere: link.createdHere,
+          autoSync: link.autoSync,
+          autoPaused: link.autoSync && connection ? autoPaused(connection, catalog) : null,
           firstSyncCompletedAt: link.firstSyncCompletedAt?.toISOString() ?? null,
           lastCheckedAt: link.lastCheckedAt?.toISOString() ?? null,
         }
@@ -145,8 +148,8 @@ export async function catalogOverview(user: UserPrincipal, catalogId: string, op
       notReady: lots.filter((l) => l.issues.some((i) => i.blocking)).length,
     },
     issueTypes: Object.entries(ISSUE_TYPES).map(([type, label]) => ({ type, label, count: issues.filter((i) => i.type === type).length })).filter((t) => t.count > 0),
-    /** uploaded lots that are no longer in the AVOT catalog; they are never deleted from the platform by AVOT */
-    removed: rows.filter((r) => r.externalId && !inCatalog.has(r.lotId)).map((r) => ({ externalId: r.externalId!, number: r.externalIndex, title: (r.syncedSnapshot as LotPayload | null)?.title ?? "" })),
+    /** uploaded lots that are no longer in the AVOT catalog and are still shown on the platform (AVOT never deletes) */
+    removed: rows.filter((r) => r.externalId && !r.hiddenAt && !inCatalog.has(r.lotId)).map((r) => ({ externalId: r.externalId!, number: r.externalIndex, title: (r.syncedSnapshot as LotPayload | null)?.title ?? "" })),
     activeRun: active ? runSummary(active, names) : null,
     runs: runs.map((r) => runSummary(r, names)),
     perms: { sync: canUser(user, "bidspirit.sync"), approve: canUser(user, "bidspirit.approve"), check: canUser(user, "bidspirit.check") },
@@ -170,7 +173,8 @@ export async function lotSyncDetail(user: UserPrincipal, lotId: string) {
     linked: true as const,
     catalogId: lot.catalogId,
     mode: connection.mode,
-    initialDone: !!link.firstSyncCompletedAt,
+    initialDone: !!link.firstSyncCompletedAt || link.autoSync,
+    autoSync: link.autoSync,
     view: current ? lotView(current, row ?? undefined, issues, running) : null,
     original: original ? { at: row!.originalAt!.toISOString(), by: row!.originalById ? (names.get(row!.originalById) ?? null) : null, changes: current ? describeDiff(diffPayload(original, current.payload)) : [], diff: current ? diffPayload(original, current.payload) : null } : null,
     verification: (row?.verification as unknown as Verification | null) ?? null,

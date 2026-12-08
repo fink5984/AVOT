@@ -116,7 +116,7 @@ export class BidspiritAdapter implements SalesPlatform {
   /**
    * With a token: the documented official API. Without one: the way the admin console opens a sale (its requests were
    * captured from the real console) - open an empty sale, then save its details and its day. Only a sale that was not
-   * there before is ever written to, and it stays hidden and unpublished.
+   * there before is ever written to. It is not hidden (unless asked) and not published to the portal.
    */
   async createSale(input: NewSaleInput): Promise<string> {
     if (this.client.hasToken) {
@@ -167,10 +167,10 @@ export class BidspiritAdapter implements SalesPlatform {
       currency: currencySign(input.currency),
       auctionDate: input.date,
       auctionTime: input.time,
-      auctionHidden: "true",
+      auctionHidden: String(!!input.hidden),
       publishedToPortal: "false",
     });
-    await this.client.internal(INTERNAL.saveAuctionDay, { ...flattenFields(day).values, auctionId: id, mainLangName: input.name, startDate: input.date, startTime: input.time, hiddenInPortal: "true" });
+    await this.client.internal(INTERNAL.saveAuctionDay, { ...flattenFields(day).values, auctionId: id, mainLangName: input.name, startDate: input.date, startTime: input.time, hiddenInPortal: String(!!input.hidden) });
 
     const saved = await this.getSale(id);
     const wrong = [

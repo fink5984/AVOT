@@ -14,6 +14,7 @@ export const OPERATIONS = [
   "getLot",
   "createLot",
   "updateLot",
+  "hideLot",
   "uploadImage",
   "attachImage",
   "orderImages",
@@ -61,6 +62,8 @@ export interface NewSaleInput {
   date: string;
   time: string;
   currency: string;
+  /** hidden from the public until the house shows it (the live trial's own sale) */
+  hidden?: boolean;
 }
 
 export interface SalesPlatform {

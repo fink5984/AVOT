@@ -150,7 +150,7 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       else {
         await attempt("יצירת מכירת ניסיון", async () => {
           const date = new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10);
-          const id = await platform.createSale({ name: "AVOT TEST - למחוק", number: `AT${Date.now() % 100000}`, date, time: "19:00", currency: AVOT_CURRENCY });
+          const id = await platform.createSale({ name: "AVOT TEST - למחוק", number: `AT${Date.now() % 100000}`, date, time: "19:00", currency: AVOT_CURRENCY, hidden: true });
           const sale = await platform.getSale(id);
           if (!sale || sale.currency !== AVOT_CURRENCY) throw new Error("המכירה שנוצרה לא נקראה בחזרה כמצופה");
           return { value: id, detail: `מזהה ${id}. יש למחוק אותה ידנית.`, ops: ["createSale"] };
@@ -296,6 +296,16 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       const lot = await platform.getLot(sale.id, r.externalId, String(index + 1));
       if (lot?.images?.length !== 6) throw new Error(`בפריט ${lot?.images?.length ?? "?"} תמונות במקום 6`);
       return { value: true, detail: "6 תמונות, בלי כפילות", ops: earlier.has(index + 1) ? [] : ["createLot", "uploadImage", "attachImage"] };
+    });
+
+    // what happens to a lot that left the catalog in AVOT
+    await attempt("הסתרת פריט ניסיון והחזרתו", async () => {
+      const read = async () => (await platform.getLot(sale.id, first.externalId, String(index)))!;
+      await platform.saveLot(sale.id, { isHidden: "true" }, await read());
+      if (String((await read()).fields.isHidden) !== "true") throw new Error("הפריט לא נקרא בחזרה כמוסתר");
+      await platform.saveLot(sale.id, { isHidden: "false" }, await read());
+      if (String((await read()).fields.isHidden) !== "false") throw new Error("הפריט לא חזר להיות גלוי");
+      return { value: true, detail: "הוסתר, נקרא והוחזר", ops: ["hideLot"] };
     });
 
     if (o.removeImage) {

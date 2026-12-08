@@ -7,14 +7,14 @@ import { storage } from "@/server/storage";
 import type { UserPrincipal } from "@/server/auth/principal";
 import { canUser } from "@/server/auth/permissions";
 import { JobDeferred, LeaseLost } from "@/server/jobs/queue";
-import { assignToCatalog } from "@/server/services/assignments";
+import { assignToCatalog, setLotCommercialStatus } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { createItem, updateItem } from "@/server/services/inventory";
 import { approveReview } from "@/server/services/item-review";
 import { setLotApproval } from "@/server/services/lot-approval";
 import { mergeLots, removeBookFromLot } from "@/server/services/lot-members";
 import { setStartingPrice } from "@/server/services/lot-pricing";
-import { updateLot } from "@/server/services/lots";
+import { moveLotToCatalog, updateLot } from "@/server/services/lots";
 import { softDeleteAssets } from "@/server/services/assets";
 import { renderFinal } from "@/server/services/designs";
 import { connectionOfHouse, mockAction, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
@@ -22,6 +22,7 @@ import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
 import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
+import { autoSyncSale, setAutoSync } from "@/server/bidspirit/auto";
 import { MOCK_MFA_CODE, type FaultKind, type MockSale } from "@/server/bidspirit/mock";
 import type { LotPayload } from "@/server/bidspirit/mapper";
 import { consignorOf, hasDb, makeOrg } from "./helpers";
@@ -606,6 +607,93 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
   });
 });
 
+/** one round of the server's automatic synchronization for a catalog, run to its end */
+async function auto(catalogId: string) {
+  const sale = await db.externalSale.findFirstOrThrow({ where: { catalogId, unlinkedAt: null }, include: { connection: true, catalog: true } });
+  const runId = await autoSyncSale(sale);
+  return runId ? drain(runId) : null;
+}
+
+async function automatic(tag: string, lots: number) {
+  const s = await setup(tag);
+  const made = [];
+  for (let i = 0; i < lots; i++) made.push(await readyLot(s.org.admin, s.catalog.id, `ספר ${i + 1}`, "100", 1));
+  await link(s);
+  await setAutoSync(s.org.admin, s.catalog.id, true);
+  return { ...s, lots: made };
+}
+
+const shown = (s: Setup, id = "227") => remoteSale(s, id).lots.filter((l) => String(l.isHidden) !== "true").map((l) => [String(l.itemIndex), l.mainLangName]).sort();
+
+describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
+  it("ready lots go up one by one; a change goes up by itself; nothing to send means no request at all", async () => {
+    const s = await automatic("bs-auto", 2);
+    const unpriced = await readyBook(s.org.admin, "ספר בלי מחיר", 1);
+    const third = await assignToCatalog(s.org.admin, unpriced.itemId, { catalogId: s.catalog.id });
+
+    const first = (await auto(s.catalog.id))!;
+    expect([first.status, first.kind, first.items.length]).toEqual(["SUCCEEDED", "AUTO", 2]);
+    expect(remoteSale(s).lots).toHaveLength(2);
+    const before = JSON.stringify(s.mock.read().calls);
+    expect(await auto(s.catalog.id)).toBeNull();
+    expect(JSON.stringify(s.mock.read().calls)).toBe(before);
+
+    await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "250" });
+    await setStartingPrice(s.org.admin, third.id, { price: "80" });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(remoteLot(s, 1).startPrice).toBe("250");
+    expect(remoteSale(s).lots).toHaveLength(3);
+  });
+
+  it("a lot moved to another catalog is hidden in the old sale and goes up in the new one", async () => {
+    const s = await automatic("bs-auto-move", 3);
+    await auto(s.catalog.id);
+    const target = await createCatalog(s.org.admin, { auctionHouseId: s.org.house.id, number: `M${Date.now() % 100000}`, name: "קטלוג יעד" });
+    const opened = await createSale(s.org.admin, target.id, { name: "מכירת יעד", number: "77", date: "2027-03-01", time: "19:00" });
+    expect(opened.autoSync).toBe(true);
+    expect(remoteSale(s, opened.externalId).hidden).toBe(false);
+
+    const moved = await moveLotToCatalog(s.org.admin, s.lots[0]!.lotId, target.id);
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    // nothing was deleted: the item is hidden and parked, and the others closed up like in AVOT
+    expect(remoteSale(s).lots).toHaveLength(3);
+    expect(shown(s)).toEqual([["1", "כותרת: ספר 2"], ["2", "כותרת: ספר 3"]]);
+    expect(remoteSale(s).lots.find((l) => String(l.isHidden) === "true")!.itemIndex).toBe("9500");
+    expect(await auto(s.catalog.id)).toBeNull();
+
+    // the price belongs to the catalog assignment: the moved lot waits for one
+    expect(await auto(target.id)).toBeNull();
+    await setStartingPrice(s.org.admin, moved.id, { price: "120" });
+    expect((await auto(target.id))!.status).toBe("SUCCEEDED");
+    expect(shown(s, opened.externalId)).toEqual([["1", "כותרת: ספר 1"]]);
+  });
+
+  it("a sold or unsold lot is the result of the sale and stays as it is", async () => {
+    const s = await automatic("bs-auto-sold", 2);
+    await auto(s.catalog.id);
+    await setLotCommercialStatus(s.org.admin, s.lots[0]!.lotId, { status: "UNSOLD" });
+    await auto(s.catalog.id);
+    expect(shown(s).map(([n]) => n)).toEqual(["1", "2"]);
+  });
+
+  it("waits for the verification code and continues by itself; a refused lot is not retried in a loop", async () => {
+    const s = await automatic("bs-auto-mfa", 1);
+    fault(s, "saveAuctionLot", "mfa");
+    expect((await auto(s.catalog.id))!.status).toBe("NEEDS_ATTENTION");
+    expect(await auto(s.catalog.id)).toBeNull();
+    await submitMfa(s.org.admin, s.org.house.id, { code: MOCK_MFA_CODE, via: "totp" });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+
+    await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "300" });
+    fault(s, "saveAuctionLot", "reject");
+    expect((await auto(s.catalog.id))!.status).toBe("FAILED");
+    expect(await auto(s.catalog.id)).toBeNull();
+    // a new version of the lot is tried at once
+    await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "301" });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+  });
+});
+
 describe.skipIf(!hasDb)("bidspirit: the live smoke test (rehearsed against the simulator)", () => {
   it("reads only by default; the write steps create, reorder, update, resume without duplicates and remove", async () => {
     const s = await setup("bs-smoke");
@@ -620,7 +708,7 @@ describe.skipIf(!hasDb)("bidspirit: the live smoke test (rehearsed against the s
     const full = await runSmoke({ connection: s.connection, saleId: "227", write: true, confirm: "227", removeImage: true, tags: true, createSale: true });
     expect(full.steps.filter((x) => x.ok === false)).toEqual([]);
     expect(remoteSale(s).lots.map((l) => [l.itemIndex, l.imageNames.length])).toEqual([["9001", 3], ["9002", 5]]);
-    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags"]));
+    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags", "hideLot"]));
     const md = reportMarkdown(full);
     expect(md).toContain("אינה מהווה אימות");
     expect(md).not.toContain("mock-token");

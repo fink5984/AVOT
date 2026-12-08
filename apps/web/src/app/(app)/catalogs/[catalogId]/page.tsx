@@ -2,6 +2,9 @@ import { notFound } from "next/navigation";
 import { requirePageUser } from "@/server/auth/principal";
 import { can, canUser } from "@/server/auth/permissions";
 import { BidspiritStrip } from "@/components/bidspirit/catalog-strip";
+import { NewSaleDialog } from "@/components/bidspirit/new-sale-dialog";
+import { connectionOfHouse } from "@/server/bidspirit/connection";
+import { createSaleBlockers } from "@/server/bidspirit/sales";
 import { db } from "@/server/db";
 import { listLots } from "@/server/services/lots";
 import { listTemplates } from "@/server/services/sale-import";
@@ -20,10 +23,10 @@ export async function generateMetadata({ params }: { params: Promise<{ catalogId
   return { title: c ? `קטלוג ${c.number} · ${c.name}` : "קטלוג" };
 }
 
-export default async function CatalogPage({ params, searchParams }: { params: Promise<{ catalogId: string }>; searchParams: Promise<{ status?: string }> }) {
+export default async function CatalogPage({ params, searchParams }: { params: Promise<{ catalogId: string }>; searchParams: Promise<{ status?: string; sale?: string }> }) {
   const user = await requirePageUser("catalog.view");
   const { catalogId } = await params;
-  const { status } = await searchParams;
+  const { status, sale: saleStep } = await searchParams;
   if (!/^[0-9a-f-]{36}$/i.test(catalogId)) notFound();
   const catalog = await db.catalog.findFirst({ where: { id: catalogId, organizationId: user.organizationId }, include: { auctionHouse: true } });
   if (!catalog || !canSeeHouse(user, catalog.auctionHouseId)) notFound();
@@ -69,6 +72,8 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
   }));
   // the status line is computed only for a catalog that is linked to a sale
   const linked = canUser(user, "bidspirit.view") && (await db.externalSale.count({ where: { catalogId, unlinkedAt: null } })) > 0;
+  // right after the catalog was created, when its house is connected to Bidspirit
+  const connection = saleStep === "new" && !linked && canUser(user, "bidspirit.sync") ? await connectionOfHouse(catalog.auctionHouseId) : null;
   const templates = can(user.role, "sales.import") ? await listTemplates(user.organizationId) : [];
   const activeLots = lots.filter((l) => l.assignmentStatus === "ACTIVE").length;
   const sold = lots.filter((l) => l.commercialStatus === "SOLD").length;
@@ -118,6 +123,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
         )}
         {linked && <BidspiritStrip catalogId={catalog.id} />}
       </PageHeader>
+      {connection && <NewSaleDialog catalogId={catalog.id} name={catalog.name} number={catalog.number} date={catalog.saleDate?.toISOString().slice(0, 10) ?? null} blockers={createSaleBlockers(connection)} />}
       <LotsTable
         catalogId={catalog.id}
         catalogLabel={`${catalog.number} · ${catalog.name}`}

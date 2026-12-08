@@ -16,6 +16,7 @@ import { runDesignRenderJob } from "../services/designs";
 import { runDirectionJob } from "../services/art-direction";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
 import { failRun, processRun, recoverSyncRuns } from "../bidspirit/sync";
+import { AUTO_INTERVAL_MS, sweepAutoSync } from "../bidspirit/auto";
 import { concurrencyFromEnv, LANES, laneOf, maxAttempts, MAX_SYNC_DEFERRALS, type Concurrency, type Lane } from "./lanes";
 import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
 
@@ -209,5 +210,6 @@ export function startJobWorker() {
   setInterval(() => void tick(), POLL_MS).unref();
   setInterval(() => void recoverStaleJobs().catch((err) => log.error("job recovery failed", { err })), RECOVER_MS).unref();
   setInterval(maintenance, MAINTENANCE_MS).unref();
+  setInterval(() => void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err })), AUTO_INTERVAL_MS).unref();
   setTimeout(maintenance, 15_000).unref();
 }

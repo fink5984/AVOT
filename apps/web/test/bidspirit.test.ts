@@ -114,13 +114,15 @@ describe("bidspirit client", () => {
   /** an account without the official token, like the house's: the console's own requests */
   const console_ = (transport: Transport) => new BidspiritAdapter(new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport, writes: true, user: "u", password: "p", clientVersion: "1", localId: "l", session: memory() }));
 
-  it("opens a sale the way the console does: hidden, unpublished, and only the new one is written", async () => {
+  it("opens a sale the way the console does: visible, unpublished, and only the new one is written", async () => {
     const store = memoryStore();
     const untouched = structuredClone(store.read().sales[0]);
     const id = await console_(mockTransport(store)).createSale(newSale);
     expect(store.read().sales).toHaveLength(2);
     expect(store.read().sales[0]).toEqual(untouched);
-    expect(store.read().sales[1]).toMatchObject({ id: Number(id), name: "מכירה חדשה", number: "99", currency: "USD", date: "2027-02-01", time: "19:00", published: false, hidden: true });
+    expect(store.read().sales[1]).toMatchObject({ id: Number(id), name: "מכירה חדשה", number: "99", currency: "USD", date: "2027-02-01", time: "19:00", published: false, hidden: false });
+    await console_(mockTransport(store)).createSale({ ...newSale, number: "100", hidden: true });
+    expect(store.read().sales[2]).toMatchObject({ hidden: true });
   });
 
   it("finds the new sale even when the answer does not name it", async () => {

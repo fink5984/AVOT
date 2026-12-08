@@ -75,6 +75,8 @@ export interface ExecuteInput {
   /** the JPEG to send for a picture of the payload */
   render(ref: PictureRef): Promise<Buffer>;
   manageTags: boolean;
+  /** AVOT hid this item when the lot left the catalog: show it again */
+  unhide?: boolean;
   onImages?(done: number, total: number): Promise<void> | void;
 }
 
@@ -203,8 +205,8 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     note(`נוצר פריט ${id}`);
     remote = await read(id);
     await i.listLots(true);
-  } else if (managed.some((f) => (f in remote!.fields ? !sameValue(f, remote!.fields[f], payload.fields[f]) : payload.fields[f] !== ""))) {
-    await platform.saveLot(saleId, payload.fields, remote);
+  } else if (i.unhide || managed.some((f) => (f in remote!.fields ? !sameValue(f, remote!.fields[f], payload.fields[f]) : payload.fields[f] !== ""))) {
+    await platform.saveLot(saleId, i.unhide ? { ...payload.fields, isHidden: "false" } : payload.fields, remote);
     action = "UPDATE";
     note("שדות הפריט עודכנו");
     remote = await read(remote.id);
