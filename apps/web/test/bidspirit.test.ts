@@ -48,6 +48,17 @@ describe("bidspirit mapping and diff", () => {
     expect(map(source).fields.mainLangConditionReport).toBe("");
   });
 
+  /*
+   * The house's rule: a release must not send every lot again. A lot counts as changed when this value changes, so a
+   * code change that moves it marks EVERY uploaded lot as changed - automatic catalogs would re-send them all. Do not
+   * update the expected value to make the test pass: apply the new behaviour only to lots that change in AVOT, or ask
+   * the house first (and run scripts/bidspirit-resend-check.ts to say how many).
+   */
+  it("a release does not make unchanged lots look changed", () => {
+    const lot = { ...source, sellerId: "900", tags: ["judaica_books"], tagsManual: false };
+    expect(payloadHash(mapLot(lot, { largeDisplay: true, categoryIds: new Map([["חסידות", "8"]]) }))).toBe("2e1bc50ce636e74f52f16f8cc969745d8f4539708dffb7c005a74e3069fa384e");
+  });
+
   it("the hash changes only with what is sent", () => {
     const p = map(source);
     expect(payloadHash(map({ ...source, images: source.images.map((i) => ({ ...i, storageKey: `moved/${i.storageKey}` })) }))).toBe(payloadHash(p));

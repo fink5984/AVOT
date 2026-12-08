@@ -119,7 +119,8 @@ export function payloadHash(p: LotPayload): string {
     p.images.map((i) => [i.key, i.fingerprint]),
     p.members.map((m) => m.itemId),
     [...p.tags].sort(),
-    // changes once when what a synchronization does to an item changes: 3 = tags are saved with the item (replacing)
+    // frozen: changing it (or anything else here for unchanged data) would send every uploaded lot again, which the
+    // house does not want on a release (see the guard test in test/bidspirit.test.ts)
     3,
   ];
   return createHash("sha256").update(JSON.stringify(data)).digest("hex");
