@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import QRCode from "qrcode";
 import { requirePageUser } from "@/server/auth/principal";
 import { db } from "@/server/db";
+import { movedOnLotIds } from "@/server/services/moved-lots";
 import { env } from "@/server/env";
 import { PrintBar } from "./print-bar";
 
@@ -25,6 +26,7 @@ export default async function LabelsPage({ params, searchParams }: { params: Pro
       catalogId,
       // a lot merged into another one has no label of its own
       mergedIntoLotId: null,
+      AND: [{ id: { notIn: await movedOnLotIds({ catalogIds: [catalogId] }) } }],
       ...(sp.lot ? { id: sp.lot } : {}),
       ...(from || to ? { lotNumber: { gte: from ?? 1, lte: to ?? 99999 } } : {}),
     },

@@ -1,5 +1,6 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
+import { currentLotOf, movedOnLotIds } from "@/server/services/moved-lots";
 import { Camera, ChevronLeft, ChevronRight, Library, MapPin } from "lucide-react";
 import { PHOTO_CATEGORIES, type PhotoCategory } from "@avot/shared";
 import { requirePageUser } from "@/server/auth/principal";
@@ -56,6 +57,12 @@ export default async function LotPage({ params, searchParams }: { params: Promis
     include: { catalog: { include: { auctionHouse: true } }, item: { include: { currentLocation: { include: locationInclude }, consignor: { select: { id: true, name: true } } } } },
   });
   if (!lot || !canSeeHouse(user, lot.catalog.auctionHouseId)) notFound();
+  // an old link to a book that moved on leads to where it is now
+  const movedOn = await movedOnLotIds({ catalogIds: [lot.catalogId] });
+  if (movedOn.includes(lot.id)) {
+    const now = await currentLotOf(lot.id);
+    if (now) redirect(`/lots/${now}`);
+  }
   // several books sold as one lot: the combined view (books, shared gallery, shared description)
   if ((await memberCounts([lot.id])).get(lot.id)! > 1) return <CombinedLotView lot={lot} user={user} selectedBook={book} />;
 
@@ -65,10 +72,10 @@ export default async function LotPage({ params, searchParams }: { params: Promis
   const draft = draftComparison(lot.item, lot);
   const [progress, prev, next, assets, siblings] = await Promise.all([
     lotProgress(lot.id),
-    db.lot.findFirst({ where: { catalogId: lot.catalogId, mergedIntoLotId: null, lotNumber: { lt: lot.lotNumber } }, orderBy: { lotNumber: "desc" }, select: { id: true, lotNumber: true } }),
-    db.lot.findFirst({ where: { catalogId: lot.catalogId, mergedIntoLotId: null, lotNumber: { gt: lot.lotNumber } }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true } }),
+    db.lot.findFirst({ where: { catalogId: lot.catalogId, mergedIntoLotId: null, id: { notIn: movedOn }, lotNumber: { lt: lot.lotNumber } }, orderBy: { lotNumber: "desc" }, select: { id: true, lotNumber: true } }),
+    db.lot.findFirst({ where: { catalogId: lot.catalogId, mergedIntoLotId: null, id: { notIn: movedOn }, lotNumber: { gt: lot.lotNumber } }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true } }),
     listAssets(user.organizationId, lot.inventoryItemId),
-    db.lot.findMany({ where: { catalogId: lot.catalogId, mergedIntoLotId: null, id: { not: lot.id } }, select: { id: true, lotNumber: true, title: true }, orderBy: { lotNumber: "asc" } }),
+    db.lot.findMany({ where: { catalogId: lot.catalogId, mergedIntoLotId: null, id: { not: lot.id, notIn: movedOn } }, select: { id: true, lotNumber: true, title: true }, orderBy: { lotNumber: "asc" } }),
   ]);
 
   const unmet = progress.filter((p) => !p.satisfied).map((p) => t.category[p.category]);

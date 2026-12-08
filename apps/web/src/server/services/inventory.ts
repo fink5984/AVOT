@@ -709,12 +709,12 @@ export async function getItemDetail(user: UserPrincipal, id: string) {
   ]);
   const userIds = [...new Set([...events.map((e) => e.userId), ...moves.map((m) => m.userId)].filter((x): x is string => !!x))];
   const users = new Map((await db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
-  // A catalog the book has left for another is not shown anywhere on the book: only where it is now, and the results of
-  // sales (sold / unsold). A merge inside the same catalog stays visible as the book's history there.
+  // A catalog the book has left for another is not shown anywhere on the book: only where it is now (and where it was
+  // sold). A merge inside the same catalog stays visible as the book's history there.
   const memberships = item.lotMemberships;
   const left = new Set(
     memberships
-      .filter((m) => m.lot.assignmentStatus === "ENDED" && m.lot.commercialStatus === "WITHDRAWN")
+      .filter((m) => m.lot.assignmentStatus === "ENDED" && (m.lot.commercialStatus === "WITHDRAWN" || m.lot.commercialStatus === "UNSOLD"))
       .filter((m) => memberships.some((later) => later.lotId !== m.lotId && later.addedAt > m.addedAt && (later.lot.catalogId !== m.lot.catalogId || !m.lot.endReason?.startsWith("אוחד ללוט"))))
       .map((m) => m.lotId),
   );
@@ -726,7 +726,7 @@ export async function getItemDetail(user: UserPrincipal, id: string) {
     events: events
       .filter((e) => !(e.refId && left.has(e.refId)))
       // "removed from sale -> assigned" would still tell about the catalog the book left
-      .map((e) => ({ ...e, fromStatus: left.size && e.dimension === "COMMERCIAL" && e.fromStatus === "WITHDRAWN" ? null : e.fromStatus, userName: e.userId ? (users.get(e.userId) ?? null) : null })),
+      .map((e) => ({ ...e, fromStatus: left.size && e.dimension === "COMMERCIAL" && (e.fromStatus === "WITHDRAWN" || e.fromStatus === "UNSOLD") ? null : e.fromStatus, userName: e.userId ? (users.get(e.userId) ?? null) : null })),
     moves: moves.map((m) => ({
       ...m,
       fromLabel: m.from ? locationLabel(m.from) : null,

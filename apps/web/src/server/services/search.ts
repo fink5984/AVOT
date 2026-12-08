@@ -1,4 +1,5 @@
 import "server-only";
+import { movedOnLotIds } from "./moved-lots";
 import { classifyCode } from "@avot/shared";
 import { db } from "../db";
 import type { UserPrincipal } from "../auth/principal";
@@ -81,6 +82,7 @@ export async function globalSearch(user: UserPrincipal, raw: string) {
         catalog: catalogScope(user),
         // a lot merged into another one is history; its books are found through the combined lot
         mergedIntoLotId: null,
+        id: { notIn: await movedOnLotIds({ organizationId: orgId }) },
         OR: [
           { title: { contains: q, mode: "insensitive" } },
           { members: { some: { removedAt: null, item: { OR: [{ title: { contains: q, mode: "insensitive" } }, { inventoryNumber: { contains: q.toUpperCase() } }] } } } },

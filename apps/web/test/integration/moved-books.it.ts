@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { assignToCatalog, setLotCommercialStatus } from "@/server/services/assignments";
-import { createCatalog } from "@/server/services/catalogs";
+import { createCatalog, listCatalogs } from "@/server/services/catalogs";
+import { currentLotOf, movedOnLotIds } from "@/server/services/moved-lots";
+import { globalSearch } from "@/server/services/search";
 import { getItemDetail } from "@/server/services/inventory";
 import { listLots, moveLotToCatalog } from "@/server/services/lots";
 import { getLotComposition, mergeLots } from "@/server/services/lot-members";
 import { createLotReady, hasDb, makeOrg } from "./helpers";
 
-/* A book that moved to another catalog is shown only where it is now; sale results stay where they happened. */
+/* A book that moved to another catalog is shown only where it is now. */
 
 async function setup(tag: string) {
   const org = await makeOrg(tag);
@@ -51,17 +53,27 @@ describe.skipIf(!hasDb)("a book that moved to another catalog", () => {
     expect(await s.rows(s.from.id)).toEqual([]);
   });
 
-  it("an unsold or withdrawn book that did not move stays; a sale result stays after the book moves on", async () => {
+  it("an unsold or withdrawn book stays until it moves; then only its new place shows it", async () => {
     const s = await setup("stays");
     const unsold = await createLotReady(s.org.admin, s.from.id, { title: "לא נמכר" });
     const withdrawn = await createLotReady(s.org.admin, s.from.id, { title: "הוסר" });
+    await createLotReady(s.org.admin, s.from.id, { title: "נשאר" });
     await setLotCommercialStatus(s.org.admin, unsold.id, { status: "UNSOLD" });
     await setLotCommercialStatus(s.org.admin, withdrawn.id, { status: "WITHDRAWN" });
-    expect(await s.rows(s.from.id)).toEqual([[1, "לא נמכר"], [2, "הוסר"]]);
-    await assignToCatalog(s.org.admin, unsold.inventoryItemId, { catalogId: s.to.id });
-    expect(await s.rows(s.from.id)).toEqual([[1, "לא נמכר"], [2, "הוסר"]]);
+    expect(await s.rows(s.from.id)).toEqual([[1, "לא נמכר"], [2, "הוסר"], [3, "נשאר"]]);
+
+    const now = await assignToCatalog(s.org.admin, unsold.inventoryItemId, { catalogId: s.to.id });
+    // the unsold lot leaves the screen but keeps its number and its result: nothing of that sale is rewritten
+    expect(await s.rows(s.from.id)).toEqual([[2, "הוסר"], [3, "נשאר"]]);
+    expect(await db.lot.findUniqueOrThrow({ where: { id: unsold.id } })).toMatchObject({ lotNumber: 1, commercialStatus: "UNSOLD", mergedIntoLotId: null });
+    expect((await listCatalogs(s.org.admin)).find((c) => c.id === s.from.id)!.lotCount).toBe(2);
+    expect((await globalSearch(s.org.admin, "לא נמכר")).lots.map((l) => l.id)).toEqual([now.id]);
+    expect(await movedOnLotIds({ catalogIds: [s.from.id] })).toEqual([unsold.id]);
+    expect(await currentLotOf(unsold.id)).toBe(now.id);
+    expect((await getItemDetail(s.org.admin, unsold.inventoryItemId))!.lots.map((l) => l.id)).toEqual([now.id]);
+
     await assignToCatalog(s.org.admin, withdrawn.inventoryItemId, { catalogId: s.to.id });
-    expect(await s.rows(s.from.id)).toEqual([[1, "לא נמכר"]]);
+    expect((await s.rows(s.from.id)).map(([, title]) => title)).toEqual(["נשאר"]);
   });
 
   it("a merge inside one catalog still shows as the book's history", async () => {

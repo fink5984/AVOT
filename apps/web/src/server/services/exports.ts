@@ -1,4 +1,5 @@
 import "server-only";
+import { movedOnLotIds } from "./moved-lots";
 import { PassThrough } from "node:stream";
 import archiver from "archiver";
 import sharp from "sharp";
@@ -157,7 +158,7 @@ async function collect(orgId: string, p: ExportRequest): Promise<ExportRow[]> {
     if (lot) books = [await lotCtx(lot)];
   } else if (p.scope === "catalog") {
     // lots merged into another lot are history: their books are exported with the combined lot
-    const lots = await db.lot.findMany({ where: { catalogId: p.catalogId!, organizationId: orgId, mergedIntoLotId: null }, include: lotInclude, orderBy: { lotNumber: "asc" } });
+    const lots = await db.lot.findMany({ where: { catalogId: p.catalogId!, organizationId: orgId, mergedIntoLotId: null, id: { notIn: await movedOnLotIds({ catalogIds: [p.catalogId!] }) } }, include: lotInclude, orderBy: { lotNumber: "asc" } });
     books = await Promise.all(lots.map(lotCtx));
   } else if (p.scope === "item" || p.scope === "category") {
     const item = await db.inventoryItem.findFirst({ where: { id: p.inventoryItemId!, organizationId: orgId } });
@@ -433,7 +434,7 @@ export async function lotsCsv(orgId: string, catalogId: string): Promise<{ filen
   const catalog = await db.catalog.findFirst({ where: { id: catalogId, organizationId: orgId } });
   if (!catalog) throw notFound("הקטלוג");
   const lots = await db.lot.findMany({
-    where: { catalogId, mergedIntoLotId: null },
+    where: { catalogId, mergedIntoLotId: null, id: { notIn: await movedOnLotIds({ catalogIds: [catalogId] }) } },
     orderBy: { lotNumber: "asc" },
     include: { item: { select: { inventoryNumber: true } }, members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, select: { inventoryItemId: true, item: { select: { inventoryNumber: true, title: true } } } } },
   });

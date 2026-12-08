@@ -1,4 +1,5 @@
 import "server-only";
+import { movedOnLotIds } from "./moved-lots";
 import { asJson } from "../json";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -330,8 +331,9 @@ export async function listLots(
     where: {
       organizationId: user.organizationId,
       catalogId,
-      // a lot that was merged into another one is history, not a row of the catalog
+      // a lot that was merged into another one is history, not a row of the catalog; so is one whose books moved on
       mergedIntoLotId: null,
+      id: { notIn: await movedOnLotIds({ catalogIds: [catalogId] }) },
       item: { deletionRequestedAt: null },
       ...(opts.status && opts.status !== "ALL" ? { status: opts.status as never } : {}),
       ...(opts.assignment === "active" ? { assignmentStatus: "ACTIVE" as const } : {}),
