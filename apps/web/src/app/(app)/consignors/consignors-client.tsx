@@ -39,12 +39,22 @@ export function ConsignorsTable({ consignors, canManage, searching, sellers }: {
   const router = useRouter();
   const toast = useToast();
   const [edit, setEdit] = useState<ConsignorDto | null>(null);
-  const [seller, setSeller] = useState<{ data: ConsignorSellers; startNew: boolean } | null>(null);
-  const openSeller = (id: string, startNew = false) =>
+  const [seller, setSeller] = useState<{ data: ConsignorSellers; startNew?: boolean; startHouse?: string } | null>(null);
+  const openSeller = (id: string, start: { startNew?: boolean; startHouse?: string } = {}) =>
     void api<ConsignorSellers>(`/api/consignors/${id}/bidspirit`).then(
-      (data) => setSeller({ data, startNew }),
+      (data) => setSeller({ data, ...start }),
       (err) => toast.error(errorMessage(err)),
     );
+  async function unlinkSeller(c: ConsignorDto, houseId: string, name: string) {
+    if (!window.confirm(`לבטל את השיוך של ${c.name} למוכר ${name}? ספרים של המפקיד לא יסונכרנו עד שישויך מחדש. פריטים שכבר בביטספיריט נשארים עם המוכר הזה.`)) return;
+    try {
+      await api(`/api/consignors/${c.id}/bidspirit`, { method: "POST", json: { action: "unlink", houseId } });
+      toast.success("השיוך בוטל");
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
 
   if (consignors.length === 0) {
     return (
@@ -93,18 +103,27 @@ export function ConsignorsTable({ consignors, canManage, searching, sellers }: {
                 {sellers && (
                   <td className="relative z-10 px-2 py-1.5" data-testid={`seller-${c.id}`}>
                     <span className="flex flex-wrap items-center gap-1.5">
-                      {!!sellers[c.id]?.names.length && (
-                        <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => openSeller(c.id)}>
-                          {sellers[c.id]!.names.join(", ")}
-                        </button>
-                      )}
+                      {sellers[c.id]?.linked.map((l) => (
+                        <span key={l.houseId} className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">
+                            {l.house ? `${l.house}: ` : ""}
+                            {l.name}
+                          </span>
+                          <Button size="sm" onClick={() => openSeller(c.id, { startHouse: l.houseId })}>
+                            החלפה
+                          </Button>
+                          <Button size="sm" onClick={() => void unlinkSeller(c, l.houseId, l.name)}>
+                            ביטול שיוך
+                          </Button>
+                        </span>
+                      ))}
                       {sellers[c.id]?.missing && (
                         <>
                           {!!sellers[c.id]!.missingIn.length && <span className="text-[12px] text-muted">חסר ב{sellers[c.id]!.missingIn.join(", ")}:</span>}
                           <Button size="sm" onClick={() => openSeller(c.id)}>
                             שיוך
                           </Button>
-                          <Button size="sm" onClick={() => openSeller(c.id, true)}>
+                          <Button size="sm" onClick={() => openSeller(c.id, { startNew: true })}>
                             מוכר חדש
                           </Button>
                         </>
@@ -128,6 +147,7 @@ export function ConsignorsTable({ consignors, canManage, searching, sellers }: {
         <SellerDialog
           data={seller.data}
           startNew={seller.startNew}
+          startHouse={seller.startHouse}
           onClose={() => {
             setSeller(null);
             router.refresh();

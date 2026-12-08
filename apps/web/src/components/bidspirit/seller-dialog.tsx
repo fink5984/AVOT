@@ -13,9 +13,9 @@ import type { RemoteSeller } from "@/server/bidspirit/platform";
  * Which Bidspirit seller is this consignor: chosen from the house's sellers list, or opened there. `data` is what
  * GET /api/consignors/:id/bidspirit answered; the first connected house that still has no seller is shown first.
  */
-export function SellerDialog({ data, onClose, startNew }: { data: ConsignorSellers; onClose: () => void; startNew?: boolean }) {
+export function SellerDialog({ data, onClose, startNew, startHouse }: { data: ConsignorSellers; onClose: () => void; startNew?: boolean; startHouse?: string }) {
   const toast = useToast();
-  const first = data.houses.find((h) => !h.link) ?? data.houses[0]!;
+  const first = data.houses.find((h) => h.houseId === startHouse) ?? data.houses.find((h) => !h.link) ?? data.houses[0]!;
   const [houseId, setHouseId] = useState(first.houseId);
   const house = data.houses.find((h) => h.houseId === houseId)!;
   const [sellers, setSellers] = useState<RemoteSeller[] | null>(null);
@@ -92,7 +92,7 @@ export function SellerDialog({ data, onClose, startNew }: { data: ConsignorSelle
           )}
           {house.link && !creating && (
             <Button disabled={busy} onClick={() => void send({ action: "unlink" }, "השיוך נותק")}>
-              ניתוק
+              ביטול שיוך
             </Button>
           )}
           <Button disabled={busy} onClick={onClose}>

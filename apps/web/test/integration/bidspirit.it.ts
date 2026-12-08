@@ -23,7 +23,7 @@ import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspiri
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
 import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
 import { autoSyncSale, setAutoSync } from "@/server/bidspirit/auto";
-import { consignorSellers, houseSellers, sellerAction } from "@/server/bidspirit/sellers";
+import { consignorSellers, houseSellers, sellerAction, sellerLinks } from "@/server/bidspirit/sellers";
 import { createConsignor } from "@/server/services/consignors";
 import { MOCK_MFA_CODE, type FaultKind, type MockSale } from "@/server/bidspirit/mock";
 import type { LotPayload } from "@/server/bidspirit/mapper";
@@ -733,6 +733,19 @@ describe.skipIf(!hasDb)("bidspirit: consignors and sellers", () => {
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(String(remoteLot(s, 1).sellerId)).toBe(opened.sellerId);
     expect(remoteSale(s).lots).toHaveLength(1);
+  });
+
+  it("a link can be replaced by another seller, or cancelled", async () => {
+    const s = await setup("bs-seller-change");
+    const house = s.org.house.id;
+    const consignor = await consignorOf(s.org.admin);
+    const state = s.mock.read();
+    state.sellers!.push({ id: 901, firstName: "מוכר", lastName: "אחר", email: "", phone: "" });
+    s.mock.write(state);
+    await sellerAction(s.org.admin, consignor, { action: "link", houseId: house, sellerId: "901" });
+    expect((await sellerLinks(s.org.admin, [consignor]))![consignor]).toMatchObject({ linked: [{ houseId: house, name: "מוכר אחר" }], missing: false });
+    await sellerAction(s.org.admin, consignor, { action: "unlink", houseId: house });
+    expect((await sellerLinks(s.org.admin, [consignor]))![consignor]).toMatchObject({ linked: [], missing: true });
   });
 
   it("only a system administrator sees or sets the seller", async () => {

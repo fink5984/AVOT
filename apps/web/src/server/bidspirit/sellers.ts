@@ -84,19 +84,24 @@ async function remember(user: UserPrincipal, consignorId: string, connection: Pl
 export async function sellerLinks(user: UserPrincipal, consignorIds: string[]) {
   if (!canUser(user, "bidspirit.sync")) return null;
   const houses = await db.auctionHouse.findMany({ where: { organizationId: user.organizationId } });
-  const connected: { environment: string; house: string }[] = [];
+  const connected: { environment: string; houseId: string; house: string }[] = [];
   for (const house of houses.filter((h) => canSeeHouse(user, h.id))) {
     const connection = await connectionOfHouse(house.id);
-    if (usable(connection)) connected.push({ environment: environmentOf(connection), house: house.name });
+    if (usable(connection)) connected.push({ environment: environmentOf(connection), houseId: house.id, house: house.name });
   }
   if (!connected.length) return null;
   const rows = await db.consignorSeller.findMany({ where: { consignorId: { in: consignorIds }, environment: { in: connected.map((c) => c.environment) } } });
   return Object.fromEntries(
     consignorIds.map((id) => {
       const mine = rows.filter((r) => r.consignorId === id);
-      const without = connected.filter((c) => !mine.some((r) => r.environment === c.environment));
       // with one connected house there is nothing to name
-      return [id, { names: [...new Set(mine.map((r) => r.name))], missing: without.length > 0, missingIn: connected.length > 1 ? without.map((c) => c.house) : [] }];
+      const label = (house: string) => (connected.length > 1 ? house : null);
+      const linked = connected.flatMap((c) => {
+        const row = mine.find((r) => r.environment === c.environment);
+        return row ? [{ houseId: c.houseId, house: label(c.house), name: row.name }] : [];
+      });
+      const without = connected.filter((c) => !mine.some((r) => r.environment === c.environment));
+      return [id, { linked, missing: without.length > 0, missingIn: without.flatMap((c) => label(c.house) ?? []) }];
     }),
   );
 }
