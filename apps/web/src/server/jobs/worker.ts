@@ -14,6 +14,7 @@ import { runFinalizeJob } from "../services/finalizer";
 import { runCompletionJob } from "../services/approval-completion";
 import { runDesignRenderJob } from "../services/designs";
 import { runDirectionJob } from "../services/art-direction";
+import { runLotCoverJob } from "../services/lot-cover";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
 import { failRun, processRun, recoverSyncRuns } from "../bidspirit/sync";
 import { AUTO_INTERVAL_MS, sweepAutoSync } from "../bidspirit/auto";
@@ -61,7 +62,10 @@ async function handle(job: Job) {
   else if (job.type === "AI_ANALYZE") await runAiAnalysisJob(job);
   else if (job.type === "AI_REWRITE") await runAiRewriteJob(job);
   else if (job.type === "CATALOG_FINALIZE") await ((job.payload as { mode?: string }).mode === "complete" ? runCompletionJob(job) : runFinalizeJob(job));
-  else if (job.type === "DESIGN_RENDER") await ((job.payload as { mode?: string }).mode === "direct" ? runDirectionJob(job) : runDesignRenderJob(job));
+  else if (job.type === "DESIGN_RENDER") {
+    const { mode } = job.payload as { mode?: string };
+    await (mode === "direct" ? runDirectionJob(job) : mode === "lot" ? runLotCoverJob(job) : runDesignRenderJob(job));
+  }
   else if (job.type === "EXTERNAL_SYNC") await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });

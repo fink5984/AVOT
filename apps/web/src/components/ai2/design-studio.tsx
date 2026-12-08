@@ -135,7 +135,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
           <span className="text-[12px] text-muted">{d.planSource === "MANUAL" ? "שונה ידנית" : "הצעת AI"}</span>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canEdit && !view.isLot && (
+          {canEdit && (!view.isLot || view.combined) && (
             <Button size="sm" variant="primary" icon={<Sparkles />} loading={busy === "direct"} disabled={pending} onClick={() => send("direct", { action: "direct" }, "העיצוב מחדש התחיל. התמונה תתעדכן כאן בעוד כדקה-שתיים")}>
               עיצוב מחדש עם AI
             </Button>
@@ -166,7 +166,11 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
       </div>
       {canEdit && (
         <p className="text-[12px] text-muted" data-testid="design-help">
-          {view.isLot ? (waiting ? "" : "עיצוב מחדש עם AI נעשה בדף הספר.") : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות.
+          {view.combined
+            ? "עיצוב מחדש עם AI: כותב מחדש את הטקסטים בעברית ובאנגלית ומציג את התמונות הראשיות של הספרים (כדקה, בתשלום)."
+            : view.isLot
+              ? waiting ? "" : "עיצוב מחדש עם AI נעשה בדף הספר."
+              : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות.
         </p>
       )}
 

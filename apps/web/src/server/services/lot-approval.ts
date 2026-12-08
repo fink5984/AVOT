@@ -8,7 +8,9 @@ import type { UserPrincipal } from "../auth/principal";
 import { getAiSettings } from "../ai/settings";
 import { getLotForUser } from "./lots";
 import { CATALOG_APPROVAL_MANAGED_MESSAGE, isLotManaged } from "./catalog-ownership";
-import { designSubject, enqueueRender, findDesign, lotDesignFromBook, upsertDesign } from "./designs";
+import { enqueueRender, findDesign, lotDesignFromBook } from "./designs";
+import { enqueueJob } from "../jobs/queue";
+import { PRIORITY } from "../jobs/lanes";
 import { isLotTextApproved, lotTextHash } from "./lot-approval-state";
 
 /* "אישור פרטי הלוט": the approval of a combined lot, after which its own cover is made. Admins, or whoever may approve books. */
@@ -51,15 +53,16 @@ export async function setLotApproval(user: UserPrincipal, lotId: string, input: 
   return { approved: true };
 }
 
-/** The lot's own cover, from the approved text (no AI call). A layout a person arranged is kept. */
+/**
+ * The lot's own cover, from the approved text: composed in the background (services/lot-cover.ts, one text-only AI
+ * call). A layout a person arranged is only rendered again.
+ */
 async function makeLotCover(user: UserPrincipal, lotId: string, itemId: string) {
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   if (!settings.enabled) return;
-  const existing = await findDesign(user.organizationId, itemId, lotId);
-  const design = !existing
-    ? await lotDesignFromBook(user.organizationId, itemId, lotId)
-    : existing.planSource === "MANUAL"
-      ? existing
-      : await upsertDesign(await designSubject(user.organizationId, itemId, lotId), { brief: null, copy: null, source: "AUTO" }, settings);
-  if (design) await enqueueRender(user.organizationId, design.id, user.userId);
+  const design = (await findDesign(user.organizationId, itemId, lotId)) ?? (await lotDesignFromBook(user.organizationId, itemId, lotId));
+  if (!design) return;
+  if (design.planSource === "MANUAL") return enqueueRender(user.organizationId, design.id, user.userId);
+  await db.itemDesign.update({ where: { id: design.id }, data: { status: "PENDING", error: null, updatedAt: new Date() } });
+  await enqueueJob({ organizationId: user.organizationId, type: "DESIGN_RENDER", payload: { designId: design.id, mode: "lot" }, priority: PRIORITY.interactive, createdById: user.userId });
 }

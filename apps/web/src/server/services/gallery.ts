@@ -7,6 +7,7 @@ import { audit } from "../audit";
 import { asJson } from "../json";
 import type { UserPrincipal } from "../auth/principal";
 import { cropDto, itemCrops } from "./crops";
+import { resolvePipelineSettings, type PipelineSettingsInput } from "../ai/pipeline-settings";
 
 /*
  * Which pictures of a book go to the catalog.
@@ -207,8 +208,30 @@ export interface EffectiveGallery {
 }
 
 /**
+ * Did a person choose the pictures of this combined lot? A row that neither hides nor places a picture is not a choice.
+ */
+export const lotHasOwnChoices = (display: { hidden: boolean; sortOrder: number | null }[], cropRows: number) => cropRows > 0 || display.some((d) => d.hidden || d.sortOrder !== null);
+
+/**
+ * A lot of several books has the pictures of one lot, not of every book: the house's gallery size, taken from the books
+ * in turns (each one's leading picture first), and every book shows at least one.
+ */
+export function shareBetweenBooks<T>(books: T[][], size: number): T[] {
+  let left = Math.max(size, books.filter((b) => b.length).length);
+  const taken = books.map(() => 0);
+  for (let round = 0; left > 0 && books.some((b) => b.length > round); round++) {
+    for (let i = 0; i < books.length && left > 0; i++) {
+      if (books[i]!.length <= round) continue;
+      taken[i] = taken[i]! + 1;
+      left--;
+    }
+  }
+  return books.flatMap((b, i) => b.slice(0, taken[i]));
+}
+
+/**
  * The pictures of a lot as they are published, in order. Rules in the file comment. A combined lot keeps the books'
- * order; each book follows the same rules.
+ * order; each book follows the same rules, and unless a person chose the lot's pictures they share one gallery's size.
  */
 export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<EffectiveGallery> {
   const lot = await tx.lot.findUnique({ where: { id: lotId }, include: { members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, select: { inventoryItemId: true } } } });
@@ -229,7 +252,8 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
     return [...marked.filter((p) => p.isMain), ...marked.filter((p) => !p.isMain)];
   };
 
-  if (display.length || displayCrops.length) {
+  const combined = itemIds.length > 1;
+  if (combined ? lotHasOwnChoices(display, displayCrops.length) : display.length || displayCrops.length) {
     const byAsset = new Map(display.map((d) => [d.assetId, d]));
     const photos = assets
       .filter((a) => !byAsset.get(a.id)?.hidden)
@@ -245,9 +269,11 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
 
   // a book with chosen pictures (the AI's or a person's) shows them; one without any shows all its photos
   const inForce = new Set(entries.filter((e) => e.selected).map((e) => e.inventoryItemId));
-  const out: EffectivePicture[] = [];
+  const books: EffectivePicture[][] = [];
   let source: EffectiveGallery["source"] = "all";
   for (const itemId of itemIds) {
+    const out: EffectivePicture[] = [];
+    books.push(out);
     if (inForce.has(itemId)) {
       source = "book";
       const live = new Set(assets.map((a) => a.id));
@@ -259,7 +285,19 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
       out.push(...assets.filter((a) => a.inventoryItemId === itemId).sort(natural).map((a) => ({ type: "photo" as const, assetId: a.id, cropId: null, inventoryItemId: itemId, isMain: false })));
     }
   }
-  return { source, pictures: mainFirst(out) };
+  const all = books.flat();
+  if (!combined) return { source, pictures: mainFirst(all) };
+  // the main picture the lot was given is among them, whichever book and place it has
+  const main = assets.find((a) => a.id === lot.primaryAssetId);
+  if (main) {
+    const own = books[bookOrder.get(main.inventoryItemId)!]!;
+    const at = own.findIndex((p) => p.type === "photo" && p.assetId === main.id);
+    own.unshift(at >= 0 ? own.splice(at, 1)[0]! : { type: "photo", assetId: main.id, cropId: null, inventoryItemId: main.inventoryItemId, isMain: false });
+  }
+  const settings = await tx.aiSettings.findUnique({ where: { organizationId: lot.organizationId }, select: { pipeline: true } });
+  const shared = shareBetweenBooks(books, resolvePipelineSettings(settings?.pipeline as PipelineSettingsInput | null).gallery.targetMax);
+  // what was left out is a choice made here, so screens and files follow it as they follow a book's gallery
+  return { source: shared.length < all.length ? "book" : source, pictures: mainFirst(shared) };
 }
 
 /**
@@ -268,12 +306,14 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
  */
 export async function keepPublishedAsLotChoices(lotId: string) {
   await db.$transaction(async (tx) => {
-    if ((await tx.lotDisplayAsset.count({ where: { lotId } })) + (await tx.lotDisplayCrop.count({ where: { lotId } }))) return;
+    if (lotHasOwnChoices(await tx.lotDisplayAsset.findMany({ where: { lotId } }), await tx.lotDisplayCrop.count({ where: { lotId } }))) return;
     const gallery = await effectiveLotGallery(lotId, tx);
     if (gallery.source !== "book") return;
     const members = await tx.lotMember.findMany({ where: { lotId, removedAt: null }, select: { inventoryItemId: true } });
     const assets = await tx.photoAsset.findMany({ where: { inventoryItemId: { in: members.map((m) => m.inventoryItemId) }, deletedAt: null }, select: { id: true } });
     const place = new Map(gallery.pictures.map((p, i) => [p.cropId ?? p.assetId, i + 1]));
+    // rows that chose nothing give way to what is written now
+    await tx.lotDisplayAsset.deleteMany({ where: { lotId } });
     await tx.lotDisplayAsset.createMany({ data: assets.map((a) => ({ lotId, assetId: a.id, hidden: !place.has(a.id), sortOrder: place.get(a.id) ?? null })) });
     await tx.lotDisplayCrop.createMany({ data: gallery.pictures.filter((p) => p.cropId).map((p) => ({ lotId, cropId: p.cropId!, hidden: false, sortOrder: place.get(p.cropId!)! })) });
     const main = gallery.pictures.find((p) => p.isMain && p.type === "photo");
@@ -294,7 +334,8 @@ export async function applyBookGalleryToLot(user: UserPrincipal, lotId: string) 
   await db.$transaction(async (tx) => {
     await tx.lotDisplayAsset.deleteMany({ where: { lotId } });
     await tx.lotDisplayCrop.deleteMany({ where: { lotId } });
-    for (const e of entries) {
+    // a lot of several books with no choices of its own already shows the books' galleries, shared between them
+    for (const e of itemIds.length > 1 ? [] : entries) {
       const sortOrder = e.selected ? order.get(e.inventoryItemId)! + e.sortOrder : null;
       if (e.assetId) await tx.lotDisplayAsset.create({ data: { lotId, assetId: e.assetId, hidden: !e.selected, sortOrder } });
       else if (e.cropId && e.selected && !e.crop?.removedAt) await tx.lotDisplayCrop.create({ data: { lotId, cropId: e.cropId, hidden: false, sortOrder } });

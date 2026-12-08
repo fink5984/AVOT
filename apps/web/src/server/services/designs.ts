@@ -17,11 +17,11 @@ import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
 import { isLotTextApproved } from "./lot-approval-state";
-import { contentHashOf, verifyCopy, autoCopy, yearConflict, type CopyIssue } from "../design/content";
-import { designCopySchema, MAGNIFIER_SHAPES, type DesignCopy } from "../design/types";
+import { badgeSupported, contentHashOf, verifyCopy, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
+import { designCopySchema, MAGNIFIER_SHAPES, type BadgeCode, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
-import { ALL_ARRANGEMENTS, ENGINE_VERSION, HOUSE_PALETTES, makePlan, PALETTES, planRefs, planSchema, PROFILES, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
+import { ALL_ARRANGEMENTS, defaultBrief, ENGINE_VERSION, HOUSE_PALETTES, makePlan,PALETTES, planRefs, planSchema, PROFILES, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
 import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
 import { cutCrop, pixelBox, sourceFileOf, sourceFingerprint, defaultSourceKind, type SourceKind } from "./crops";
@@ -75,7 +75,10 @@ export async function designSubject(organizationId: string, itemId: string, lotI
     ...base,
     lotId,
     itemIds: members,
-    bookTitle: lot.title || item.title,
+    // a lot of several books has no name of one book, and nothing of its first book is said of all of them
+    bookTitle: combined ? "" : lot.title || item.title,
+    author: combined ? null : item.author,
+    printPlace: combined ? null : item.printPlace,
     // a lot of several books has a title and a description, like a book
     headline: combined ? lot.title : lot.shortDescription?.trim() || (item.catalogHeadline ?? ""),
     description: lot.description?.trim() || (combined ? "" : (item.catalogDescription ?? "")),
@@ -244,6 +247,44 @@ async function neighbourPlans(subject: Subject, exceptId: string | null): Promis
 export const findDesign = (organizationId: string, itemId: string, lotId: string | null) =>
   db.itemDesign.findFirst({ where: { organizationId, ...(lotId ? { lotId } : { inventoryItemId: itemId, lotId: null }) } });
 
+/** a close-up is magnified on a lot's cover only when the lot's own text presents such a thing */
+const CLOSEUP_BADGE: Record<string, BadgeCode> = { signature: "SIGNATURE", dedication: "DEDICATION", stamp: "STAMP", gloss: "GLOSSES" };
+const LOT_PICTURES = 4;
+
+/**
+ * A lot of several books shows the books: the leading picture of each (up to four), cut as the book's own cover cuts it,
+ * else the main picture of its gallery.
+ */
+export async function booksBrief(subject: Subject, pictures: PlanPicture[]): Promise<PlanBrief> {
+  const known = new Map(pictures.map((p) => [p.ref, p]));
+  const [designs, entries, assets] = await Promise.all([
+    db.itemDesign.findMany({ where: { organizationId: subject.organizationId, lotId: null, inventoryItemId: { in: subject.itemIds } } }),
+    db.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: subject.itemIds }, selected: true, assetId: { not: null } }, orderBy: [{ isMain: "desc" }, { sortOrder: "asc" }] }),
+    db.photoAsset.findMany({ where: { inventoryItemId: { in: subject.itemIds }, deletedAt: null }, select: { id: true, inventoryItemId: true } }),
+  ]);
+  const text = `${subject.headline}\n${subject.description}`;
+  const main: string[] = [];
+  const boxes: NonNullable<PlanBrief["boxes"]> = {};
+  const magnify: PlanBrief["magnify"] = [];
+  for (const itemId of subject.itemIds) {
+    const stored = planSchema.safeParse(designs.find((d) => d.inventoryItemId === itemId)?.plan);
+    const plan = stored.success ? stored.data : null;
+    for (const m of plan?.magnifiers ?? []) {
+      const badge = CLOSEUP_BADGE[known.get(m.ref)?.role ?? ""];
+      if (!magnify.length && badge && badgeSupported(badge, text)) magnify.push({ ref: m.ref, shape: m.shape });
+    }
+    if (main.length >= LOT_PICTURES) continue;
+    const lead = plan?.images.find((i) => !i.hidden && known.has(i.ref));
+    const own = new Set(assets.filter((a) => a.inventoryItemId === itemId).map((a) => `a:${a.id}`));
+    const gallery = entries.find((e) => e.inventoryItemId === itemId && known.has(`a:${e.assetId}`));
+    const ref = lead?.ref ?? (gallery ? `a:${gallery.assetId}` : defaultBrief(pictures.filter((p) => own.has(p.ref))).main[0]);
+    if (!ref) continue;
+    main.push(ref);
+    if (lead?.box) boxes[ref] = lead.box;
+  }
+  return { main, boxes, magnify, family: null };
+}
+
 export interface DesignSeed {
   brief: PlanBrief | null;
   copy: DesignCopy | null;
@@ -258,9 +299,12 @@ export async function upsertDesign(subject: Subject, seed: DesignSeed, settings:
   const pictures = await designPictures(subject.organizationId, subject.itemIds);
   if (!pictures.some((p) => !p.isCrop)) return null;
   const existing = await findDesign(subject.organizationId, subject.itemId, subject.lotId);
-  const copy = seed.copy ?? autoCopy({ headline: subject.headline, description: subject.description }, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace });
+  const combined = subject.itemIds.length > 1;
+  const text = { headline: subject.headline, description: subject.description };
+  const copy = seed.copy ?? (combined ? lotCopy(text) : autoCopy(text, { title: subject.bookTitle, author: subject.author, printPlace: subject.printPlace }));
   const known = new Set(pictures.map((p) => p.ref));
-  const brief = seed.brief ? { ...seed.brief, main: seed.brief.main.filter((r) => known.has(r)), magnify: seed.brief.magnify.filter((m) => known.has(m.ref)) } : null;
+  const asked = seed.brief ?? (combined ? await booksBrief(subject, pictures) : null);
+  const brief = asked ? { ...asked, main: asked.main.filter((r) => known.has(r)), magnify: asked.magnify.filter((m) => known.has(m.ref)) } : null;
   const plan = makePlan(pictures, brief, copy, {
     seedKey: `${subject.lotId ?? subject.itemId}`,
     shuffle: opts.shuffle,
@@ -493,7 +537,7 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   const activeLot = lotId ? null : await activeLotOfItem(itemId);
   const options = { families: settings.families, allFamilies: DESIGN_FAMILIES, palettes: HOUSE_PALETTES, arrangements: ALL_ARRANGEMENTS, profiles: PROFILES, shapes: MAGNIFIER_SHAPES };
-  const base = { isLot: !!lotId, pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
+  const base = { isLot: !!lotId, combined: subject.itemIds.length > 1, pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
   if (!design) return { ...base, design: null };
   const plan = planSchema.safeParse(design.plan);
   const verified = verifyCopy(copyOf(design, subject), { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle });
@@ -554,11 +598,13 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
   const id = design.id;
   const changed = { status: design.finalKey ? "STALE" : "PREVIEW", error: null, updatedAt: new Date() } as const;
   if (input.action === "direct") {
-    if (lotId) throw new AppError("CONFLICT", "בחירת התמונות מחדש נעשית בדף הספר");
+    const combined = subject.itemIds.length > 1;
+    if (lotId && !combined) throw new AppError("CONFLICT", "בחירת התמונות מחדש נעשית בדף הספר");
     if (design.status === "PENDING") throw new AppError("CONFLICT", "העיצוב כבר בעבודה");
     await db.itemDesign.update({ where: { id }, data: { status: "PENDING", error: null, updatedAt: new Date() } });
-    await enqueueJob({ organizationId: user.organizationId, type: "DESIGN_RENDER", payload: { designId: id, mode: "direct" }, priority: PRIORITY.interactive, createdById: user.userId });
-    await audit(user, { action: "design.direct", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, lotId: null, data: { designId: id } });
+    // a lot of several books is composed anew (services/lot-cover.ts), replacing also a layout a person arranged
+    await enqueueJob({ organizationId: user.organizationId, type: "DESIGN_RENDER", payload: { designId: id, mode: combined ? "lot" : "direct", replace: true }, priority: PRIORITY.interactive, createdById: user.userId });
+    await audit(user, { action: "design.direct", entityType: lotId ? "lot" : "inventory", entityId: lotId ?? itemId, inventoryItemId: itemId, lotId, data: { designId: id } });
     return designView(user, itemId, lotId);
   }
   if (input.action === "plan") {

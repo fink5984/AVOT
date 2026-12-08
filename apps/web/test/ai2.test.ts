@@ -4,7 +4,7 @@ import { effectivePriority, laneOf, PRIORITY, concurrencyFromEnv } from "@/serve
 import { budgetsFor, capabilitiesFor, imageTokens } from "@/server/ai/capabilities";
 import { guardCategories, guardGallery, iou, unzoom, validBox, visualFacts } from "@/server/ai/composition";
 import { guardEstimate, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "@/server/ai/valuation";
-import { autoCopy, badgeSupported, containsPhrase, contentHashOf, verifyCopy, yearConflict, withGlossBadge, yearsIn } from "@/server/design/content";
+import { autoCopy, badgeSupported, containsPhrase, contentHashOf, lotCopy, verifyCopy, yearConflict, withGlossBadge, yearsIn } from "@/server/design/content";
 import { ARRANGEMENTS, PAGE_ARRANGEMENTS, arrangementFits, makePlan, planSchema, variationBrief, type PlanPicture } from "@/server/design/plan";
 import { compositionsOf, guardDirected } from "@/server/ai/cover-director";
 import { buildHtml, type EmbeddedPicture, englishLines } from "@/server/design/html";
@@ -199,6 +199,14 @@ describe("cover texts are verified against the approved catalog text", () => {
     const a = autoCopy({ headline, description }, { title: "אמונת חכמים", printPlace: "זולקווא", author: "מחבר שאינו בטקסט" });
     expect(a).toMatchObject({ titleHe: "אמונת חכמים", placeHe: "זולקווא", authorHe: null, yearHe: 'תקצ"ב' });
     expect(contentHashOf("a", "b")).not.toBe(contentHashOf("a", "c"));
+  });
+
+  it("a lot of several books gets a few words for a title, and no year that is only one book's", () => {
+    const headline = 'אוסף נרחב של כתב העת \'הפרדס\' - 49 חוברות - תש"ט-תשנ"ד';
+    const lot = lotCopy({ headline, description: "חוברות משנים שונות." });
+    expect(lot.titleHe.split(" ").length).toBeLessThanOrEqual(5);
+    expect([lot.yearHe, lot.yearEn]).toEqual([null, null]);
+    expect(lotCopy({ headline: 'ארבעה כרכים, תרע"ט', description: "" }).yearHe).toBe('תרע"ט');
   });
 });
 

@@ -15,7 +15,8 @@ import { setLotApproval } from "@/server/services/lot-approval";
 import { mergeLots, removeBookFromLot } from "@/server/services/lot-members";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { moveLotToCatalog, updateLot } from "@/server/services/lots";
-import { softDeleteAssets } from "@/server/services/assets";
+import { setLotAssetHidden, softDeleteAssets } from "@/server/services/assets";
+import { effectiveLotGallery } from "@/server/services/gallery";
 import { renderFinal } from "@/server/services/designs";
 import { connectionOfHouse, mockAction, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
 import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
@@ -424,6 +425,26 @@ describe.skipIf(!hasDb)("bidspirit: a combined lot", () => {
   });
 });
 
+describe.skipIf(!hasDb)("a combined lot of many photographs", () => {
+  it("publishes one lot's worth of pictures, shared between the books, until a person chooses", async () => {
+    const s = await setup("bs-many");
+    const books = [await readyLot(s.org.admin, s.catalog.id, "ספר א", "100", 14), await readyLot(s.org.admin, s.catalog.id, "ספר ב", "100", 11), await readyLot(s.org.admin, s.catalog.id, "ספר ג", "100", 2)];
+    const lotId = books[0]!.lotId;
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: books.map((b) => b.lotId), keepLotId: lotId, startingPrice: "500" });
+    const perBook = async () => {
+      const pictures = (await effectiveLotGallery(lotId)).pictures;
+      return books.map((b) => pictures.filter((p) => p.inventoryItemId === b.itemId).length);
+    };
+    expect(await perBook()).toEqual([5, 5, 2]);
+    // a stray row that chooses nothing does not bring everything back
+    await db.lotDisplayAsset.create({ data: { lotId, assetId: books[0]!.photos[0]!.asset.id } });
+    expect(await perBook()).toEqual([5, 5, 2]);
+    // showing one more is the person's choice, on top of what was there
+    await setLotAssetHidden(s.org.admin, lotId, books[0]!.photos[13]!.asset.id, false);
+    expect(await perBook()).toEqual([6, 5, 2]);
+  });
+});
+
 describe.skipIf(!hasDb)("bidspirit: the designed cover", () => {
   it("a current cover is the first picture; a re-made one replaces it", async () => {
     const s = await setup("bs-cover");
@@ -713,6 +734,24 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect((await db.lot.findUniqueOrThrow({ where: { id: moved.id } })).startingPrice?.toFixed(0)).toBe("100");
     expect((await auto(target.id))!.status).toBe("SUCCEEDED");
     expect(shown(s, opened.externalId)).toEqual([["1", "כותרת: ספר 1"]]);
+  });
+
+  it("uploaded lots combined into one: the absorbed items are hidden, and the kept one changes once approved", async () => {
+    const s = await automatic("bs-auto-merge", 3);
+    await auto(s.catalog.id);
+    const [a, b] = [s.lots[0]!, s.lots[1]!];
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: [a.lotId, b.lotId], keepLotId: a.lotId, keepPrice: true });
+    await updateLot(s.org.admin, a.lotId, { title: "שני ספרים", description: "תיאור משותף לשני הספרים" });
+
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    // the third closed up to number 2; the kept item still shows what was approved before
+    expect(shown(s)).toEqual([["1", "כותרת: ספר 1"], ["2", "כותרת: ספר 3"]]);
+    expect(remoteSale(s).lots).toHaveLength(3);
+
+    await setLotApproval(s.org.admin, a.lotId, { approve: true });
+    await db.itemDesign.updateMany({ where: { lotId: a.lotId }, data: { plainChosen: true, status: "READY" } });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(shown(s)).toEqual([["1", "שני ספרים"], ["2", "כותרת: ספר 3"]]);
   });
 
   it("a sold or unsold lot is the result of the sale and stays as it is", async () => {

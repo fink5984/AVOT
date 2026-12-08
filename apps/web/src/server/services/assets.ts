@@ -11,7 +11,7 @@ import { lockItem, recountItem } from "./lot-counters";
 import { resolveItemTarget } from "./inventory";
 import { log } from "../log";
 import { memberItemIds } from "./lot-members";
-import { effectiveLotGallery, keepPublishedAsLotChoices } from "./gallery";
+import { effectiveLotGallery, keepPublishedAsLotChoices, lotHasOwnChoices } from "./gallery";
 
 /*
  * Source photos belong to the InventoryItem (the physical copy). A catalog lot
@@ -129,7 +129,7 @@ export async function listCombinedLotAssets(orgId: string, lot: { id: string; pr
   const catIdx = new Map(PHOTO_CATEGORIES.map((c, i) => [c, i]));
   const firstItem = itemIds[0] ? itemInfo.get(itemIds[0]) : undefined;
   // a lot with no choices of its own publishes what each book chose: that is what is shown here
-  const own = display.length > 0 || (await db.lotDisplayCrop.count({ where: { lotId: lot.id } })) > 0;
+  const own = lotHasOwnChoices(display, await db.lotDisplayCrop.count({ where: { lotId: lot.id } }));
   const published = own ? null : await effectiveLotGallery(lot.id);
   const chosen = published?.source === "book" ? new Map(published.pictures.flatMap((p, i) => (p.type === "photo" ? [[p.assetId, i] as const] : []))) : null;
   const primary = lot.primaryAssetId ?? published?.pictures.find((p) => p.isMain && p.type === "photo")?.assetId ?? firstItem?.primaryAssetId ?? null;

@@ -310,6 +310,21 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   return { copy, issues, needsRefresh };
 }
 
+/**
+ * A lot of several books, without AI: its whole headline is not a name (a few words of it are), and the year of one of
+ * the books is not the year of the lot.
+ */
+export function lotCopy(text: CatalogText): DesignCopy {
+  const copy = autoCopy({ headline: text.headline, description: text.description });
+  const years = yearsIn(`${text.headline}\n${text.description}`);
+  if (years.some((y) => !sameYear(y, years[0]!))) {
+    copy.yearHe = null;
+    copy.yearEn = null;
+    delete copy.quotes.yearHe;
+  }
+  return copy;
+}
+
 /** A copy made from the catalog text alone (no AI): the name, the year and place when clearly stated, the badges. */
 export function autoCopy(text: CatalogText, fields: { title?: string | null; author?: string | null; printPlace?: string | null } = {}): DesignCopy {
   const full = `${text.headline}\n${text.description}`;
