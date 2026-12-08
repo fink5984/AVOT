@@ -5,7 +5,7 @@ import { notFound } from "../errors";
 import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { getLotForUser } from "../services/lots";
-import { autoPaused } from "./auto";
+import { autoPaused, queuedLots } from "./auto";
 import { writeBlockers } from "./connection";
 import { describeDiff, diffPayload, type LotDiff } from "./diff";
 import type { Conflict } from "./execute";
@@ -111,7 +111,11 @@ export async function catalogOverview(user: UserPrincipal, catalogId: string, op
   const active = runs.find((r) => ACTIVE_RUN.includes(r.status)) ?? null;
   const running = new Set(active && active.status !== "NEEDS_ATTENTION" ? active.items.filter((i) => i.status === "PENDING" || i.status === "RUNNING").map((i) => i.lotId) : []);
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
-  const lots = all.map((l) => lotView(l, rowOf.get(l.source.lotId), issues.filter((i) => i.lotId === l.source.lotId), running.has(l.source.lotId)));
+  const queued =
+    link && connection && active?.status !== "NEEDS_ATTENTION"
+      ? await queuedLots({ ...link, connection, catalog }, all.map((l) => ({ lotId: l.source.lotId, hash: l.hash, row: rowOf.get(l.source.lotId), blocked: issues.some((i) => i.lotId === l.source.lotId && i.blocking) })))
+      : new Set<string>();
+  const lots = all.map((l) => lotView(l, rowOf.get(l.source.lotId), issues.filter((i) => i.lotId === l.source.lotId), running.has(l.source.lotId) || queued.has(l.source.lotId)));
   const names = await userNames(runs.map((r) => r.createdById));
   const inCatalog = new Set(all.map((l) => l.source.lotId));
   const count = (states: LotSyncState[]) => lots.filter((l) => states.includes(l.state)).length;
@@ -121,6 +125,7 @@ export async function catalogOverview(user: UserPrincipal, catalogId: string, op
       ? { mode: connection.mode, status: connection.status, statusMessage: connection.statusMessage, host: connection.mode === "MOCK" ? "סימולציה מקומית" : (environment ?? "") }
       : null,
     blockers: writeBlockers(connection),
+    queued: queued.size,
     createBlockers: createSaleBlockers(connection),
     link: link
       ? {
@@ -159,13 +164,15 @@ export type CatalogSyncOverview = Awaited<ReturnType<typeof catalogOverview>>;
 
 export async function lotSyncDetail(user: UserPrincipal, lotId: string) {
   const lot = await getLotForUser(user, lotId);
-  const { connection, link } = await catalogContext(user, lot.catalogId);
+  const { catalog, connection, link } = await catalogContext(user, lot.catalogId);
   if (!connection || !link) return { linked: false as const, catalogId: lot.catalogId };
   const row = await db.externalLot.findUnique({ where: { saleId_lotId: { saleId: link.id, lotId } } });
   const active = lot.assignmentStatus === "ACTIVE" && !lot.mergedIntoLotId;
   const [current] = active ? await currentLots(connection, link, user.organizationId, lot.catalogId, [lotId]) : [];
-  const issues = current ? await evaluate([current], [current], { publishedCover: publishedCoverLots(row ? [row] : []) }) : [];
+  const issues = current ? await evaluate([current], [current], { publishedCover: publishedCoverLots(row ? [row] : []) }, { checkFiles: link.autoSync }) : [];
   const running = !!(await db.syncRunItem.findFirst({ where: { lotId, status: { in: ["PENDING", "RUNNING"] }, run: { saleId: link.id, status: { in: ["QUEUED", "RUNNING"] } } }, select: { id: true } }));
+  const stuck = await db.syncRun.findFirst({ where: { saleId: link.id, status: "NEEDS_ATTENTION" }, select: { id: true } });
+  const queued = current && !stuck ? (await queuedLots({ ...link, connection, catalog }, [{ lotId, hash: current.hash, row: row ?? undefined, blocked: issues.some((i) => i.blocking) }])).has(lotId) : false;
   const history = row ? await db.syncRunItem.findMany({ where: { externalLotId: row.id }, include: { run: true }, orderBy: { run: { createdAt: "desc" } }, take: 15 }) : [];
   const names = await userNames([...history.map((h) => h.run.createdById), row?.originalById ?? null]);
   const original = (row?.originalSnapshot as LotPayload | null) ?? null;
@@ -175,7 +182,8 @@ export async function lotSyncDetail(user: UserPrincipal, lotId: string) {
     mode: connection.mode,
     initialDone: !!link.firstSyncCompletedAt || link.autoSync,
     autoSync: link.autoSync,
-    view: current ? lotView(current, row ?? undefined, issues, running) : null,
+    queued,
+    view: current ? lotView(current, row ?? undefined, issues, running || queued) : null,
     original: original ? { at: row!.originalAt!.toISOString(), by: row!.originalById ? (names.get(row!.originalById) ?? null) : null, changes: current ? describeDiff(diffPayload(original, current.payload)) : [], diff: current ? diffPayload(original, current.payload) : null } : null,
     verification: (row?.verification as unknown as Verification | null) ?? null,
     history: history.map((h) => ({

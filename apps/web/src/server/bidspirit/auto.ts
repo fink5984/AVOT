@@ -22,7 +22,7 @@ import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queue
  * screen has to remember to report it. A catalog with nothing to send causes no request to the platform at all.
  */
 
-export const AUTO_INTERVAL_MS = 60_000;
+export const AUTO_INTERVAL_MS = 20_000;
 /** a version that failed is tried again after a while, and only a few times: then it waits for a change or a person */
 const RETRY_AFTER_MS = 15 * 60_000;
 const MAX_FAILURES = 3;
@@ -52,6 +52,31 @@ async function failedTooOften(row: ExternalLot, hash: string): Promise<boolean> 
   const same = items.filter((i) => i.action !== "HIDE" && payloadHash(i.payload as unknown as LotPayload) === hash);
   if (!same.length) return false;
   return same.length >= MAX_FAILURES || Date.now() - (same[0]!.finishedAt?.getTime() ?? 0) < RETRY_AFTER_MS;
+}
+
+/**
+ * The lots the next round will send. The screens show them as being synchronized, so nobody presses the button for
+ * something that is already on its way.
+ */
+export async function queuedLots(sale: Sale, lots: { lotId: string; hash: string; row: ExternalLot | undefined; blocked: boolean }[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!sale.autoSync || autoPaused(sale.connection, sale.catalog) || (heldBack.get(sale.id) ?? 0) > Date.now()) return out;
+  for (const l of lots) if (!l.blocked && isPending(l.row, l.hash) && !(l.row && (await failedTooOften(l.row, l.hash)))) out.add(l.lotId);
+  return out;
+}
+
+const nudged = new Map<string, number>();
+
+/** Somebody is looking at a lot that waits: its catalog's round starts now rather than at the next tick. */
+export function nudgeAutoSync(catalogId: string): void {
+  if ((nudged.get(catalogId) ?? 0) > Date.now()) return;
+  nudged.set(catalogId, Date.now() + 5000);
+  void db.externalSale
+    .findMany({ where: { catalogId, autoSync: true, unlinkedAt: null }, include: { connection: true, catalog: true } })
+    .then(async (sales) => {
+      for (const sale of sales) await autoSyncSale(sale);
+    })
+    .catch((err) => log.error("bidspirit automatic sync failed", { catalogId, err }));
 }
 
 /** Starts a run for one catalog if there is something to send. Returns the run id. */

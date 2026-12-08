@@ -649,6 +649,23 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteSale(s).lots).toHaveLength(3);
   });
 
+  it("what is on its way shows as being synchronized, with no button, and every item is in the large view", async () => {
+    const s = await automatic("bs-auto-shown", 1);
+    const waiting = (await catalogOverview(s.org.admin, s.catalog.id)).lots[0]!;
+    expect([waiting.state, waiting.canSync]).toEqual(["SYNCING", false]);
+    expect(await lotSyncDetail(s.org.admin, s.lots[0]!.lotId)).toMatchObject({ queued: true, view: { state: "SYNCING" } });
+
+    await auto(s.catalog.id);
+    expect((await catalogOverview(s.org.admin, s.catalog.id)).lots[0]!.state).toBe("SYNCED");
+    expect(remoteLot(s, 1).largeDisplay).toBe("true");
+
+    // without automatic synchronization the button is the way, as before
+    await setAutoSync(s.org.admin, s.catalog.id, false);
+    await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "210" });
+    const manual = (await catalogOverview(s.org.admin, s.catalog.id)).lots[0]!;
+    expect([manual.state, manual.canSync]).toEqual(["CHANGED", true]);
+  });
+
   it("a lot moved to another catalog is hidden in the old sale and goes up in the new one", async () => {
     const s = await automatic("bs-auto-move", 3);
     await auto(s.catalog.id);

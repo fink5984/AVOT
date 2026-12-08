@@ -20,6 +20,7 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
   const load = useCallback(() => api<LotSyncDetail>(`/api/lots/${lotId}/bidspirit`).then(setData, () => undefined), [lotId]);
   const view = data?.linked ? data.view : null;
   const syncing = view?.state === "SYNCING";
+  const auto = !!(data?.linked && data.autoSync);
   const unlinked = data?.linked === false;
   useEffect(() => {
     void load();
@@ -28,9 +29,9 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
     // edits on this page are saved in place, so the status is re-read quietly
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void load();
-    }, syncing ? 2000 : 10_000);
+    }, syncing ? 2000 : auto ? 4000 : 10_000);
     return () => clearInterval(timer);
-  }, [load, stamp, syncing, unlinked]);
+  }, [load, stamp, syncing, unlinked, auto]);
 
   const sync = useStartSync(data?.catalogId ?? "", !!(data?.linked && data.perms.approve), () => void load());
   if (!data?.linked || !view) return null;
@@ -42,9 +43,14 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
     <Panel title="ביטספיריט" actions={<SyncStateBadge state={view.state} label={view.stateLabel} />} bodyClassName="space-y-3 p-4">
       <div data-testid="bidspirit-lot" data-state={view.state} className="space-y-3 text-[13px]">
         {data.mode === "MOCK" && <p className="text-[12px] text-info">סימולציה</p>}
+        {syncing && (
+          <p className="rounded-md bg-info-soft px-3 py-2 font-medium text-info" role="status">
+            מסנכרן לביטספיריט…
+          </p>
+        )}
         {changed && !view.postponed && view.state !== "SYNCING" && (
           <p className="rounded-md bg-accent-soft px-3 py-2 font-medium text-accent-2" role="status">
-            הפריט עודכן באבות, אך השינויים עדיין לא עודכנו בביטספיריט.{data.autoSync && !blocking.length && " הם יישלחו לבד תוך כדקה."}
+            הפריט עודכן באבות, אך השינויים עדיין לא עודכנו בביטספיריט.
           </p>
         )}
         {view.state === "WAITING_APPROVAL" && <p className="font-medium text-warn">ממתין לאישור. אפשר לסנכרן רק אחרי שהאישור יושלם.</p>}

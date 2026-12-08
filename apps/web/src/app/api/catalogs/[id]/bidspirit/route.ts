@@ -1,6 +1,7 @@
 import { authenticateUser } from "@/server/auth/principal";
 import { json, route } from "@/server/http";
 import { catalogOverview } from "@/server/bidspirit/views";
+import { nudgeAutoSync } from "@/server/bidspirit/auto";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -8,5 +9,7 @@ type Ctx = { params: Promise<{ id: string }> };
 export const GET = route<Ctx>(async (req, { params }) => {
   const files = new URL(req.url).searchParams.get("files") === "1";
   const user = await authenticateUser(req, files ? "bidspirit.check" : "bidspirit.view");
-  return json(await catalogOverview(user, (await params).id, { checkFiles: files }));
+  const overview = await catalogOverview(user, (await params).id, { checkFiles: files });
+  if (overview.queued && !overview.activeRun) nudgeAutoSync(overview.catalog.id);
+  return json(overview);
 });

@@ -34,11 +34,17 @@ export function CatalogSync({ initial, canManageConnection }: { initial: Catalog
 
   // while a run works, and when the person comes back from fixing a lot
   const working = !!data.activeRun && data.activeRun.status !== "NEEDS_ATTENTION";
+  const onItsWay = data.lots.filter((l) => l.state === "SYNCING").length;
+  const auto = !!data.link?.autoSync;
   useEffect(() => {
-    if (!working) return;
-    const timer = setInterval(() => void refresh().catch(() => undefined), 2000);
+    // with automatic synchronization a change made elsewhere appears here by itself
+    const every = working || onItsWay ? 3000 : auto ? 10_000 : 0;
+    if (!every) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refresh().catch(() => undefined);
+    }, every);
     return () => clearInterval(timer);
-  }, [working, refresh]);
+  }, [working, onItsWay, auto, refresh]);
   useEffect(() => {
     const onFocus = () => void refresh().catch(() => undefined);
     window.addEventListener("focus", onFocus);
@@ -160,8 +166,8 @@ export function CatalogSync({ initial, canManageConnection }: { initial: Catalog
 
       <div className="flex flex-wrap items-center gap-2">
         {link && perms.sync && (
-          <Button variant="primary" icon={<ArrowUpFromLine />} loading={sync.busy} disabled={!canRun || (!first && !waiting)} onClick={() => void sync.start({ kind: "CHANGES" })}>
-            {first ? "העלאת הקטלוג לביטספיריט" : waiting ? `סנכרון כל השינויים (${waiting})` : "אין שינויים לסנכרון"}
+          <Button variant="primary" icon={<ArrowUpFromLine />} loading={sync.busy || (auto && onItsWay > 0)} disabled={!canRun || (!first && !waiting)} onClick={() => void sync.start({ kind: "CHANGES" })}>
+            {auto && onItsWay ? `מסנכרן ${onItsWay} לוטים…` : first ? "העלאת הקטלוג לביטספיריט" : waiting ? `סנכרון כל השינויים (${waiting})` : "אין שינויים לסנכרון"}
           </Button>
         )}
         {link && perms.sync && retryable > 0 && !first && (
@@ -386,8 +392,8 @@ function Lots({ data, canRun, busy, onSync, onConflict }: { data: CatalogSyncOve
                 בדיקה
               </Button>
             ) : (
-              <Button size="sm" disabled={!canRun || !started || !l.canSync || busy} onClick={() => onSync(l.lotId)}>
-                {l.state === "ERROR" ? "ניסיון חוזר" : "סנכרון"}
+              <Button size="sm" loading={l.state === "SYNCING"} disabled={!canRun || !started || !l.canSync || busy} onClick={() => onSync(l.lotId)}>
+                {l.state === "SYNCING" ? "מסנכרן" : l.state === "ERROR" ? "ניסיון חוזר" : "סנכרון"}
               </Button>
             )}
           </li>

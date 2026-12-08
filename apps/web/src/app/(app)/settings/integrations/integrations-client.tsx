@@ -118,6 +118,7 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
             )}
           </Field>
           <Checkbox label="תמונת השער המעוצבת ראשונה" checked={form.settings.includeCover} onChange={(e) => setForm({ ...form, settings: { ...form.settings, includeCover: e.target.checked } })} />
+          <Checkbox label="כל פריט בתצוגה גדולה" checked={form.settings.largeDisplay} onChange={(e) => setForm({ ...form, settings: { ...form.settings, largeDisplay: e.target.checked } })} />
           <Checkbox label="לשלוח שדה מצב בנפרד (רק כשהתיאור לא מזכיר את המצב)" checked={form.settings.sendCondition} onChange={(e) => setForm({ ...form, settings: { ...form.settings, sendCondition: e.target.checked } })} />
         </fieldset>
 

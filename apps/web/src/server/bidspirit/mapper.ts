@@ -65,6 +65,7 @@ export const MANAGED_FIELDS = {
   categoryId: "קטגוריה",
   internalCatalogNumber: "מספרי מלאי",
   sellerId: "מוכר",
+  largeDisplay: "תצוגה גדולה",
 } as const;
 export type ManagedField = keyof typeof MANAGED_FIELDS;
 export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
@@ -73,12 +74,15 @@ export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
 export const AVOT_CURRENCY = "USD";
 
 /** one-line fields are sent as plain text; the description and condition as HTML (html.ts) */
-export const plain = (s: string | null | undefined) => (s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
+// a run of spaces is one space: the platform keeps it that way (seen on a title), so that is what is sent
+export const plain = (s: string | null | undefined) => (s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ").replace(/ $/gm, "").trim();
 
 export const priceValue = (price: string | null) => (price === null ? "" : String(Number(price)));
 
 export interface MapOptions {
   sendCondition: boolean;
+  /** every item is shown in the platform's large view */
+  largeDisplay?: boolean;
   /** AVOT category name -> the platform's category id (matched by name in the linked sale) */
   categoryIds: Map<string, string>;
 }
@@ -103,6 +107,7 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   if (o.sendCondition) fields.mainLangConditionReport = SAYS_CONDITION.test(plain(s.description)) ? "" : toHtml([{ t: plain(s.condition) }]);
   // no match: the category on the platform is left alone
   if (categoryId) fields.categoryId = categoryId;
+  if (o.largeDisplay) fields.largeDisplay = "true";
   if (s.sellerId) fields.sellerId = s.sellerId;
   return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags };
 }

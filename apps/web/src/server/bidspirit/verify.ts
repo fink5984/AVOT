@@ -43,7 +43,7 @@ export function normalizeValue(field: string, v: unknown): string {
     .replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&");
-  return s.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
+  return s.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ").replace(/ $/gm, "").trim();
 }
 
 export const sameValue = (field: string, a: unknown, b: unknown) => normalizeValue(field, a) === normalizeValue(field, b);

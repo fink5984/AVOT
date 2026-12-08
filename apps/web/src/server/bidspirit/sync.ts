@@ -41,6 +41,7 @@ export const backoffMs = (attempts: number) => Math.min(5 * 60_000, 5_000 * 2 **
 
 export const mapOptionsOf = (connection: PlatformConnection, sale: ExternalSale) => ({
   sendCondition: settingsOf(connection).sendCondition,
+  largeDisplay: settingsOf(connection).largeDisplay,
   categoryIds: new Map(((sale.categories as { id: string; name: string }[] | null) ?? []).map((c) => [c.name.trim(), c.id])),
 });
 
@@ -51,7 +52,7 @@ export interface CurrentLot extends LoadedLot {
 
 export async function currentLots(connection: PlatformConnection | null, sale: ExternalSale | null, organizationId: string, catalogId: string, lotIds?: string[]): Promise<CurrentLot[]> {
   const loaded = await loadCatalogLots(organizationId, catalogId, settingsOf(connection), lotIds);
-  const options = sale && connection ? mapOptionsOf(connection, sale) : { sendCondition: settingsOf(connection).sendCondition, categoryIds: new Map<string, string>() };
+  const options = sale && connection ? mapOptionsOf(connection, sale) : { sendCondition: settingsOf(connection).sendCondition, largeDisplay: settingsOf(connection).largeDisplay, categoryIds: new Map<string, string>() };
   // every book goes up under its consignor's seller, as a person linked it; without one the lot is not ready
   const environment = sale?.environment ?? (connection && (connection.mode === "MOCK" || connection.baseUrl) ? environmentOf(connection) : null);
   const sellers = environment ? new Map((await db.consignorSeller.findMany({ where: { organizationId, environment } })).map((s) => [s.consignorId, s.externalSellerId])) : null;

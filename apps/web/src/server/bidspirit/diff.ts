@@ -19,7 +19,7 @@ export function diffPayload(before: LotPayload, after: LotPayload): LotDiff {
     const a = before.fields[f] ?? "";
     const b = after.fields[f]!;
     // shown to a person as text, not as markup
-    const show = (v: string) => (RICH_FIELDS.has(f) ? htmlToText(v) : v);
+    const show = (v: string) => (f === "largeDisplay" ? (v === "true" ? "כן" : "") : RICH_FIELDS.has(f) ? htmlToText(v) : v);
     if (a !== b) fields.push({ field: f, label: fieldLabel(f), before: show(a), after: show(b) });
   }
 
