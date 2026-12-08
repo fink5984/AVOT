@@ -211,6 +211,13 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     note("שדות הפריט עודכנו");
     remote = await read(remote.id);
   }
+  const wantedSeller = payload.fields.sellerId;
+  if (wantedSeller && String(remote.fields.sellerId ?? "") !== wantedSeller) {
+    await platform.setSeller(remote.id, wantedSeller);
+    note("הפריט שויך למוכר");
+    if (action === "NOOP") action = "UPDATE";
+    remote = await read(remote.id);
+  }
   const lotId = remote.id;
   const remember = async () => {
     state.baseline = baselineOf(remote!, managed);
@@ -307,6 +314,8 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
 
   /* 10. read back and verify */
   remote = await read(lotId);
+  // money is paid by it: a seller that cannot be read back is not "verified"
+  if (wantedSeller && String(remote.fields.sellerId ?? "") !== wantedSeller) extra.push({ field: "seller", label: "שיוך המוכר", result: "mismatch" });
   if (i.manageTags && payload.tags.length) {
     const has = "tags" in remote.fields ? String(remote.fields.tags ?? "") : null;
     extra.push({ field: "tags", label: "תגיות", result: has === null ? "unverifiable" : has === payload.tags.join(",") ? "ok" : "mismatch" });

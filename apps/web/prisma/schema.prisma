@@ -539,6 +539,7 @@ model Consignor {
   portalUsers    User[]
   portalInvites  Invite[]
   changeRequests ConsignorChangeRequest[]
+  platformSellers ConsignorSeller[]
 
   @@index([organizationId, name])
   @@index([organizationId, archivedAt])
@@ -2829,4 +2830,24 @@ model SyncRunItem {
   @@unique([runId, externalLotId])
   @@index([externalLotId])
   @@index([lotId])
+}
+
+/// The seller on an external platform that a consignor is. Chosen by a person (never matched automatically).
+model ConsignorSeller {
+  id               String   @id @default(uuid()) @db.Uuid
+  organizationId   String   @db.Uuid
+  consignorId      String   @db.Uuid
+  /// "mock:<connectionId>" or the API host
+  environment      String
+  externalSellerId String
+  /// as it was on the platform when linked, for the screens
+  name             String
+  createdHere      Boolean  @default(false)
+  linkedById       String?  @db.Uuid
+  linkedAt         DateTime @default(now())
+
+  consignor Consignor @relation(fields: [consignorId], references: [id], onDelete: Cascade)
+
+  @@unique([consignorId, environment])
+  @@index([organizationId])
 }

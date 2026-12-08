@@ -45,6 +45,11 @@ export const INTERNAL = {
   removeImage: { path: "/admin/catalog/images/remove", write: true, op: "removeImage" },
   categories: { path: "/admin/catalog/categories/getCategories", write: false, op: "listCategories" },
   setTags: { path: "/admin/catalog/categories/setLotsTags", write: true, op: "setTags" },
+  // the console's sellers list: a search is started, then its result is fetched
+  searchUsers: { path: "/admin/users/data/searchUsersAsync", write: false, op: "listSellers" },
+  searchResult: { path: "/admin/users/data/getAsyncSearchUsersResult", write: false, op: "listSellers" },
+  saveUser: { path: "/admin/users/update/saveDetails", write: true, op: "createSeller" },
+  setSeller: { path: "/admin/users/sellers/contracts/items/bulkUpdateSeller", write: true, op: "setSeller" },
 } as const satisfies Record<string, Endpoint>;
 
 export const OFFICIAL = {
@@ -114,6 +119,11 @@ export class BidspiritClient {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly o: ClientOptions) {}
+
+  /** the first label of the house's address ("otzarot") */
+  get houseCode() {
+    return new URL(this.o.baseUrl).hostname.split(".")[0]!;
+  }
 
   get hasToken() {
     return !!this.o.token;
@@ -310,6 +320,17 @@ export class BidspiritClient {
   async internal(e: Endpoint, params: Record<string, string> = {}): Promise<unknown> {
     this.guard(e);
     return this.renewing(async () => this.unwrap(e, (await this.form(e, params)).body));
+  }
+
+  /** A read the console makes with GET, the parameters in the address. */
+  async internalGet(e: Endpoint, params: Record<string, string> = {}): Promise<unknown> {
+    this.guard(e);
+    return this.renewing(async () => {
+      const { localId, clientVersion } = this.state();
+      const sent = await this.send(e, this.url(e.path, { ...params, localId, clientVersion, _: String(Date.now()) }), { method: "GET", headers: this.headers() });
+      await this.keep(sent.res);
+      return this.unwrap(e, sent.body);
+    });
   }
 
   /** The one request that is not a form: the file's bytes are the body. */

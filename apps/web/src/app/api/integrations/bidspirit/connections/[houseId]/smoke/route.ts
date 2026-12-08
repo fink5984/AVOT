@@ -17,6 +17,8 @@ const schema = z.object({
   index: z.number().int().min(1).max(999_999).optional(),
   removeImage: z.boolean().default(false),
   createSale: z.boolean().default(false),
+  seller: z.string().trim().regex(/^\d{1,12}$/, "מספר מוכר לא תקין").optional(),
+  createSeller: z.boolean().default(false),
   tags: z.boolean().default(false),
 });
 

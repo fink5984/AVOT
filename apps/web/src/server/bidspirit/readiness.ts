@@ -85,6 +85,7 @@ export function lotIssues(lot: LoadedLot, all: LoadedLot[], ctx: ReadinessContex
   if (f.lotAiRunning) add("AI", "תיאור AI ללוט נמצא בהכנה");
   if (f.cover === "rendering") add("COVER", "תמונת השער נמצאת בהכנה");
   else if (f.cover === "outdated" && ctx.publishedCover?.has(s.lotId)) add("COVER", "תמונת השער שפורסמה אינה מעודכנת. יש להפיק אותה מחדש (או לבחור בתמונה רגילה).");
+  if (f.unlinkedConsignor) add("CONSIGNOR", "המפקיד עוד לא משויך למוכר בביטספיריט", { href: `/consignors/${f.unlinkedConsignor}` });
   if (f.dedicatedText) add("NOTICE", "הטקסט בקטלוג שונה מהטקסט שאושר בספר. אין לטקסט כזה שלב אישור נפרד.", { blocking: false });
   return issues;
 }

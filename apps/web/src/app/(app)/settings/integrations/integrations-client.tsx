@@ -322,7 +322,7 @@ interface SmokeResult {
  */
 function SmokeTest({ url, connection, onDone }: { url: string; connection: ConnectionDto; onDone: () => void }) {
   const toast = useToast();
-  const [form, setForm] = useState({ saleId: "", confirm: "", index: "9001", assumeUnpublished: false, removeImage: false, createSale: false, tags: false });
+  const [form, setForm] = useState({ saleId: "", confirm: "", index: "9001", assumeUnpublished: false, removeImage: false, createSale: false, tags: false, seller: "", createSeller: false });
   const [busy, setBusy] = useState<"read" | "write" | null>(null);
   const [result, setResult] = useState<SmokeResult | null>(null);
   const mock = connection.mode === "MOCK";
@@ -334,7 +334,7 @@ function SmokeTest({ url, connection, onDone }: { url: string; connection: Conne
     try {
       const r = await api<SmokeResult>(`${url}/smoke`, {
         method: "POST",
-        json: { saleId: form.saleId || undefined, write, ...(write ? { confirm: form.confirm, index: Number(form.index), assumeUnpublished: form.assumeUnpublished, removeImage: form.removeImage, createSale: form.createSale, tags: form.tags } : {}) },
+        json: { saleId: form.saleId || undefined, write, ...(write ? { confirm: form.confirm, index: Number(form.index), assumeUnpublished: form.assumeUnpublished, removeImage: form.removeImage, createSale: form.createSale, tags: form.tags, seller: form.seller || undefined, createSeller: form.createSeller } : {}) },
       });
       setResult(r);
       onDone();
@@ -376,11 +376,15 @@ function SmokeTest({ url, connection, onDone }: { url: string; connection: Conne
             <Field label="מספר לוט ראשון לניסוי" className="w-40">
               {(p) => <Input {...p} dir="ltr" value={form.index} onChange={(e) => setForm({ ...form, index: e.target.value })} />}
             </Field>
+            <Field label="מספר מוכר לניסוי השיוך" className="w-48">
+              {(p) => <Input {...p} dir="ltr" inputMode="numeric" value={form.seller} onChange={(e) => setForm({ ...form, seller: e.target.value })} />}
+            </Field>
           </div>
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             <Checkbox label="בדקתי: המכירה לא מפורסמת" checked={form.assumeUnpublished} onChange={(e) => setForm({ ...form, assumeUnpublished: e.target.checked })} />
             <Checkbox label="לבדוק גם מחיקת תמונה (של הניסוי)" checked={form.removeImage} onChange={(e) => setForm({ ...form, removeImage: e.target.checked })} />
             <Checkbox label="לבדוק גם פתיחת מכירה (תיפתח מכירת ניסיון מוסתרת, שתמחקו ידנית)" checked={form.createSale} onChange={(e) => setForm({ ...form, createSale: e.target.checked })} />
+            <Checkbox label="לבדוק גם פתיחת מוכר (ייפתח מוכר ניסיון, שתמחקו ידנית)" checked={form.createSeller} onChange={(e) => setForm({ ...form, createSeller: e.target.checked })} />
             <Checkbox label="לבדוק גם תגיות" checked={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.checked })} />
           </div>
           <Button variant="danger" loading={busy === "write"} disabled={!!busy || !form.saleId || form.confirm !== form.saleId} onClick={() => void run(true)}>

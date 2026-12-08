@@ -1,13 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, Pencil, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Gavel, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { ConsignorDialog } from "@/components/consignors/consignor-dialog";
 import { api, errorMessage } from "@/lib/api";
 import type { ConsignorDto } from "@/server/services/consignors";
+import { SellerDialog } from "@/components/bidspirit/seller-dialog";
+import type { ConsignorSellers } from "@/server/bidspirit/sellers";
 
 /** Edit, archive / restore and (only when no book was ever deposited) delete. A consignor with books is never deleted. */
 export function ConsignorCardActions({ consignor }: { consignor: ConsignorDto }) {
@@ -15,6 +17,12 @@ export function ConsignorCardActions({ consignor }: { consignor: ConsignorDto })
   const toast = useToast();
   const [edit, setEdit] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sellers, setSellers] = useState<ConsignorSellers | null>(null);
+  const [sellerOpen, setSellerOpen] = useState(false);
+  useEffect(() => {
+    if (!sellerOpen) void api<ConsignorSellers>(`/api/consignors/${consignor.id}/bidspirit`).then(setSellers, () => undefined);
+  }, [consignor.id, sellerOpen]);
+  const linkedSeller = sellers?.houses.find((h) => h.link)?.link;
 
   async function run(fn: () => Promise<void>, done: string, after?: () => void) {
     setBusy(true);
@@ -31,6 +39,12 @@ export function ConsignorCardActions({ consignor }: { consignor: ConsignorDto })
 
   return (
     <>
+      {!!sellers?.houses.length && (
+        <Button icon={<Gavel />} onClick={() => setSellerOpen(true)}>
+          {linkedSeller ? `מוכר בביטספיריט: ${linkedSeller.name}` : "שיוך למוכר בביטספיריט"}
+        </Button>
+      )}
+      {sellerOpen && sellers && <SellerDialog data={sellers} onClose={() => setSellerOpen(false)} />}
       <Button icon={<Pencil />} onClick={() => setEdit(true)}>
         עריכה
       </Button>

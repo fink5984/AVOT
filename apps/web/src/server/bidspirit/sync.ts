@@ -11,7 +11,7 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
 import { getLotForUser } from "../services/lots";
-import { isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
+import { environmentOf, isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
@@ -52,7 +52,15 @@ export interface CurrentLot extends LoadedLot {
 export async function currentLots(connection: PlatformConnection | null, sale: ExternalSale | null, organizationId: string, catalogId: string, lotIds?: string[]): Promise<CurrentLot[]> {
   const loaded = await loadCatalogLots(organizationId, catalogId, settingsOf(connection), lotIds);
   const options = sale && connection ? mapOptionsOf(connection, sale) : { sendCondition: settingsOf(connection).sendCondition, categoryIds: new Map<string, string>() };
+  // every book goes up under its consignor's seller, as a person linked it; without one the lot is not ready
+  const environment = sale?.environment ?? (connection && (connection.mode === "MOCK" || connection.baseUrl) ? environmentOf(connection) : null);
+  const sellers = environment ? new Map((await db.consignorSeller.findMany({ where: { organizationId, environment } })).map((s) => [s.consignorId, s.externalSellerId])) : null;
   return loaded.map((l) => {
+    const consignors = [...new Set(l.facts.books.map((b) => b.consignorId))];
+    if (sellers && consignors.length === 1 && consignors[0]) {
+      l.source.sellerId = sellers.get(consignors[0]) ?? null;
+      l.facts.unlinkedConsignor = l.source.sellerId ? null : consignors[0];
+    }
     const payload = mapLot(l.source, options);
     return { ...l, payload, hash: payloadHash(payload) };
   });

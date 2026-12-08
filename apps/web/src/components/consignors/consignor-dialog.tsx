@@ -7,6 +7,8 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/field";
 import { api, errorMessage } from "@/lib/api";
 import type { ConsignorDto } from "@/server/services/consignors";
+import { SellerDialog } from "@/components/bidspirit/seller-dialog";
+import type { ConsignorSellers } from "@/server/bidspirit/sellers";
 
 export type ConsignorLite = Pick<ConsignorDto, "id" | "name">;
 
@@ -32,6 +34,11 @@ export function ConsignorDialog({
   const editing = !!initial;
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // after a new consignor was saved: which Bidspirit seller is it (the opener hears of the consignor afterwards)
+  const [seller, setSeller] = useState<{ consignor: ConsignorDto; data: ConsignorSellers } | null>(null);
+  // the portal exists only in the browser: rendering it before mounting would differ from what the server sent
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   // one key per opening: a double click or a retry after a lost response returns the same consignor
   const opId = useRef(crypto.randomUUID());
   useEffect(() => {
@@ -39,6 +46,7 @@ export function ConsignorDialog({
       opId.current = crypto.randomUUID();
       setError(null);
       setSaving(false);
+      setSeller(null);
     }
   }, [open]);
 
@@ -59,6 +67,10 @@ export function ConsignorDialog({
       const r = editing
         ? await api<{ consignor: ConsignorDto }>(`/api/consignors/${initial!.id}`, { method: "PATCH", json: body })
         : await api<{ consignor: ConsignorDto }>("/api/consignors", { method: "POST", json: { ...body, opId: opId.current } });
+      if (!editing) {
+        const data = await api<ConsignorSellers>(`/api/consignors/${r.consignor.id}/bidspirit`).catch(() => null);
+        if (data?.houses.some((h) => !h.link)) return setSeller({ consignor: r.consignor, data });
+      }
       onSaved(r.consignor);
       onClose();
     } catch (err) {
@@ -68,7 +80,19 @@ export function ConsignorDialog({
     }
   }
 
-  if (typeof document === "undefined") return null;
+  if (!mounted) return null;
+  if (seller && open) {
+    return createPortal(
+      <SellerDialog
+        data={seller.data}
+        onClose={() => {
+          onSaved(seller.consignor);
+          onClose();
+        }}
+      />,
+      document.body,
+    );
+  }
   return createPortal(
     <Dialog open={open} onClose={() => !saving && onClose()} title={editing ? "עריכת מפקיד" : "מפקיד חדש"} width="sm">
       <form onSubmit={submit} className="space-y-3.5">

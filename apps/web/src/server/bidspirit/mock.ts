@@ -62,6 +62,9 @@ export interface MockState {
   seq: number;
   sales: MockSale[];
   sessions: string[];
+  sellers?: { id: number; firstName: string; lastName: string; email: string; phone: string }[];
+  /** the results of started searches */
+  searches?: Record<string, { skip: number; limit: number }>;
   mfaRequired: boolean;
   /** uploaded, not yet attached files */
   uploads: Record<string, { sha256: string; size: number }>;
@@ -80,6 +83,7 @@ export function freshState(): MockState {
     seq: 1000,
     sales: [{ id: 227, number: "45", name: "מכירת ניסיון (סימולציה)", currency: "USD", published: false, state: "PENDING", date: "2027-01-10", time: "19:00", lots: [], categories: [] }],
     sessions: [],
+    sellers: [{ id: 900, firstName: "מוכר", lastName: "קיים", email: "", phone: "050-0000000" }],
     mfaRequired: false,
     uploads: {},
     pictures: {},
@@ -235,7 +239,7 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       if (!sale) return fail("NOT_FOUND", "no such auction");
       if (!p("itemIndex")) return fail("VALIDATION", "itemIndex is required");
       const fields: Record<string, unknown> = {};
-      for (const [k, v] of params) if (!["localId", "clientVersion", "auctionId", "id", "imageNames", "imagesListStr"].includes(k)) fields[k] = v;
+      for (const [k, v] of params) if (!["localId", "clientVersion", "auctionId", "id", "imageNames", "imagesListStr", "sellerId"].includes(k)) fields[k] = v;
       // like the real server: long texts are HTML, so a plain line break turns into a space and quotes are encoded
       for (const k of ["mainLangDesc", "mainLangConditionReport"]) if (typeof fields[k] === "string") fields[k] = (fields[k] as string).replace(/\s*\n\s*/g, " ").replace(/"/g, "&quot;");
       const id = p("id");
@@ -248,6 +252,35 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       const lot: MockLot = { ...fields, id: ++state.seq, imageNames: [] };
       sale.lots.push(lot);
       return ok(lotView(lot));
+    }
+    case "/admin/users/data/searchUsersAsync": {
+      const requestId = `req-${++state.seq}`;
+      state.searches = { ...state.searches, [requestId]: { skip: Number(p("skip")), limit: Number(p("limit")) } };
+      return ok(requestId);
+    }
+    case "/admin/users/data/getAsyncSearchUsersResult": {
+      const search = state.searches?.[p("requestId") ?? ""];
+      if (!search) return ok(null);
+      const rows = (state.sellers ?? []).slice(search.skip, search.skip + search.limit).map((u) => {
+        const row: string[] = new Array(56).fill("");
+        Object.assign(row, { 0: String(u.id), 1: "APPROVED", 2: u.email, 3: u.firstName, 4: u.lastName, 9: u.phone, 40: "EXEMPTED_FROM_VAT" });
+        return row;
+      });
+      return ok({ users: rows, count: state.sellers?.length ?? 0 });
+    }
+    case "/admin/users/update/saveDetails": {
+      if (p("newUser") !== "true" || !p("firstName")) return fail("VALIDATION", "a new user needs a name");
+      const user = { id: ++state.seq, firstName: p("firstName")!, lastName: p("lastName") ?? "", email: p("email") ?? "", phone: p("phone") ?? "" };
+      state.sellers = [...(state.sellers ?? []), user];
+      return ok(null);
+    }
+    case "/admin/users/sellers/contracts/items/bulkUpdateSeller": {
+      if (!(state.sellers ?? []).some((u) => String(u.id) === p("sellerId"))) return fail("NOT_FOUND", "no such seller");
+      for (const id of (p("lotIds") ?? "").split(",")) {
+        const lot = lotOf(state, id);
+        if (lot) lot.sellerId = Number(p("sellerId"));
+      }
+      return ok(null);
     }
     case "/admin/system/upload/uploadFileFromBinaryData": {
       const bytes = body instanceof Uint8Array ? body : new Uint8Array();

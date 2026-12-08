@@ -23,6 +23,8 @@ export interface PictureRef {
 }
 
 export interface SourceLot {
+  /** the platform seller of the lot's consignor, when a person linked one */
+  sellerId?: string | null;
   lotId: string;
   lotNumber: number;
   title: string | null;
@@ -62,6 +64,7 @@ export const MANAGED_FIELDS = {
   currency: "מטבע",
   categoryId: "קטגוריה",
   internalCatalogNumber: "מספרי מלאי",
+  sellerId: "מוכר",
 } as const;
 export type ManagedField = keyof typeof MANAGED_FIELDS;
 export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
@@ -95,6 +98,7 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   if (o.sendCondition) fields.mainLangConditionReport = toHtml([{ t: plain(s.condition) }]);
   // no match: the category on the platform is left alone
   if (categoryId) fields.categoryId = categoryId;
+  if (s.sellerId) fields.sellerId = s.sellerId;
   return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags };
 }
 

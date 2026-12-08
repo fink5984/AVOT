@@ -10,6 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { ConsignorDialog } from "@/components/consignors/consignor-dialog";
 import type { ConsignorDto } from "@/server/services/consignors";
+import { SellerDialog } from "@/components/bidspirit/seller-dialog";
+import type { ConsignorSellers, SellerLinks } from "@/server/bidspirit/sellers";
+import { api, errorMessage } from "@/lib/api";
 
 export function ConsignorsAddButton() {
   const router = useRouter();
@@ -32,10 +35,16 @@ export function ConsignorsAddButton() {
   );
 }
 
-export function ConsignorsTable({ consignors, canManage, searching }: { consignors: ConsignorDto[]; canManage: boolean; searching: boolean }) {
+export function ConsignorsTable({ consignors, canManage, searching, sellers }: { consignors: ConsignorDto[]; canManage: boolean; searching: boolean; sellers: SellerLinks }) {
   const router = useRouter();
   const toast = useToast();
   const [edit, setEdit] = useState<ConsignorDto | null>(null);
+  const [seller, setSeller] = useState<{ data: ConsignorSellers; startNew: boolean } | null>(null);
+  const openSeller = (id: string, startNew = false) =>
+    void api<ConsignorSellers>(`/api/consignors/${id}/bidspirit`).then(
+      (data) => setSeller({ data, startNew }),
+      (err) => toast.error(errorMessage(err)),
+    );
 
   if (consignors.length === 0) {
     return (
@@ -57,6 +66,7 @@ export function ConsignorsTable({ consignors, canManage, searching }: { consigno
               <th className="hidden px-2 py-2.5 text-start font-medium sm:table-cell">טלפון</th>
               <th className="hidden px-2 py-2.5 text-start font-medium md:table-cell">דוא״ל</th>
               <th className="w-24 px-2 py-2.5 text-start font-medium">ספרים</th>
+              {sellers && <th className="px-2 py-2.5 text-start font-medium">מוכר בביטספיריט</th>}
               {canManage && <th className="w-px pe-3 ps-2 py-2.5" aria-label="פעולות" />}
             </tr>
           </thead>
@@ -80,6 +90,28 @@ export function ConsignorsTable({ consignors, canManage, searching }: { consigno
                   <span className="block truncate text-end">{c.email ?? <span className="text-faint">—</span>}</span>
                 </td>
                 <td className="num px-2 py-2.5">{c.bookCount}</td>
+                {sellers && (
+                  <td className="relative z-10 px-2 py-1.5" data-testid={`seller-${c.id}`}>
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {!!sellers[c.id]?.names.length && (
+                        <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => openSeller(c.id)}>
+                          {sellers[c.id]!.names.join(", ")}
+                        </button>
+                      )}
+                      {sellers[c.id]?.missing && (
+                        <>
+                          {!!sellers[c.id]!.missingIn.length && <span className="text-[12px] text-muted">חסר ב{sellers[c.id]!.missingIn.join(", ")}:</span>}
+                          <Button size="sm" onClick={() => openSeller(c.id)}>
+                            שיוך
+                          </Button>
+                          <Button size="sm" onClick={() => openSeller(c.id, true)}>
+                            מוכר חדש
+                          </Button>
+                        </>
+                      )}
+                    </span>
+                  </td>
+                )}
                 {canManage && (
                   <td className="relative z-10 pe-3 ps-2 py-1">
                     <IconButton label={`עריכת ${c.name}`} size="sm" onClick={() => setEdit(c)}>
@@ -92,6 +124,16 @@ export function ConsignorsTable({ consignors, canManage, searching }: { consigno
           </tbody>
         </table>
       </div>
+      {seller && (
+        <SellerDialog
+          data={seller.data}
+          startNew={seller.startNew}
+          onClose={() => {
+            setSeller(null);
+            router.refresh();
+          }}
+        />
+      )}
       {edit && (
         <ConsignorDialog
           open

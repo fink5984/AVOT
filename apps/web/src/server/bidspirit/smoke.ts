@@ -31,6 +31,10 @@ export interface SmokeOptions {
   index?: number;
   removeImage?: boolean;
   createSale?: boolean;
+  /** an existing platform seller to assign to a test lot (the house's own test account) */
+  seller?: string;
+  /** open a test seller too (it has to be removed by hand) */
+  createSeller?: boolean;
   tags?: boolean;
   say?: (line: string) => void;
 }
@@ -308,6 +312,21 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
       return { value: true, detail: "הוסתר, נקרא והוחזר", ops: ["hideLot"] };
     });
 
+    if (o.createSeller) {
+      await attempt("פתיחת מוכר ניסיון", async () => {
+        const id = await platform.createSeller(sale.id, { firstName: "ניסיון", lastName: `אבות ${Date.now() % 100000}`, email: "", phone: "", notes: "", vatRule: "EXEMPTED_FROM_VAT" });
+        return { value: id, detail: `מזהה ${id}. יש למחוק אותו ידנית.`, ops: ["listSellers", "createSeller"] };
+      });
+    }
+    if (o.seller) {
+      await attempt("שיוך מוכר לפריט ניסיון", async () => {
+        if (!(await platform.listSellers(sale.id)).some((s) => s.id === o.seller)) throw new Error(`אין מוכר שמספרו ${o.seller}`);
+        await platform.setSeller(first.externalId, o.seller!);
+        const lot = await platform.getLot(sale.id, first.externalId, String(index));
+        if (String(lot?.fields.sellerId ?? "") !== o.seller) throw new Error("המוכר לא נקרא בחזרה על הפריט");
+        return { value: true, detail: `מוכר ${o.seller}`, ops: ["listSellers", "setSeller"] };
+      });
+    }
     if (o.removeImage) {
       await attempt("מחיקת תמונה שהניסוי העלה", async () => {
         const smaller = { ...lotB, images: ["1", "2", "3", "4", "5"].map(picture) };

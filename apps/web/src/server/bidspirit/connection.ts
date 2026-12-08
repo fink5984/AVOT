@@ -90,7 +90,7 @@ function observed(transport: Transport, observe: BuildOptions["observe"]): Trans
 
 /* ───────────── what has been proven ───────────── */
 
-export const SYNC_OPERATIONS: Operation[] = ["login", "listSales", "getCatalog", "getLot", "createLot", "updateLot", "uploadImage", "attachImage", "orderImages"];
+export const SYNC_OPERATIONS: Operation[] = ["login", "listSales", "getCatalog", "getLot", "createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "setSeller"];
 
 export const OPERATION_LABEL: Record<Operation, string> = {
   login: "התחברות",
@@ -108,6 +108,9 @@ export const OPERATION_LABEL: Record<Operation, string> = {
   removeImage: "מחיקת תמונה",
   listCategories: "קטגוריות",
   setTags: "תגיות",
+  listSellers: "רשימת מוכרים",
+  createSeller: "פתיחת מוכר",
+  setSeller: "שיוך מוכר לפריט",
 };
 
 export function verifiedOperations(c: PlatformConnection): Set<Operation> {

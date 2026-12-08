@@ -50,6 +50,8 @@ export interface LotFacts {
   brokenPictures: string[];
   /** the lot's designed cover: none = no design, or the plain photo was chosen */
   cover: "none" | "current" | "rendering" | "outdated";
+  /** the lot's consignor when it was not linked to a platform seller (filled in by the synchronization) */
+  unlinkedConsignor?: string | null;
   /** an ordinary lot whose catalog text differs from the book's approved draft (the system has no approval of its own for it) */
   dedicatedText: boolean;
 }

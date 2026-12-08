@@ -23,6 +23,8 @@ import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspiri
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
 import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
 import { autoSyncSale, setAutoSync } from "@/server/bidspirit/auto";
+import { consignorSellers, houseSellers, sellerAction } from "@/server/bidspirit/sellers";
+import { createConsignor } from "@/server/services/consignors";
 import { MOCK_MFA_CODE, type FaultKind, type MockSale } from "@/server/bidspirit/mock";
 import type { LotPayload } from "@/server/bidspirit/mapper";
 import { consignorOf, hasDb, makeOrg } from "./helpers";
@@ -86,6 +88,7 @@ async function setup(tag: string) {
   const catalog = await createCatalog(org.admin, { auctionHouseId: org.house.id, number: `B${Date.now() % 100000}`, name: `קטלוג ${tag}` });
   await saveConnection(org.admin, org.house.id, { mode: "MOCK" });
   const connection = (await connectionOfHouse(org.house.id))!;
+  await sellerAction(org.admin, await consignorOf(org.admin), { action: "link", houseId: org.house.id, sellerId: "900" });
   return { org, catalog, connection, mock: mockStoreOf(connection.id) };
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -570,7 +573,8 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     const s = await fresh("bs-noai", 1, 2);
     const lot = await db.lot.findFirstOrThrow({ where: { catalogId: s.catalog.id } });
     await db.inventoryItem.update({ where: { id: lot.inventoryItemId }, data: { aiStatus: "NOT_RUN", aiCompletedAt: null } });
-    expect((await catalogOverview(s.org.admin, s.catalog.id)).lots[0]).toMatchObject({ state: "READY", issues: [] });
+    const ready = (await catalogOverview(s.org.admin, s.catalog.id)).lots[0]!;
+    expect([ready.state, ready.issues.filter((i) => i.blocking)]).toEqual(["READY", []]);
     await db.inventoryItem.update({ where: { id: lot.inventoryItemId }, data: { aiStatus: "RUNNING" } });
     expect((await notReady(s)).issues!.map((i) => i.type)).toEqual(["AI"]);
     await db.inventoryItem.update({ where: { id: lot.inventoryItemId }, data: { aiStatus: "NOT_RUN" } });
@@ -694,6 +698,52 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
   });
 });
 
+describe.skipIf(!hasDb)("bidspirit: consignors and sellers", () => {
+  it("a person chooses the seller; the items carry it, and a change of consignor follows", async () => {
+    const s = await setup("bs-seller");
+    const house = s.org.house.id;
+    const consignor = await consignorOf(s.org.admin);
+    const lot = await readyLot(s.org.admin, s.catalog.id, "ספר עם מפקיד", "100", 1);
+    await link(s);
+    await setAutoSync(s.org.admin, s.catalog.id, true);
+
+    // not linked: the lot is not ready, by itself or by hand, and says where to fix it
+    await sellerAction(s.org.admin, consignor, { action: "unlink", houseId: house });
+    expect(await auto(s.catalog.id)).toBeNull();
+    const overview = await catalogOverview(s.org.admin, s.catalog.id);
+    expect(overview.lots[0]!.issues).toMatchObject([{ type: "CONSIGNOR", blocking: true, href: `/consignors/${consignor}` }]);
+    expect(await startSync(s.org.admin, s.catalog.id, {})).toMatchObject({ runId: null, skipped: [{ type: "CONSIGNOR" }] });
+    expect(remoteSale(s).lots).toHaveLength(0);
+
+    expect((await houseSellers(s.org.admin, house)).map((x) => x.id)).toEqual(["900"]);
+    await expect(sellerAction(s.org.admin, consignor, { action: "link", houseId: house, sellerId: "1" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await sellerAction(s.org.admin, consignor, { action: "link", houseId: house, sellerId: "900" });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(remoteLot(s, 1).sellerId).toBe(900);
+    expect(await auto(s.catalog.id)).toBeNull();
+
+    // another consignor, opened in Bidspirit from here
+    const other = (await createConsignor(s.org.admin, { name: "משה כהן" })).id;
+    await sellerAction(s.org.admin, other, { action: "create", houseId: house, firstName: "משה", lastName: "כהן", phone: "", email: "", notes: "", vatRule: "EXEMPTED_FROM_VAT" });
+    const opened = (await consignorSellers(s.org.admin, other)).houses[0]!.link!;
+    expect(opened).toMatchObject({ name: "משה כהן", createdHere: true });
+    await expect(sellerAction(s.org.admin, other, { action: "create", houseId: house, firstName: "משה", lastName: "כהן", phone: "", email: "", notes: "", vatRule: "EXEMPTED_FROM_VAT" })).rejects.toMatchObject({ code: "CONFLICT" });
+    await updateItem(s.org.admin, lot.itemId, { consignorId: other });
+    await approve(s.org.admin, lot.itemId);
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(String(remoteLot(s, 1).sellerId)).toBe(opened.sellerId);
+    expect(remoteSale(s).lots).toHaveLength(1);
+  });
+
+  it("only a system administrator sees or sets the seller", async () => {
+    const s = await setup("bs-seller-perm");
+    const consignor = await consignorOf(s.org.admin);
+    expect((await consignorSellers(s.org.editor, consignor)).houses).toEqual([]);
+    await expect(houseSellers(s.org.editor, s.org.house.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(sellerAction(s.org.editor, consignor, { action: "link", houseId: s.org.house.id, sellerId: "900" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
 describe.skipIf(!hasDb)("bidspirit: the live smoke test (rehearsed against the simulator)", () => {
   it("reads only by default; the write steps create, reorder, update, resume without duplicates and remove", async () => {
     const s = await setup("bs-smoke");
@@ -705,10 +755,10 @@ describe.skipIf(!hasDb)("bidspirit: the live smoke test (rehearsed against the s
     expect(refused.steps.find((x) => x.ok === false)!.step).toBe("אישור לכתיבה");
     expect(remoteSale(s).lots).toHaveLength(0);
 
-    const full = await runSmoke({ connection: s.connection, saleId: "227", write: true, confirm: "227", removeImage: true, tags: true, createSale: true });
+    const full = await runSmoke({ connection: s.connection, saleId: "227", write: true, confirm: "227", removeImage: true, tags: true, createSale: true, seller: "900", createSeller: true });
     expect(full.steps.filter((x) => x.ok === false)).toEqual([]);
     expect(remoteSale(s).lots.map((l) => [l.itemIndex, l.imageNames.length])).toEqual([["9001", 3], ["9002", 5]]);
-    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags", "hideLot"]));
+    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags", "hideLot", "listSellers", "createSeller", "setSeller"]));
     const md = reportMarkdown(full);
     expect(md).toContain("אינה מהווה אימות");
     expect(md).not.toContain("mock-token");

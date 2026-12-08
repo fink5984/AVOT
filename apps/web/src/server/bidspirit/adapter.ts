@@ -1,5 +1,7 @@
 import { BidspiritClient, INTERNAL, OFFICIAL } from "./client";
-import { currencyCode, currencySign, PlatformError, type NewSaleInput, type Operation, type RemoteCategory, type RemoteLot, type RemoteSale, type SalesPlatform } from "./platform";
+import { currencyCode, currencySign, PlatformError, type NewSellerInput, type RemoteSeller, type NewSaleInput, type Operation, type RemoteCategory, type RemoteLot, type RemoteSale, type SalesPlatform } from "./platform";
+
+import { randomBytes } from "node:crypto";
 
 /*
  * Bidspirit's answers into the platform shapes. The reference documents only some of the internal API's answers, so
@@ -69,6 +71,35 @@ export function flattenFields(raw: Rec): { values: Record<string, string>; dropp
 
 /** the kind of catalog this house chooses when it opens a sale in the console */
 const SALE_CONTENT_TYPE = "ART";
+
+/*
+ * The sellers list answers as a table without column names. These positions were identified on the real server (the
+ * first column is the number an item carries as its seller). A row that does not look like this stops the read.
+ */
+const SELLER_COLUMNS = { id: 0, approval: 1, email: 2, firstName: 3, lastName: 4, phone: 9, vatRule: 40, count: 56 };
+const PAGE = 200;
+
+export function parseSellerRow(row: unknown): RemoteSeller | null {
+  if (!Array.isArray(row) || row.length !== SELLER_COLUMNS.count) return null;
+  const cell = (i: number) => (row[i] === null || row[i] === undefined ? "" : String(row[i]));
+  if (!/^\d+$/.test(cell(SELLER_COLUMNS.id)) || !/^[A-Z_]*$/.test(cell(SELLER_COLUMNS.approval)) || !/^[A-Z_]*$/.test(cell(SELLER_COLUMNS.vatRule))) return null;
+  return { id: cell(SELLER_COLUMNS.id), firstName: cell(SELLER_COLUMNS.firstName), lastName: cell(SELLER_COLUMNS.lastName), email: cell(SELLER_COLUMNS.email), phone: cell(SELLER_COLUMNS.phone) };
+}
+
+const address = (name: string, nameDisplay: string, extra: object) => JSON.stringify({ name, nameDisplay, ...extra });
+
+/** a new seller exactly as the console saves one (captured), without a commission record: that is not ours to guess */
+function newSellerForm(i: NewSellerInput): Record<string, string> {
+  return {
+    newUser: "true", approvalState: "APPROVED", isEmailEditable: "true", isSeller: "true", politicallyExposed: "false", skip3dsCheck: "false",
+    autoPaymentEnabled: "false", ignorePurchases: "false", sellerCode: "", externalId: "", preferredDelivery: "", useCompanyDetailsInDocs: "false",
+    notes: i.notes, phoneCountryCode: "", secondPhoneCountryCode: "", preferredLang: "he", company: "", taxNumber: "", hasExtraSellerFields: "false",
+    allowInvitations: "false", email: i.email, firstName: i.firstName, lastName: i.lastName, phone: i.phone, secondPhone: "",
+    residenceJson: address("residence", "כתובת מגורים", { city: "", address: "", zipCode: "", countryCode: "IL", stateCode: "", country: "ישראל" }),
+    shippingJson: address("shipping", "כתובת למשלוח", { withRecipientName: true, recipientName: "", city: "", address: "", zipCode: "", countryCode: "", stateCode: "", country: null }),
+    sellerVatRule: i.vatRule, sellerSelfInvoiceRequired: "false", exemptedFromTax: "false", noDefaultSelfPayment: "false",
+  };
+}
 
 /** what the admin console sends along with a lot (taken from a flow that created lots on the real server) */
 const LOT_TARGET = { catalogType: "AUCTION", categoryToUpdateType: "auction" };
@@ -252,6 +283,42 @@ export class BidspiritAdapter implements SalesPlatform {
       const name = text(c.name) ?? text(c.mainLangName);
       return id && name ? [{ id, name }] : [];
     });
+  }
+
+  async listSellers(saleId: string): Promise<RemoteSeller[]> {
+    const pageSessionKey = `${this.client.houseCode}_${randomBytes(5).toString("hex")}`;
+    const all: RemoteSeller[] = [];
+    for (let skip = 0; skip < 5000; skip += PAGE) {
+      const requestId = text(await this.client.internal(INTERNAL.searchUsers, { pageSessionKey, searchFieldsOptions: JSON.stringify({ token: "" }), list: "sellers", context: `auction:${saleId}`, sortField: "name", descOrder: "false", lang: "he", skip: String(skip), limit: String(PAGE) }));
+      if (!requestId) contract("listSellers", "החיפוש לא החזיר מזהה בקשה");
+      let result: unknown = null;
+      for (let i = 0; i < 30 && !result; i++) {
+        if (i) await new Promise((r) => setTimeout(r, 700));
+        result = await this.client.internalGet(INTERNAL.searchResult, { pageSessionKey, requestId });
+      }
+      if (!isRecord(result) || !Array.isArray(result.users)) contract("listSellers", "תוצאת החיפוש לא התקבלה");
+      const page = result.users.map(parseSellerRow);
+      if (page.some((s) => !s)) contract("listSellers", "מבנה רשימת המוכרים השתנה");
+      all.push(...(page as RemoteSeller[]));
+      if (result.users.length < PAGE) break;
+    }
+    return all;
+  }
+
+  /** The answer of the save is not documented: the new seller is the one that was not in the list before. */
+  async createSeller(saleId: string, input: NewSellerInput): Promise<string> {
+    const before = new Set((await this.listSellers(saleId)).map((s) => s.id));
+    const answer = await this.client.internal(INTERNAL.saveUser, newSellerForm(input));
+    const user = isRecord(answer) ? (isRecord(answer.user) ? answer.user : answer) : null;
+    const named = user ? text(user.id) : null;
+    if (named && !before.has(named)) return named;
+    const added = (await this.listSellers(saleId)).filter((s) => !before.has(s.id) && s.firstName === input.firstName && s.lastName === input.lastName);
+    if (added.length === 1) return added[0]!.id;
+    contract("createSeller", "לא ניתן לזהות את המוכר שנפתח. בדקו ברשימת המוכרים לפני ניסיון נוסף", true);
+  }
+
+  async setSeller(lotId: string, sellerId: string) {
+    await this.client.internal(INTERNAL.setSeller, { lotIds: lotId, sellerId });
   }
 
   async setTags(saleId: string, lotId: string, tags: string[]) {

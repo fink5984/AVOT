@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { BidspiritAdapter, flattenFields, parseLot, parseSale } from "@/server/bidspirit/adapter";
+import { BidspiritAdapter, flattenFields, parseLot, parseSale, parseSellerRow } from "@/server/bidspirit/adapter";
 import { BidspiritClient, INTERNAL, type SessionState, type Transport } from "@/server/bidspirit/client";
 import { normalizeBaseUrl } from "@/server/bidspirit/connection";
 import { diffPayload } from "@/server/bidspirit/diff";
@@ -90,6 +90,17 @@ describe("bidspirit verification", () => {
     const baseline = { fields: { startPrice: "100" }, images: null };
     expect(remoteChanges(baseline, lot({ startPrice: "120" }), { startPrice: "120" })).toEqual([]);
     expect(remoteChanges(baseline, lot({ startPrice: "130" }), { startPrice: "120" })).toHaveLength(1);
+  });
+});
+
+describe("bidspirit sellers list", () => {
+  const row = () => Object.assign(new Array(56).fill(""), { 0: "3900", 1: "APPROVED", 3: "פלוני", 4: "אלמוני", 40: "SHOULD_ADD_VAT" });
+
+  it("reads the table by position, and refuses a table that moved", () => {
+    expect(parseSellerRow(row())).toEqual({ id: "3900", firstName: "פלוני", lastName: "אלמוני", email: "", phone: "" });
+    expect(parseSellerRow(row().slice(1))).toBeNull();
+    expect(parseSellerRow(Object.assign(row(), { 0: "פלוני" }))).toBeNull();
+    expect(parseSellerRow(Object.assign(row(), { 40: "050-1234567" }))).toBeNull();
   });
 });
 

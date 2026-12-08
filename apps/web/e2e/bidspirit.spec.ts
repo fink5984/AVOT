@@ -69,6 +69,8 @@ test.describe("bidspirit synchronization", () => {
     await card.getByText("הסימולטור: מה יש בו").click();
     page.on("dialog", (d) => void d.accept());
     await card.getByRole("button", { name: "איפוס הסימולטור" }).click();
+    // every consignor is linked to a seller before anything of theirs can be sent
+    await post(`/api/consignors/${consignor.id}/bidspirit`, { action: "link", houseId: house.id, sellerId: "900" });
     await shot(page, "01-settings");
     // the controlled trial screen, reading only
     await card.getByText("ניסוי חי מבוקר").click();

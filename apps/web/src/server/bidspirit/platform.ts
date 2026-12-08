@@ -21,6 +21,9 @@ export const OPERATIONS = [
   "removeImage",
   "listCategories",
   "setTags",
+  "listSellers",
+  "createSeller",
+  "setSeller",
 ] as const;
 export type Operation = (typeof OPERATIONS)[number];
 
@@ -66,6 +69,25 @@ export interface NewSaleInput {
   hidden?: boolean;
 }
 
+export interface RemoteSeller {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+}
+
+export const VAT_RULES = ["EXEMPTED_FROM_VAT", "SHOULD_ADD_VAT"] as const;
+
+export interface NewSellerInput {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  notes: string;
+  vatRule: (typeof VAT_RULES)[number];
+}
+
 export interface SalesPlatform {
   listSales(): Promise<RemoteSale[]>;
   getSale(saleId: string): Promise<RemoteSale | null>;
@@ -82,6 +104,11 @@ export interface SalesPlatform {
   removeImage(lotId: string, name: string): Promise<void>;
   listCategories(saleId: string): Promise<RemoteCategory[]>;
   setTags(saleId: string, lotId: string, tags: string[]): Promise<void>;
+  /** the house's sellers; `saleId` = any of its sales (the platform lists sellers in the context of one) */
+  listSellers(saleId: string): Promise<RemoteSeller[]>;
+  /** returns the new seller's id */
+  createSeller(saleId: string, input: NewSellerInput): Promise<string>;
+  setSeller(lotId: string, sellerId: string): Promise<void>;
 }
 
 export type PlatformErrorKind =

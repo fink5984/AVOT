@@ -44,6 +44,8 @@ async function main() {
     index: typeof a.index === "string" ? Number(a.index) : undefined,
     removeImage: a.remove === true,
     createSale: a["create-sale"] === true,
+    seller: typeof a.seller === "string" ? a.seller : undefined,
+    createSeller: a["create-seller"] === true,
     tags: a.tags === true,
     say: (line) => console.log(line),
   });
