@@ -736,22 +736,28 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(shown(s, opened.externalId)).toEqual([["1", "כותרת: ספר 1"]]);
   });
 
-  it("uploaded lots combined into one: the absorbed items are hidden, and the kept one changes once approved", async () => {
-    const s = await automatic("bs-auto-merge", 3);
+  it("uploaded lots combined into one change over only when the combined lot is approved, all at once", async () => {
+    const s = await automatic("bs-auto-merge", 4);
     await auto(s.catalog.id);
-    const [a, b] = [s.lots[0]!, s.lots[1]!];
-    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: [a.lotId, b.lotId], keepLotId: a.lotId, keepPrice: true });
-    await updateLot(s.org.admin, a.lotId, { title: "שני ספרים", description: "תיאור משותף לשני הספרים" });
+    const [a, b, c] = [s.lots[0]!, s.lots[1]!, s.lots[2]!];
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: [a.lotId, b.lotId, c.lotId], keepLotId: a.lotId, keepPrice: true });
+    await updateLot(s.org.admin, a.lotId, { title: "שלושה ספרים", description: "תיאור משותף לשלושת הספרים" });
+    const before = [["1", "כותרת: ספר 1"], ["2", "כותרת: ספר 2"], ["3", "כותרת: ספר 3"], ["4", "כותרת: ספר 4"]];
 
+    // nothing changes there, although AVOT already numbers the fourth book 2
+    expect(await auto(s.catalog.id)).toBeNull();
+    expect(shown(s)).toEqual(before);
+    // other changes still go up, under the number the item has there
+    await setStartingPrice(s.org.admin, s.lots[3]!.lotId, { price: "900" });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
-    // the third closed up to number 2; the kept item still shows what was approved before
-    expect(shown(s)).toEqual([["1", "כותרת: ספר 1"], ["2", "כותרת: ספר 3"]]);
-    expect(remoteSale(s).lots).toHaveLength(3);
+    expect(shown(s)).toEqual(before);
+    expect(remoteLot(s, 4).startPrice).toBe("900");
 
     await setLotApproval(s.org.admin, a.lotId, { approve: true });
     await db.itemDesign.updateMany({ where: { lotId: a.lotId }, data: { plainChosen: true, status: "READY" } });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
-    expect(shown(s)).toEqual([["1", "שני ספרים"], ["2", "כותרת: ספר 3"]]);
+    expect(shown(s)).toEqual([["1", "שלושה ספרים"], ["2", "כותרת: ספר 4"]]);
+    expect(await auto(s.catalog.id)).toBeNull();
   });
 
   it("a sold or unsold lot is the result of the sale and stays as it is", async () => {

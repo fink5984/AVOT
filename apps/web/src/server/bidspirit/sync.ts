@@ -18,7 +18,7 @@ import { renderPicture } from "./images";
 import { chooseTags } from "./tag-choice";
 import { AVOT_CURRENCY, mapLot, payloadHash, type LotPayload } from "./mapper";
 import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
-import { evaluate, type Issue } from "./readiness";
+import { evaluate, lotIssues, type Issue } from "./readiness";
 import { catalogContext, onPlatform } from "./sales";
 import { loadCatalogLots, type LoadedLot } from "./source";
 import { remoteChanges, verificationProblem, type Baseline } from "./verify";
@@ -33,7 +33,8 @@ import { remoteChanges, verificationProblem, type Baseline } from "./verify";
  *           it. A crash loses nothing: the job is taken again and continues where the records say.
  *  status   a lot is "synchronized" only after it was read back and matched.
  *  auto     (auto.ts) the same run, started by the server for lots that are ready: no all-or-nothing, the approvals are
- *           given in advance, and items whose lot left the catalog are hidden on the platform (never deleted).
+ *           given in advance, and items whose lot left the catalog are hidden on the platform (never deleted). Items
+ *           combined into one lot stay as they are until that lot can go up, then change over in one run.
  */
 
 export const ACTIVE_RUN = ["QUEUED", "RUNNING", "NEEDS_ATTENTION"];
@@ -56,15 +57,52 @@ export async function currentLots(connection: PlatformConnection | null, sale: E
   // every book goes up under its consignor's seller, as a person linked it; without one the lot is not ready
   const environment = sale?.environment ?? (connection && (connection.mode === "MOCK" || connection.baseUrl) ? environmentOf(connection) : null);
   const sellers = environment ? new Map((await db.consignorSeller.findMany({ where: { organizationId, environment } })).map((s) => [s.consignorId, s.externalSellerId])) : null;
-  return loaded.map((l) => {
+  const withSeller = (l: LoadedLot) => {
     const consignors = [...new Set(l.facts.books.map((b) => b.consignorId))];
     if (sellers && consignors.length === 1 && consignors[0]) {
       l.source.sellerId = sellers.get(consignors[0]) ?? null;
       l.facts.unlinkedConsignor = l.source.sellerId ? null : consignors[0];
     }
+    return l;
+  };
+  loaded.forEach(withSeller);
+
+  // while a combined lot waits, the platform keeps its numbers: AVOT's closed-up ones are still held there
+  let numbers: Map<string, string> | null = null;
+  if (sale?.autoSync) {
+    const rows = await db.externalLot.findMany({ where: { saleId: sale.id, externalId: { not: null }, hiddenAt: null } });
+    const waiting = await waitingForCombined(catalogId, rows, loaded, async (ids) => (await loadCatalogLots(organizationId, catalogId, settingsOf(connection), ids)).map(withSeller));
+    if (waiting.length) numbers = new Map(rows.flatMap((r) => (r.externalIndex ? [[r.lotId, r.externalIndex] as const] : [])));
+  }
+  const held = new Set(numbers?.values() ?? []);
+
+  return loaded.map((l) => {
     const payload = mapLot(l.source, options);
+    const there = numbers?.get(l.source.lotId);
+    if (there) payload.fields = { ...payload.fields, itemIndex: there };
+    else if (held.has(payload.fields.itemIndex!)) l.facts.numberWaits = true;
     return { ...l, payload, hash: payloadHash(payload) };
   });
+}
+
+/**
+ * Uploaded items that were combined into a lot of this catalog that cannot go up yet (not approved, its cover still being
+ * made...). They stay as they are until it can, so the sale never shows less than was approved.
+ */
+export async function waitingForCombined(catalogId: string, rows: ExternalLot[], loaded: LoadedLot[], load: (lotIds: string[]) => Promise<LoadedLot[]>): Promise<ExternalLot[]> {
+  const uploaded = rows.filter((r) => r.externalId && !r.hiddenAt);
+  if (!uploaded.length) return [];
+  const absorbed = await db.lot.findMany({ where: { id: { in: uploaded.map((r) => r.lotId) }, mergedIntoLotId: { not: null } }, select: { id: true, mergedIntoLotId: true } });
+  if (!absorbed.length) return [];
+  // a book that moved to another catalog is marked the same way, but its new lot is not of this catalog
+  const targets = (await db.lot.findMany({ where: { id: { in: absorbed.map((l) => l.mergedIntoLotId!) }, catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true } })).map((l) => l.id);
+  if (!targets.length) return [];
+  const have = loaded.filter((l) => targets.includes(l.source.lotId));
+  const missing = targets.filter((id) => !have.some((l) => l.source.lotId === id));
+  const lots = missing.length ? [...have, ...(await load(missing))] : have;
+  const notReady = new Set(lots.filter((l) => lotIssues(l, lots).some((i) => i.blocking)).map((l) => l.source.lotId));
+  const waiting = new Set(absorbed.filter((l) => notReady.has(l.mergedIntoLotId!)).map((l) => l.id));
+  return uploaded.filter((r) => waiting.has(r.lotId));
 }
 
 export const publishedCoverLots = (rows: ExternalLot[]) => new Set(rows.filter((r) => (r.syncedSnapshot as LotPayload | null)?.images.some((i) => i.kind === "cover")).map((r) => r.lotId));

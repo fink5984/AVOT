@@ -58,6 +58,7 @@ export function lotIssues(lot: LoadedLot, all: LoadedLot[], ctx: ReadinessContex
   else if (f.commercialStatus !== "ASSIGNED" && f.commercialStatus !== "OFFERED") add("ASSIGNMENT", "מצב המכירה של הלוט (נמכר / לא נמכר / הוסר) אינו מאפשר פרסום");
   if (!Number.isInteger(s.lotNumber) || s.lotNumber < 1) add("NUMBER", "מספר הלוט אינו תקין");
   else if (all.some((o) => o.source.lotId !== s.lotId && o.source.lotNumber === s.lotNumber)) add("NUMBER", "מספר הלוט מופיע בלוט נוסף");
+  if (f.numberWaits) add("NUMBER", "המספר עדיין תפוס בביטספיריט. הלוט יעלה אחרי שהלוט המשולב שממתין יאושר");
   if (!s.title?.trim()) add("TITLE", "חסרה כותרת קטלוגית");
   if (!s.description?.trim()) add("DESCRIPTION", "חסר תיאור קטלוגי");
 

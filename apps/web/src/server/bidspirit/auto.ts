@@ -14,7 +14,7 @@ import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
 import { evaluate, storageIssues } from "./readiness";
 import { catalogContext } from "./sales";
-import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queueRun } from "./sync";
+import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queueRun, waitingForCombined } from "./sync";
 
 /*
  * Automatic synchronization. The server looks at every catalog that has it switched on and starts an ordinary run for
@@ -108,7 +108,10 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     if (!blocked.has(l.source.lotId) && !(row && (await failedTooOften(row, l.hash)))) ready.push(l.source.lotId);
   }
   // hiding needs the same proof as any other write
-  const hide = writeBlockers(connection, ["hideLot"]).length ? [] : await goneLots(sale.id, catalog.id, rows);
+  const gone = writeBlockers(connection, ["hideLot"]).length ? [] : await goneLots(sale.id, catalog.id, rows);
+  // what was combined into a lot that cannot go up yet stays as it is until it can
+  const stays = new Set((gone.length ? await waitingForCombined(catalog.id, rows, all, async () => []) : []).map((r) => r.id));
+  const hide = gone.filter((r) => !stays.has(r.id));
   const waiting = hide.length
     ? await db.syncRunItem.findMany({ where: { externalLotId: { in: hide.map((r) => r.id) }, action: "HIDE", status: "FAILED", finishedAt: { gt: new Date(Date.now() - RETRY_AFTER_MS) } }, select: { externalLotId: true } })
     : [];

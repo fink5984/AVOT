@@ -56,6 +56,8 @@ export interface LotFacts {
   coverNote?: string | null;
   /** the lot's consignor when it was not linked to a platform seller (filled in by the synchronization) */
   unlinkedConsignor?: string | null;
+  /** its number is still held on the platform by an item of a lot being combined (filled in by the synchronization) */
+  numberWaits?: boolean;
   /** an ordinary lot whose catalog text differs from the book's approved draft (the system has no approval of its own for it) */
   dedicatedText: boolean;
 }
