@@ -253,6 +253,13 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       sale.lots.push(lot);
       return ok(lotView(lot));
     }
+    case "/admin/auctions/catalog/remove/removeLotFromAuction": {
+      const sale = saleOf(state, p("auctionId"));
+      const at = sale ? sale.lots.findIndex((l) => String(l.id) === p("lotId")) : -1;
+      if (!sale || at < 0) return fail("NOT_FOUND", "no such lot");
+      sale.lots.splice(at, 1);
+      return ok(null);
+    }
     case "/admin/users/data/searchUsersAsync": {
       const requestId = `req-${++state.seq}`;
       state.searches = { ...state.searches, [requestId]: { skip: Number(p("skip")), limit: Number(p("limit")) } };

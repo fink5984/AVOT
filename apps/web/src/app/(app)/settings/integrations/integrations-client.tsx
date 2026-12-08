@@ -356,7 +356,7 @@ function SmokeTest({ url, connection, onDone }: { url: string; connection: Conne
       <summary className="cursor-pointer text-[13.5px] font-semibold">ניסוי חי מבוקר</summary>
       <div className="mt-3 space-y-4 text-[13px]">
         <p className="leading-relaxed text-muted">
-          {mock ? "בסימולציה זהו תרגול בלבד, והוא אינו מאמת דבר מול ביטספיריט." : "שלב 1 קורא בלבד. שלב 2 יוצר שני פריטי ניסיון מסומנים במכירה לא מפורסמת; אחר כך מוחקים אותם ידנית בביטספיריט."}
+          {mock ? "בסימולציה זהו תרגול בלבד, והוא אינו מאמת דבר מול ביטספיריט." : "שלב 1 קורא בלבד. שלב 2 יוצר שני פריטי ניסיון מסומנים במכירה לא מפורסמת, ובסופו מוחק אותם."}
         </p>
         <div className="flex flex-wrap items-end gap-3">
           <Field label="מזהה המכירה לניסוי" className="w-48">

@@ -251,6 +251,10 @@ export class BidspiritAdapter implements SalesPlatform {
     contract("createLot", "הפריט נשמר אך לא הוחזר מזהה", true);
   }
 
+  async deleteLot(saleId: string, lotId: string) {
+    await this.client.internalGet(INTERNAL.removeLot, { auctionId: saleId, lotId });
+  }
+
   async uploadImage(fileName: string, bytes: Buffer): Promise<string> {
     const r = await this.client.uploadBinary(fileName, bytes);
     const path = isRecord(r) ? text(r.uploadedFile) : null;

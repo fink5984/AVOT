@@ -16,8 +16,8 @@ import { OPERATIONS, PlatformError, type Operation, type RemoteLot, type SalesPl
  *
  *  without --write   logs in and reads only
  *  with --write      needs writing switched on in the connection and on the server, the sale id repeated in --confirm,
- *                    and a sale that is not published. It creates two test lots. Nothing is deleted (except, with
- *                    --remove, one picture the trial itself uploaded): the test lots are removed by hand afterwards.
+ *                    and a sale that is not published. It creates two test lots and deletes them at the end; nothing
+ *                    that the trial did not create itself is ever deleted.
  */
 
 export interface SmokeOptions {
@@ -341,7 +341,18 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
         return { value: true, detail: back.includes("avot-test") ? "נקראו בחזרה" : "נשלחו; לא ניתן לאמת בקריאה", ops: back.includes("avot-test") ? ["setTags"] : [] };
       });
     }
-    step("ניקוי", null, `יש למחוק ידנית בביטספיריט את פריטים ${index} ו-${index + 1} ממכירה ${sale.id}`);
+    // what happens to a book that was combined or moved on: and the trial cleans up after itself
+    await attempt("מחיקת פריטי הניסוי", async () => {
+      const second = report.testLots.find((t) => t.number === index + 1)!.id!;
+      await platform.deleteLot(sale.id, first.externalId);
+      const left = await platform.listLots(sale.id);
+      if (left.some((l) => l.id === first.externalId)) throw new Error("הפריט שנמחק עדיין מופיע");
+      // deleting one item must not renumber the others
+      if (left.find((l) => l.id === second)?.itemIndex !== String(index + 1)) throw new Error("המחיקה שינתה את המספר של הפריט השני");
+      await platform.deleteLot(sale.id, second);
+      if ((await platform.listLots(sale.id)).some((l) => l.id === second)) throw new Error("הפריט השני עדיין מופיע");
+      return { value: true, detail: `${index} ו-${index + 1} נמחקו; מספרים אחרים לא השתנו`, ops: ["deleteLot"] };
+    });
     return report;
   } catch {
     return report;

@@ -8,7 +8,7 @@ import { log } from "../log";
 import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob } from "../jobs/queue";
-import { noteConnectionError, writeBlockers } from "./connection";
+import { isVerified, noteConnectionError, writeBlockers } from "./connection";
 import type { Approvals } from "./execute";
 import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
@@ -108,7 +108,7 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     if (!blocked.has(l.source.lotId) && !(row && (await failedTooOften(row, l.hash)))) ready.push(l.source.lotId);
   }
   // hiding needs the same proof as any other write
-  const gone = writeBlockers(connection, ["hideLot"]).length ? [] : await goneLots(sale.id, catalog.id, rows);
+  const gone = writeBlockers(connection, ["hideLot"]).length ? [] : await goneLots(sale.id, catalog.id, rows, isVerified(connection, "deleteLot"));
   // what was combined into a lot that cannot go up yet stays as it is until it can
   const stays = new Set((gone.length ? await waitingForCombined(catalog.id, rows, all, async () => []) : []).map((r) => r.id));
   const hide = gone.filter((r) => !stays.has(r.id));

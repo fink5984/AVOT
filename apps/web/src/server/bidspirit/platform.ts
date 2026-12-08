@@ -15,6 +15,7 @@ export const OPERATIONS = [
   "createLot",
   "updateLot",
   "hideLot",
+  "deleteLot",
   "uploadImage",
   "attachImage",
   "orderImages",
@@ -97,6 +98,8 @@ export interface SalesPlatform {
   getLot(saleId: string, lotId: string, itemIndex?: string): Promise<RemoteLot | null>;
   /** `existing` = the lot as it is now: everything in it that AVOT does not manage is sent back unchanged */
   saveLot(saleId: string, values: Record<string, string>, existing: RemoteLot | null): Promise<string>;
+  /** removes the item from the sale for good */
+  deleteLot(saleId: string, lotId: string): Promise<void>;
   uploadImage(fileName: string, bytes: Buffer): Promise<string>;
   /** attaches an uploaded file at the end of the lot's pictures and returns the new names */
   attachImage(lotId: string, uploadedFile: string): Promise<string[]>;

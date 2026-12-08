@@ -11,7 +11,7 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
 import { getLotForUser } from "../services/lots";
-import { environmentOf, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
+import { environmentOf, isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
@@ -33,8 +33,9 @@ import { remoteChanges, verificationProblem, type Baseline } from "./verify";
  *           it. A crash loses nothing: the job is taken again and continues where the records say.
  *  status   a lot is "synchronized" only after it was read back and matched.
  *  auto     (auto.ts) the same run, started by the server for lots that are ready: no all-or-nothing, the approvals are
- *           given in advance, and items whose lot left the catalog are hidden on the platform (never deleted). Items
- *           combined into one lot stay as they are until that lot can go up, then change over in one run.
+ *           given in advance. An item whose books were combined or moved on is deleted from the sale; one whose lot was
+ *           only taken out is hidden. Items being combined stay as they are until the combined lot can go up, then
+ *           change over in one run.
  */
 
 export const ACTIVE_RUN = ["QUEUED", "RUNNING", "NEEDS_ATTENTION"];
@@ -114,16 +115,24 @@ export const isPending = (row: ExternalLot | undefined, hash: string) => !row ||
  * Uploaded items whose lot was removed, moved to another catalog or merged away. A lot that ended because it was sold
  * or not sold is the result of the sale, not a removal, and stays.
  */
-export async function goneLots(saleId: string, catalogId: string, rows: ExternalLot[]): Promise<ExternalLot[]> {
-  const uploaded = rows.filter((r) => r.saleId === saleId && r.externalId && !r.hiddenAt);
+export async function goneLots(saleId: string, catalogId: string, rows: ExternalLot[], canDelete = false): Promise<ExternalLot[]> {
+  const uploaded = rows.filter((r) => r.saleId === saleId && r.externalId);
   if (!uploaded.length) return [];
   const lots = await db.lot.findMany({ where: { id: { in: uploaded.map((r) => r.lotId) } }, select: { id: true, catalogId: true, assignmentStatus: true, commercialStatus: true, mergedIntoLotId: true } });
   const of = new Map(lots.map((l) => [l.id, l]));
   return uploaded.filter((r) => {
     const l = of.get(r.lotId);
+    // already hidden: only what is to be deleted is still to be done
+    if (r.hiddenAt) return canDelete && leftForGood(l, catalogId);
     return !l || l.catalogId !== catalogId || !!l.mergedIntoLotId || (l.assignmentStatus !== "ACTIVE" && l.commercialStatus === "WITHDRAWN");
   });
 }
+
+/**
+ * The books went on to another lot - combined with others, or moved to another catalog: the item is deleted. A lot that
+ * was only taken out of the catalog is hidden, and comes back as it was.
+ */
+const leftForGood = (lot: { catalogId: string; mergedIntoLotId: string | null } | undefined, catalogId: string) => !!lot && (!!lot.mergedIntoLotId || lot.catalogId !== catalogId);
 
 /**
  * The data is read again until nothing changed while reading it, so one frozen version is never a mix of two. Only the
@@ -321,11 +330,44 @@ async function picturesUnchanged(run: RunWithSale, payload: LotPayload, catalogI
 /** numbers from here up are where hidden items are parked, out of the catalog's way */
 const PARKED_FROM = 9500;
 
-/** The lot left the catalog: the item is hidden and its number freed. Nothing is deleted. */
-async function hideItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+/** The item is no longer there: AVOT forgets it, so a lot that comes back is uploaded anew. */
+async function forgetItem(row: ExternalLot) {
+  await db.$transaction([
+    db.externalImage.updateMany({ where: { externalLotId: row.id }, data: { status: "RETIRED" } }),
+    db.externalLot.update({
+      where: { id: row.id },
+      data: { externalId: null, externalIndex: null, hiddenAt: null, createStartedAt: null, status: "NEW", syncedHash: null, syncedSnapshot: Prisma.DbNull, remoteBaseline: Prisma.DbNull, verification: Prisma.DbNull, conflict: Prisma.DbNull, lastError: null },
+    }),
+    db.lot.updateMany({ where: { id: row.lotId, externalRef: row.externalId }, data: { externalRef: null } }),
+  ]);
+}
+
+/**
+ * The lot left the catalog. Combined or moved away: the item is deleted (when deleting was proven on this server).
+ * Otherwise, or when the platform refuses to delete it: it is hidden and its number freed.
+ */
+async function removeItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
   const row = await db.externalLot.findUniqueOrThrow({ where: { id: item.externalLotId } });
-  const [still] = await goneLots(run.saleId, run.sale.catalogId, [row]);
+  const canDelete = isVerified(run.sale.connection, "deleteLot");
+  const [still] = await goneLots(run.saleId, run.sale.catalogId, [row], canDelete);
   const remote = still ? await platform.getLot(run.sale.externalId, row.externalId!, row.externalIndex ?? undefined) : null;
+  const lot = still ? await db.lot.findUnique({ where: { id: row.lotId }, select: { catalogId: true, mergedIntoLotId: true } }) : null;
+  if (still && canDelete && leftForGood(lot ?? undefined, run.sale.catalogId)) {
+    const deleted = !remote || (await platform.deleteLot(run.sale.externalId, remote.id).then(
+      () => true,
+      (err) => {
+        if (err instanceof PlatformError && err.kind === "rejected") return false;
+        throw err;
+      },
+    ));
+    if (deleted) {
+      if ((await listLots(true)).some((l) => l.id === row.externalId)) return failLot(item, "הפריט עדיין מופיע בביטספיריט אחרי המחיקה. בדקו שם.", "manual");
+      await forgetItem(row);
+      return finishItem(item, { status: remote ? "DONE" : "NOOP", externalId: row.externalId, error: null, errorKind: null, changes: asJson(["הפריט נמחק מביטספיריט"]) });
+    }
+    // refused (an item with bids, for one): it is hidden instead
+    if (row.hiddenAt) return finishItem(item, { status: "NOOP", externalId: row.externalId, error: null, errorKind: null });
+  }
   if (still && remote) {
     const taken = new Set((await listLots(true)).map((l) => Number(l.itemIndex)));
     let parked = PARKED_FROM;
@@ -343,7 +385,7 @@ async function hideItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
 }
 
 async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
-  if (item.action === "HIDE") return hideItem(run, item, platform, listLots);
+  if (item.action === "HIDE") return removeItem(run, item, platform, listLots);
   const payload = item.payload as unknown as LotPayload;
   const row = await db.externalLot.findUniqueOrThrow({ where: { id: item.externalLotId }, include: { images: { where: { status: { not: "RETIRED" } } } } });
   const lot = await db.lot.findFirst({ where: { id: item.lotId, catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null } });

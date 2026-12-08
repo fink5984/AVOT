@@ -12,7 +12,7 @@ import { createCatalog } from "@/server/services/catalogs";
 import { createItem, updateItem } from "@/server/services/inventory";
 import { approveReview } from "@/server/services/item-review";
 import { setLotApproval } from "@/server/services/lot-approval";
-import { mergeLots, removeBookFromLot } from "@/server/services/lot-members";
+import { dissolveLot, mergeLots, removeBookFromLot } from "@/server/services/lot-members";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { moveLotToCatalog, updateLot } from "@/server/services/lots";
 import { setLotAssetHidden, softDeleteAssets } from "@/server/services/assets";
@@ -714,7 +714,7 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect([manual.state, manual.canSync]).toEqual(["CHANGED", true]);
   });
 
-  it("a lot moved to another catalog is hidden in the old sale and goes up in the new one", async () => {
+  it("a lot moved to another catalog is deleted from the old sale and goes up in the new one", async () => {
     const s = await automatic("bs-auto-move", 3);
     await auto(s.catalog.id);
     const target = await createCatalog(s.org.admin, { auctionHouseId: s.org.house.id, number: `M${Date.now() % 100000}`, name: "קטלוג יעד" });
@@ -724,10 +724,9 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
 
     const moved = await moveLotToCatalog(s.org.admin, s.lots[0]!.lotId, target.id);
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
-    // nothing was deleted: the item is hidden and parked, and the others closed up like in AVOT
-    expect(remoteSale(s).lots).toHaveLength(3);
+    // the item is gone, and the others closed up like in AVOT
+    expect(remoteSale(s).lots).toHaveLength(2);
     expect(shown(s)).toEqual([["1", "כותרת: ספר 2"], ["2", "כותרת: ספר 3"]]);
-    expect(remoteSale(s).lots.find((l) => String(l.isHidden) === "true")!.itemIndex).toBe("9500");
     expect(await auto(s.catalog.id)).toBeNull();
 
     // the price went with the book, so it goes up in the new sale by itself
@@ -757,7 +756,29 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     await db.itemDesign.updateMany({ where: { lotId: a.lotId }, data: { plainChosen: true, status: "READY" } });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(shown(s)).toEqual([["1", "שלושה ספרים"], ["2", "כותרת: ספר 4"]]);
+    // the books that went into it are deleted there, not only hidden
+    expect(remoteSale(s).lots).toHaveLength(2);
     expect(await auto(s.catalog.id)).toBeNull();
+
+    // taken apart again, they are uploaded anew
+    await dissolveLot(s.org.admin, a.lotId);
+    // taking a lot apart leaves the prices to be set again
+    for (const book of [a, b, c]) {
+      const lot = await db.lotMember.findFirstOrThrow({ where: { inventoryItemId: book.itemId, removedAt: null, isActive: true } });
+      await setStartingPrice(s.org.admin, lot.lotId, { price: "100" });
+    }
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(remoteSale(s).lots).toHaveLength(4);
+    expect(shown(s).map(([n]) => n)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("a lot that was only taken out of the catalog is hidden, not deleted", async () => {
+    const s = await automatic("bs-auto-out", 2);
+    await auto(s.catalog.id);
+    await setLotCommercialStatus(s.org.admin, s.lots[1]!.lotId, { status: "WITHDRAWN" });
+    await auto(s.catalog.id);
+    expect(remoteSale(s).lots).toHaveLength(2);
+    expect(shown(s)).toEqual([["1", "כותרת: ספר 1"]]);
   });
 
   it("a sold or unsold lot is the result of the sale and stays as it is", async () => {
@@ -950,8 +971,9 @@ describe.skipIf(!hasDb)("bidspirit: the live smoke test (rehearsed against the s
 
     const full = await runSmoke({ connection: s.connection, saleId: "227", write: true, confirm: "227", removeImage: true, tags: true, createSale: true, seller: "900", createSeller: true });
     expect(full.steps.filter((x) => x.ok === false)).toEqual([]);
-    expect(remoteSale(s).lots.map((l) => [l.itemIndex, l.imageNames.length])).toEqual([["9001", 3], ["9002", 5]]);
-    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags", "hideLot", "listSellers", "createSeller", "setSeller"]));
+    // the trial deletes its own test lots at the end
+    expect(remoteSale(s).lots).toHaveLength(0);
+    expect(full.verified).toEqual(expect.arrayContaining(["createLot", "updateLot", "uploadImage", "attachImage", "orderImages", "removeImage", "createSale", "setTags", "hideLot", "deleteLot", "listSellers", "createSeller", "setSeller"]));
     const md = reportMarkdown(full);
     expect(md).toContain("אינה מהווה אימות");
     expect(md).not.toContain("mock-token");
