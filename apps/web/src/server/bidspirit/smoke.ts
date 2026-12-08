@@ -229,7 +229,7 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
     const bytes = new Map<string, Buffer>();
     for (const [i, key] of ["1", "2", "3", "4", "5", "6"].entries()) bytes.set(key, await toUploadJpeg(await testPicture(key, i === 1), 0));
 
-    const run = async (target: SalesPlatform, payload: LotPayload, memory: ReturnType<typeof memoryState>, approvals: Approvals = {}, manageTags = false) => {
+    const run = async (target: SalesPlatform, payload: LotPayload, memory: ReturnType<typeof memoryState>, approvals: Approvals = {}) => {
       let cache: RemoteLot[] | null = null;
       return executeLot({
         platform: target,
@@ -241,7 +241,6 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
         listLots: async (fresh) => (cache = fresh || !cache ? await target.listLots(sale.id) : cache),
         otherMapped: new Set(),
         render: async (ref) => bytes.get(ref.key)!,
-        manageTags,
       });
     };
     const done = (r: Awaited<ReturnType<typeof executeLot>>) => {

@@ -22,6 +22,8 @@ import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
 import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
+import { setProviderOverride } from "@/server/ai/providers";
+import type { AiProvider, ProviderRequest } from "@/server/ai/providers/types";
 import { autoSyncSale, setAutoSync } from "@/server/bidspirit/auto";
 import { consignorSellers, houseSellers, sellerAction, sellerLinks } from "@/server/bidspirit/sellers";
 import { createConsignor } from "@/server/services/consignors";
@@ -35,6 +37,19 @@ process.env.BIDSPIRIT_MOCK_DIR = path.resolve(__dirname, "../../.data/it-bidspir
  * The whole path from approved books to a verified platform catalog, against the in-process mock (the real client and
  * adapter run unchanged). Numbers in the test names are the 20 required scenarios.
  */
+
+/** the tag choice never calls a real model in tests */
+const tagModel: AiProvider & { requests: ProviderRequest[] } = {
+  name: "openai",
+  model: "fake-tags",
+  requests: [],
+  async generate(req) {
+    this.requests.push(req);
+    // one real code twice and one invented: only the real one, once, may reach the platform
+    return { text: JSON.stringify({ tags: ["judaica_books", "judaica_books", "judaica_kabala", "judaica_cups"] }), usage: null, model: "fake-tags", requestId: null, finish: "stop" };
+  },
+};
+setProviderOverride(tagModel);
 
 type Org = Awaited<ReturnType<typeof makeOrg>>;
 let photoNumber = 0;
@@ -777,6 +792,33 @@ describe.skipIf(!hasDb)("bidspirit: consignors and sellers", () => {
     expect((await consignorSellers(s.org.editor, consignor)).houses).toEqual([]);
     await expect(houseSellers(s.org.editor, s.org.house.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(sellerAction(s.org.editor, consignor, { action: "link", houseId: s.org.house.id, sellerId: "900" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
+describe.skipIf(!hasDb)("bidspirit: tags", () => {
+  it("an item without a tag gets the AI's choice from the platform's list; a chosen tag is never replaced", async () => {
+    const s = await automatic("bs-tags", 1);
+    await auto(s.catalog.id);
+    expect(remoteLot(s, 1).tags).toBe("judaica_books,judaica_kabala");
+    expect(tagModel.requests.at(-1)!.userText).toContain("ספר 1");
+
+    // a person chose other tags on the platform: a later update leaves them
+    const state = s.mock.read();
+    state.sales[0]!.lots[0]!.tags = "judaica_letters";
+    s.mock.write(state);
+    const asked = tagModel.requests.length;
+    await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "140" });
+    await auto(s.catalog.id);
+    expect(remoteLot(s, 1).tags).toBe("judaica_letters");
+    expect(tagModel.requests.length).toBe(asked);
+
+    // names of ours that were written there by mistake are replaced
+    const again = s.mock.read();
+    again.sales[0]!.lots[0]!.tags = "חסידות,חתימה";
+    s.mock.write(again);
+    await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "141" });
+    await auto(s.catalog.id);
+    expect(remoteLot(s, 1).tags).toBe("judaica_books,judaica_kabala");
   });
 });
 

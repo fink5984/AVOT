@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { LotPayload, PictureRef } from "./mapper";
 import { PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
+import { hasPlatformTags } from "./tags";
 import { baselineOf, remoteChanges, sameValue, verifyLot, type Baseline, type Check, type RemoteChange, type Verification } from "./verify";
 
 /*
@@ -74,7 +75,8 @@ export interface ExecuteInput {
   otherMapped: Set<string>;
   /** the JPEG to send for a picture of the payload */
   render(ref: PictureRef): Promise<Buffer>;
-  manageTags: boolean;
+  /** the tags for an item that has none yet; absent = tags are not touched */
+  chooseTags?: () => Promise<string[]>;
   /** AVOT hid this item when the lot left the catalog: show it again */
   unhide?: boolean;
   onImages?(done: number, total: number): Promise<void> | void;
@@ -306,20 +308,26 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
 
   /* 9. tags */
   const extra: Check[] = [];
-  if (i.manageTags) {
-    const wantedTags = payload.tags.join(",");
-    const has = "tags" in remote.fields ? String(remote.fields.tags ?? "") : null;
-    if (has === null ? wantedTags !== "" : has !== wantedTags) await platform.setTags(saleId, lotId, payload.tags);
+  // only an item that has none of the platform's tags is tagged: what was chosen there stays
+  if (i.chooseTags && !hasPlatformTags(remote.fields.tags)) {
+    const tags = await i.chooseTags();
+    if (tags.length) {
+      try {
+        await platform.setTags(saleId, lotId, tags);
+        note(`נבחרו תגיות: ${tags.join(", ")}`);
+        if (action === "NOOP") action = "UPDATE";
+      } catch (err) {
+        // a refused tag does not hold the item back
+        if (!(err instanceof PlatformError) || err.kind !== "rejected") throw err;
+        note(`התגיות לא נשמרו: ${err.message}`);
+      }
+    }
   }
 
   /* 10. read back and verify */
   remote = await read(lotId);
   // money is paid by it: a seller that cannot be read back is not "verified"
   if (wantedSeller && String(remote.fields.sellerId ?? "") !== wantedSeller) extra.push({ field: "seller", label: "שיוך המוכר", result: "mismatch" });
-  if (i.manageTags && payload.tags.length) {
-    const has = "tags" in remote.fields ? String(remote.fields.tags ?? "") : null;
-    extra.push({ field: "tags", label: "תגיות", result: has === null ? "unverifiable" : has === payload.tags.join(",") ? "ok" : "mismatch" });
-  }
   const index = (await i.listLots(true)).filter((l) => sameValue("itemIndex", l.itemIndex, payload.fields.itemIndex) && !i.otherMapped.has(l.id));
   const alone = index.length === 1 && index[0]!.id === lotId;
   extra.push(alone ? { field: "unique", label: "מספר לוט ייחודי", result: "ok" } : { field: "unique", label: `מספר ${payload.fields.itemIndex} תפוס גם בפריט נוסף בביטספיריט`, result: "mismatch", actual: `${index.length} פריטים` });
