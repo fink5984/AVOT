@@ -105,7 +105,7 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   if (categoryId) fields.categoryId = categoryId;
   if (o.largeDisplay) fields.largeDisplay = "true";
   if (s.sellerId) fields.sellerId = s.sellerId;
-  return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags };
+  return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: [] };
 }
 
 /** Changes exactly when something that is sent changes (not on internal edits, timestamps or file locations). */

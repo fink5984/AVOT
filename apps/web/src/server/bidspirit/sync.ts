@@ -11,7 +11,7 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
 import { getLotForUser } from "../services/lots";
-import { environmentOf, isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
+import { environmentOf, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
@@ -321,7 +321,9 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
     listLots,
     otherMapped: new Set(others.map((o) => o.externalId!)),
     render: renderPicture,
-    manageTags: isVerified(run.sale.connection, "setTags"),
+    // Bidspirit's tags are codes from its own fixed list, not AVOT's category names: until there is a mapping between
+    // them, the synchronization never touches tags (what a person chose there stays)
+    manageTags: false,
     unhide: !!row.hiddenAt,
     onImages: async (done) => {
       await db.syncRunItem.update({ where: { id: item.id }, data: { imagesDone: done } });
