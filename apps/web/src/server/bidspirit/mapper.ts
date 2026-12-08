@@ -119,8 +119,8 @@ export function payloadHash(p: LotPayload): string {
     p.images.map((i) => [i.key, i.fingerprint]),
     p.members.map((m) => m.itemId),
     [...p.tags].sort(),
-    // changes once when what a synchronization does to an item changes: 2 = the AI tags an untagged item
-    2,
+    // changes once when what a synchronization does to an item changes: 3 = tags are saved with the item (replacing)
+    3,
   ];
   return createHash("sha256").update(JSON.stringify(data)).digest("hex");
 }

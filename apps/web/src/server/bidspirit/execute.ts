@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { LotPayload, PictureRef } from "./mapper";
 import { PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
-import { cleanTags, hasPlatformTags } from "./tags";
+import { hasPlatformTags, tagList } from "./tags";
 import { baselineOf, remoteChanges, sameValue, verifyLot, type Baseline, type Check, type RemoteChange, type Verification } from "./verify";
 
 /*
@@ -194,7 +194,8 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     await store.save({ createStartedAt: state.createStartedAt });
     let id: string;
     try {
-      id = await platform.saveLot(saleId, payload.fields, null);
+      // a new item takes the books' tags with it; no separate request
+      id = await platform.saveLot(saleId, payload.tags.length ? { ...payload.fields, tags: payload.tags.join(",") } : payload.fields, null);
     } catch (err) {
       // a definite refusal created nothing; an unknown outcome keeps the mark, so the next attempt looks first
       if (err instanceof PlatformError && !err.opts.outcomeUnknown) await store.save({ createStartedAt: null });
@@ -313,10 +314,11 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
   const there = remote.fields.tags;
   if (i.chooseTags && (payload.tagsManual || !hasPlatformTags(there))) {
     const tags = payload.tags.length ? payload.tags : await i.chooseTags();
-    const same = cleanTags(String(there ?? "").split(",")).sort().join() === [...tags].sort().join();
+    const same = tagList(there).sort().join() === [...tags].sort().join();
     if (tags.length && !same) {
       try {
-        await platform.setTags(saleId, lotId, tags);
+        // saved with the item, as the console does: that REPLACES them (the separate tags action added to what was there)
+        await platform.saveLot(saleId, { tags: tags.join(",") }, remote);
         note(`נבחרו תגיות: ${tags.join(", ")}`);
         if (action === "NOOP") action = "UPDATE";
       } catch (err) {

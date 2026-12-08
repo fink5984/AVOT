@@ -501,7 +501,8 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
 
   it("a partly failed first upload is not reported as uploaded, and continues safely", async () => {
     const s = await fresh("bs-partial", 3, 2);
-    fault(s, "saveAuctionLot", "reject", 1, 1);
+    // the saves in order: lot 1, its tags (chosen now: these books have none yet), then lot 2
+    fault(s, "saveAuctionLot", "reject", 1, 2);
     const run = await sync(s);
     expect(run.status).toBe("PARTIAL");
     expect(run.items.map((i) => i.status)).toEqual(["DONE", "FAILED", "DONE"]);
@@ -848,10 +849,10 @@ describe.skipIf(!hasDb)("bidspirit: tags", () => {
     await auto(s.catalog.id);
     expect(remoteLot(s, 1).tags).toBe("judaica_hagadot");
 
-    // names of ours that were written there by mistake are replaced
+    // names of ours that were written there by mistake are replaced, also when a real tag sits next to them
     await setItemTags(s.org.admin, s.lots[0]!.itemId, { tags: [] });
     const again = s.mock.read();
-    again.sales[0]!.lots[0]!.tags = "חסידות,חתימה";
+    again.sales[0]!.lots[0]!.tags = "כתבי יד,judaica_books";
     s.mock.write(again);
     await setStartingPrice(s.org.admin, s.lots[0]!.lotId, { price: "141" });
     await auto(s.catalog.id);

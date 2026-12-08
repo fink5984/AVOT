@@ -142,11 +142,20 @@ export const TAG_LIST_TEXT = Object.entries(GROUPS)
   .map(([group, tags]) => `${group}:\n${tags.map(([code, name]) => `  ${code} = ${name}`).join("\n")}`)
   .join("\n");
 
-/** Does the item already carry one of the platform's tags (so what is there was chosen and stays)? */
-export const hasPlatformTags = (value: unknown): boolean =>
+export const tagList = (value: unknown): string[] =>
   String(value ?? "")
     .split(",")
-    .some((t) => known.has(t.trim()));
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+/**
+ * Was what the item carries chosen (so it stays)? It has one of the platform's tags, and none of AVOT's Hebrew category
+ * names that were once written there by mistake (the platform's own values are codes).
+ */
+export const hasPlatformTags = (value: unknown): boolean => {
+  const tags = tagList(value);
+  return tags.some((t) => known.has(t)) && !tags.some((t) => /[א-ת]/.test(t));
+};
 
 /** only real codes, each once, at most two */
 export const cleanTags = (tags: string[]): string[] => [...new Set(tags.filter((t) => known.has(t)))].slice(0, MAX_TAGS);

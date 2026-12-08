@@ -11,7 +11,7 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
 import { getLotForUser } from "../services/lots";
-import { environmentOf, isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
+import { environmentOf, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
@@ -323,7 +323,7 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
     listLots,
     otherMapped: new Set(others.map((o) => o.externalId!)),
     render: renderPicture,
-    chooseTags: isVerified(run.sale.connection, "setTags") ? async () => (chosen = await chooseTags(run.organizationId, payload)) : undefined,
+    chooseTags: async () => (chosen = await chooseTags(run.organizationId, payload)),
     unhide: !!row.hiddenAt,
     onImages: async (done) => {
       await db.syncRunItem.update({ where: { id: item.id }, data: { imagesDone: done } });
