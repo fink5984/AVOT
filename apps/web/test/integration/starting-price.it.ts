@@ -164,17 +164,17 @@ describe.skipIf(!hasDb)("starting price on the lot (real database)", () => {
   });
 
   describe("leaving a catalog", () => {
-    it("moving to another catalog: the new lot starts empty, the old price stays on the ended lot and in the history; earlier prices are shown for information", async () => {
+    it("moving to another catalog: the price goes with the book and stays on the ended lot too; earlier prices are shown for information", async () => {
       const { lots } = await setup(1);
       const target = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `T${++seq}-${Date.now() % 100000}`, name: "יעד" });
       const lot = lots[0]!.lot;
       await setStartingPrice(ctx.editor, lot.id, { price: "400" });
       const moved = await moveLotToCatalog(ctx.editor, lot.id, target.id);
-      expect(await priceOf(moved.id)).toBeNull();
+      expect(await priceOf(moved.id)).toBe("400.00");
       expect(await priceOf(lot.id)).toBe("400.00");
       expect((await lotPriceHistory(ctx.editor, lot.id)).map((e) => e.kind)).toContain("ENDED");
       const before = await previousPricesOfBook(ctx.editor, lots[0]!.item.id);
-      expect(before).toEqual([expect.objectContaining({ price: "400.00", active: false })]);
+      expect(before.filter((p) => !p.active)).toEqual([expect.objectContaining({ price: "400.00" })]);
       // the ended assignment's price can no longer be edited
       await expect(setStartingPrice(ctx.editor, lot.id, { price: "1" })).rejects.toMatchObject({ code: "CONFLICT" });
     });

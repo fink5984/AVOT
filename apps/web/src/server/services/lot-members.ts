@@ -865,8 +865,11 @@ export async function moveCombinedLot(user: UserPrincipal, lot: Lot, target: { i
           descriptionNeedsUpdate: fresh.descriptionNeedsUpdate,
           aiDescriptionRunId: fresh.aiDescriptionRunId,
           compositionVersion: fresh.compositionVersion,
+          startingPrice: fresh.startingPrice,
+          priceVersion: fresh.startingPrice ? 1 : 0,
         },
       });
+      if (fresh.startingPrice) await recordPriceEvent(tx, user, created, "SET", null, fresh.startingPrice, { note: "המחיר עבר עם הלוט", data: { fromLotId: lot.id } });
       await tx.lotDescriptionVersion.create({ data: { lotId: created.id, version: 1, title: created.title, shortDescription: created.shortDescription, description: created.description, createdById: user.userId } });
       for (const [i, m] of present.entries()) {
         await tx.lotMember.create({ data: { organizationId: user.organizationId, lotId: created.id, inventoryItemId: m.inventoryItemId, sortOrder: i + 1, originLotId: null, isActive: true, addedById: user.userId } });

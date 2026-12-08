@@ -7,6 +7,7 @@ import { globalSearch } from "@/server/services/search";
 import { getItemDetail } from "@/server/services/inventory";
 import { listLots, moveLotToCatalog } from "@/server/services/lots";
 import { getLotComposition, mergeLots } from "@/server/services/lot-members";
+import { setStartingPrice } from "@/server/services/lot-pricing";
 import { createLotReady, hasDb, makeOrg } from "./helpers";
 
 /* A book that moved to another catalog is shown only where it is now. */
@@ -74,6 +75,21 @@ describe.skipIf(!hasDb)("a book that moved to another catalog", () => {
 
     await assignToCatalog(s.org.admin, withdrawn.inventoryItemId, { catalogId: s.to.id });
     expect((await s.rows(s.from.id)).map(([, title]) => title)).toEqual(["נשאר"]);
+  });
+
+  it("takes its price along: moved, or assigned again after not selling", async () => {
+    const s = await setup("price-moves");
+    const moving = await createLotReady(s.org.admin, s.from.id, { title: "עובר" });
+    const unsold = await createLotReady(s.org.admin, s.from.id, { title: "חוזר" });
+    await setStartingPrice(s.org.admin, moving.id, { price: "150" });
+    await setStartingPrice(s.org.admin, unsold.id, { price: "90" });
+
+    const moved = await moveLotToCatalog(s.org.admin, moving.id, s.to.id);
+    await setLotCommercialStatus(s.org.admin, unsold.id, { status: "UNSOLD" });
+    const again = await assignToCatalog(s.org.admin, unsold.inventoryItemId, { catalogId: s.to.id });
+    const price = async (id: string) => (await db.lot.findUniqueOrThrow({ where: { id } })).startingPrice?.toFixed(0) ?? null;
+    expect([await price(moved.id), await price(again.id)]).toEqual(["150", "90"]);
+    expect(await db.lotPriceEvent.findFirst({ where: { lotId: moved.id } })).toMatchObject({ kind: "SET" });
   });
 
   it("a merge inside one catalog still shows as the book's history", async () => {

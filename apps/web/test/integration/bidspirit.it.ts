@@ -665,9 +665,8 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteSale(s).lots.find((l) => String(l.isHidden) === "true")!.itemIndex).toBe("9500");
     expect(await auto(s.catalog.id)).toBeNull();
 
-    // the price belongs to the catalog assignment: the moved lot waits for one
-    expect(await auto(target.id)).toBeNull();
-    await setStartingPrice(s.org.admin, moved.id, { price: "120" });
+    // the price went with the book, so it goes up in the new sale by itself
+    expect((await db.lot.findUniqueOrThrow({ where: { id: moved.id } })).startingPrice?.toFixed(0)).toBe("100");
     expect((await auto(target.id))!.status).toBe("SUCCEEDED");
     expect(shown(s, opened.externalId)).toEqual([["1", "כותרת: ספר 1"]]);
   });

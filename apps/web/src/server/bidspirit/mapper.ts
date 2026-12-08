@@ -83,6 +83,9 @@ export interface MapOptions {
   categoryIds: Map<string, string>;
 }
 
+/** "מצב", "במצב", "מצבו" - not "מצבה" (a tombstone, a common subject of these books) */
+export const SAYS_CONDITION = /(^|[^א-ת])(וב|ו|ה|ב)?מצב(ו|ם|ן)?($|[^א-ת])/;
+
 export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   const categoryId = s.categoryName ? o.categoryIds.get(s.categoryName.trim()) : undefined;
   const fields: Record<string, string> = {
@@ -95,7 +98,9 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
     // every book of a combined lot: it says which books to pull from the warehouse
     internalCatalogNumber: s.members.map((m) => m.inventoryNumber).join(", "),
   };
-  if (o.sendCondition) fields.mainLangConditionReport = toHtml([{ t: plain(s.condition) }]);
+  // once only: a description that speaks of the condition is the text people edit and approve, so the separate field is
+  // sent EMPTY (which also clears an older note already there); the book's notes go only when the description says nothing
+  if (o.sendCondition) fields.mainLangConditionReport = SAYS_CONDITION.test(plain(s.description)) ? "" : toHtml([{ t: plain(s.condition) }]);
   // no match: the category on the platform is left alone
   if (categoryId) fields.categoryId = categoryId;
   if (s.sellerId) fields.sellerId = s.sellerId;

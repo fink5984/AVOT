@@ -129,6 +129,14 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
       if (openPick) throw new AppError("CONFLICT", "לספר יש משימת ליקוט פעילה — לא ניתן להעביר אותו");
       await endLotTx(tx, user, active.id, input.endOutcome ?? "WITHDRAWN", `הועבר ל${catalog.auctionHouse.name}, קטלוג ${catalog.number}`);
     }
+    // the price goes with the book: from the assignment it leaves now, or from the last one that ended without a sale
+    const before = await tx.lotMember.findFirst({
+      where: { inventoryItemId: itemId, removedAt: null, ...(active ? { lotId: active.id } : { lot: { mergedIntoLotId: null, commercialStatus: { in: ["UNSOLD", "WITHDRAWN"] } } }) },
+      orderBy: { addedAt: "desc" },
+      include: { lot: { include: { catalog: { select: { number: true } } } } },
+    });
+    // the price of a lot of several books belongs to the lot, not to one of them
+    const carried = before && (await tx.lotMember.count({ where: { lotId: before.lotId, removedAt: null } })) === 1 ? before.lot : null;
     const next = await nextLotNumber(tx, catalog.id);
     const lotNumber = input.lotNumber ?? next.lotNumber;
     const clash = await tx.lot.findUnique({ where: { catalogId_lotNumber: { catalogId: catalog.id, lotNumber } }, select: { title: true } });
@@ -153,8 +161,11 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
         photoCount: item.photoCount,
         requirements: asJson(item.requirements),
         assignedById: user.userId,
+        startingPrice: carried?.startingPrice ?? null,
+        priceVersion: carried?.startingPrice ? 1 : 0,
       },
     });
+    if (carried?.startingPrice) await recordPriceEvent(tx, user, lot, "SET", null, carried.startingPrice, { note: `המחיר עבר עם הספר מקטלוג ${carried.catalog.number}`, data: { fromLotId: carried.id } });
     const fromDraft = !input.description && !input.shortDescription && !!(item.catalogDescription || item.catalogHeadline);
     await addFounderMember(tx, lot);
     await tx.lotDescriptionVersion.create({

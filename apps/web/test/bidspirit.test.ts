@@ -37,6 +37,13 @@ describe("bidspirit mapping and diff", () => {
     expect(map({ ...source, members: [...source.members, { itemId: "i2", inventoryNumber: "10000002", title: "ב" }] }).fields.internalCatalogNumber).toBe("10000001, 10000002");
   });
 
+  it("sends the condition once: the description's own, else the book's notes", () => {
+    expect(map(source).fields.mainLangConditionReport).toBe("טוב");
+    for (const description of ["ספר נדיר.\nמצב בינוני, בלאי.", "העותק במצב טוב", "מצבו טוב מאוד."]) expect(map({ ...source, description }).fields.mainLangConditionReport).toBe("");
+    // a tombstone is not a condition
+    expect(map({ ...source, description: "נוסח המצבה של המחבר" }).fields.mainLangConditionReport).toBe("טוב");
+  });
+
   it("the hash changes only with what is sent", () => {
     const p = map(source);
     expect(payloadHash(map({ ...source, images: source.images.map((i) => ({ ...i, storageKey: `moved/${i.storageKey}` })) }))).toBe(payloadHash(p));
