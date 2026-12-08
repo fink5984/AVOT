@@ -67,6 +67,9 @@ export function flattenFields(raw: Rec): { values: Record<string, string>; dropp
   return { values, dropped };
 }
 
+/** the kind of catalog this house chooses when it opens a sale in the console */
+const SALE_CONTENT_TYPE = "ART";
+
 /** what the admin console sends along with a lot (taken from a flow that created lots on the real server) */
 const LOT_TARGET = { catalogType: "AUCTION", categoryToUpdateType: "auction" };
 const NEW_LOT = {
@@ -111,15 +114,73 @@ export class BidspiritAdapter implements SalesPlatform {
   }
 
   /**
-   * Only through the official API, whose request and answer are documented. The internal /admin/auctions/create takes
-   * a single parameter and its answer and the follow-up settings are unknown, so it is deliberately not used.
+   * With a token: the documented official API. Without one: the way the admin console opens a sale (its requests were
+   * captured from the real console) - open an empty sale, then save its details and its day. Only a sale that was not
+   * there before is ever written to, and it stays hidden and unpublished.
    */
   async createSale(input: NewSaleInput): Promise<string> {
-    if (!this.client.hasToken) throw new PlatformError("rejected", "יצירת מכירה אפשרית רק דרך ה-API הרשמי (לא הוגדר טוקן). אפשר ליצור את המכירה בביטספיריט ולקשר אותה כאן.", { operation: "createSale" });
-    const r = await this.client.official(OFFICIAL.saveAuction, { mainLangName: input.name, number: input.number, date: input.date, time: input.time, currency: input.currency });
-    const id = text(r.auctionId);
-    if (!id) contract("createSale", "לא הוחזר auctionId", true);
+    if (this.client.hasToken) {
+      const r = await this.client.official(OFFICIAL.saveAuction, { mainLangName: input.name, number: input.number, date: input.date, time: input.time, currency: input.currency });
+      const id = text(r.auctionId);
+      if (!id) contract("createSale", "לא הוחזר auctionId", true);
+      return id;
+    }
+    const before = new Set((await this.listSales()).map((s) => s.id));
+    const answer = await this.client.internal(INTERNAL.createAuction, { catalogContentType: SALE_CONTENT_TYPE });
+    const id = await this.openedSale(answer, before);
+    try {
+      await this.fillSale(id, input);
+    } catch (err) {
+      const kind = err instanceof PlatformError ? err.kind : "contract";
+      const why = err instanceof PlatformError ? err.message : "תקלה לא צפויה";
+      throw new PlatformError(kind, `נפתחה בביטספיריט מכירה חדשה (מזהה ${id}) אבל הפרטים שלה לא הושלמו: ${why}. השלימו אותה בביטספיריט וקשרו אליה, או מחקו אותה לפני ניסיון נוסף.`, { operation: "createSale", outcomeUnknown: true, saleId: id });
+    }
     return id;
+  }
+
+  /** the answer of "create" is not documented: whatever it names must be a sale that did not exist a moment ago */
+  private async openedSale(answer: unknown, before: Set<string>): Promise<string> {
+    const named = isRecord(answer) ? text((isRecord(answer.auction) ? answer.auction : answer).id) : text(answer);
+    const added = (await this.listSales()).map((s) => s.id).filter((id) => !before.has(id));
+    if (named && !before.has(named) && (added.includes(named) || !added.length)) return named;
+    if (added.length === 1) return added[0]!;
+    contract("createSale", "לא ניתן לזהות איזו מכירה נפתחה. בדקו ברשימת המכירות", true);
+  }
+
+  private async fillSale(id: string, input: NewSaleInput) {
+    const full = await this.client.internal(INTERNAL.getFull, { auctionId: id });
+    if (!isRecord(full) || text(full.id) !== id) contract("createSale", "המכירה החדשה לא נקראה");
+    const days = Array.isArray(full.auctionDays) ? full.auctionDays.filter(isRecord) : [];
+    const day = days.find((d) => text(d.id) === text(full.currentAuctionDayId)) ?? days[0];
+    if (!day || !text(day.id)) contract("createSale", "במכירה החדשה אין יום מכירה");
+
+    // like the console: the whole object goes back (the house's defaults stay), with what we set on top
+    const { dateSortValue: _derived, ...sale } = flattenFields(full).values;
+    await this.client.internal(INTERNAL.updateAuction, {
+      ...sale,
+      id,
+      justCreated: "true",
+      ended: "false",
+      firstLotExpireTimeStr: "",
+      mainLangName: input.name,
+      auctionNumber: input.number,
+      currency: currencySign(input.currency),
+      auctionDate: input.date,
+      auctionTime: input.time,
+      auctionHidden: "true",
+      publishedToPortal: "false",
+    });
+    await this.client.internal(INTERNAL.saveAuctionDay, { ...flattenFields(day).values, auctionId: id, mainLangName: input.name, startDate: input.date, startTime: input.time, hiddenInPortal: "true" });
+
+    const saved = await this.getSale(id);
+    const wrong = [
+      saved?.name !== input.name && "השם",
+      saved?.number !== input.number && "המספר",
+      saved?.currency !== input.currency && "המטבע",
+      saved?.date !== input.date && "התאריך",
+      saved?.published !== false && "מצב הפרסום",
+    ].filter(Boolean);
+    if (wrong.length) contract("createSale", `בקריאה חוזרת לא תואמים: ${wrong.join(", ")}`);
   }
 
   async listLots(saleId: string): Promise<RemoteLot[]> {

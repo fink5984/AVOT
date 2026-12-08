@@ -102,7 +102,7 @@ export class PlatformError extends Error {
   constructor(
     readonly kind: PlatformErrorKind,
     message: string,
-    readonly opts: { retryAfterMs?: number; /** a write whose effect is unknown: look before doing it again */ outcomeUnknown?: boolean; operation?: Operation } = {},
+    readonly opts: { retryAfterMs?: number; /** a write whose effect is unknown: look before doing it again */ outcomeUnknown?: boolean; operation?: Operation; /** a sale that was opened and not completed */ saleId?: string } = {},
   ) {
     super(message);
     this.name = "PlatformError";

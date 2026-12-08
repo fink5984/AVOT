@@ -96,7 +96,7 @@ export const OPERATION_LABEL: Record<Operation, string> = {
   login: "התחברות",
   listSales: "רשימת מכירות",
   getSale: "פרטי מכירה",
-  createSale: "יצירת מכירה (API רשמי)",
+  createSale: "יצירת מכירה",
   getCatalog: "קריאת קטלוג",
   getLot: "קריאת פריט",
   createLot: "יצירת פריט",
@@ -154,7 +154,7 @@ export function platformFor(c: PlatformConnection, o: BuildOptions) {
   if (!mock && !c.baseUrl) throw new AppError("CONFLICT", "לא הוגדרה כתובת API");
   // after a refused password nothing logs in by itself: repeated attempts could lock the account
   if (!mock && !o.interactive && c.status === "AUTH_FAILED") throw new PlatformError("auth", "ההתחברות נכשלה. יש לבדוק את החיבור בהגדרות לפני ניסיון נוסף.", { operation: "login" });
-  const secrets: Secrets = mock ? { user: "mock@avot.local", password: "mock", token: "mock-token" } : secretsOf(c);
+  const secrets: Secrets = mock ? { user: "mock@avot.local", password: "mock" } : secretsOf(c);
   let session: SessionState | null = null;
   if (c.sessionEnc) {
     try {

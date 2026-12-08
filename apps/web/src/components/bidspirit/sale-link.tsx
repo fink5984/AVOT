@@ -165,7 +165,7 @@ export function SaleLinkPanel({ overview, onLinked }: { overview: CatalogSyncOve
             <Field label="תאריך">{(p) => <Input {...p} type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />}</Field>
             <Field label="שעה">{(p) => <Input {...p} type="time" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} />}</Field>
           </div>
-          <p className="text-[12.5px] text-muted">המטבע: דולר. המכירה נוצרת לא מפורסמת.</p>
+          <p className="text-[12.5px] text-muted">המטבע: דולר. המכירה נפתחת מוסתרת ולא מפורסמת.</p>
           <Button variant="primary" loading={busy === "create"} disabled={overview.createBlockers.length > 0 || !form.date || !form.name} onClick={create}>
             יצירה וקישור
           </Button>

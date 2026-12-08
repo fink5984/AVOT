@@ -110,6 +110,43 @@ describe("bidspirit client", () => {
     expect(store.read().sales[0]!.lots).toEqual([]);
   });
 
+  const newSale = { name: "מכירה חדשה", number: "99", date: "2027-02-01", time: "19:00", currency: "USD" };
+  /** an account without the official token, like the house's: the console's own requests */
+  const console_ = (transport: Transport) => new BidspiritAdapter(new BidspiritClient({ baseUrl: "https://mock.bidspirit.com", transport, writes: true, user: "u", password: "p", clientVersion: "1", localId: "l", session: memory() }));
+
+  it("opens a sale the way the console does: hidden, unpublished, and only the new one is written", async () => {
+    const store = memoryStore();
+    const untouched = structuredClone(store.read().sales[0]);
+    const id = await console_(mockTransport(store)).createSale(newSale);
+    expect(store.read().sales).toHaveLength(2);
+    expect(store.read().sales[0]).toEqual(untouched);
+    expect(store.read().sales[1]).toMatchObject({ id: Number(id), name: "מכירה חדשה", number: "99", currency: "USD", date: "2027-02-01", time: "19:00", published: false, hidden: true });
+  });
+
+  it("finds the new sale even when the answer does not name it", async () => {
+    const store = memoryStore();
+    const real = mockTransport(store);
+    const silent: Transport = async (url, init) => {
+      const res = await real(url, init);
+      return url.includes("/admin/auctions/create.api") ? new Response("{}") : res;
+    };
+    await console_(silent).createSale(newSale);
+    expect(store.read().sales.map((s) => s.number)).toEqual(["45", "99"]);
+  });
+
+  it("names a sale that was opened and not completed", async () => {
+    const store = memoryStore();
+    const state = store.read();
+    state.faults = [{ op: "days/save", kind: "reject", times: 1 }];
+    store.write(state);
+    const failed = await console_(mockTransport(store))
+      .createSale(newSale)
+      .catch((e) => e);
+    const opened = String(store.read().sales[1]!.id);
+    expect(failed).toMatchObject({ kind: "rejected", opts: { outcomeUnknown: true, saleId: opened } });
+    expect(failed.message).toContain(opened);
+  });
+
   it("never repeats the password back in an error", async () => {
     const echo: Transport = async () => new Response(JSON.stringify({ response: { errorType: "VALIDATION", message: "bad password top-secret" } }));
     await expect(client(echo, true).login()).rejects.toThrow(/\*\*\*/);

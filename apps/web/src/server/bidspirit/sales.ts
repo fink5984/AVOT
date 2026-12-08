@@ -11,7 +11,7 @@ import { PlatformError, type RemoteSale } from "./platform";
 import { AVOT_CURRENCY } from "./mapper";
 
 /*
- * Which platform sale a catalog is published to: a new one (created through the documented official API) or an existing
+ * Which platform sale a catalog is published to: a new one (hidden and unpublished) or an existing
  * one that was read and checked first. Linking writes nothing on the platform; nothing here publishes a sale.
  */
 
@@ -153,7 +153,8 @@ export async function createSale(user: UserPrincipal, catalogId: string, input: 
     try {
       return await platform.createSale({ ...input, currency: AVOT_CURRENCY });
     } catch (err) {
-      if (err instanceof PlatformError && err.opts.outcomeUnknown) throw new AppError("CONFLICT", "לא ידוע אם המכירה נוצרה. בדקו ברשימת המכירות לפני ניסיון נוסף.");
+      // a sale that was opened and not completed is named; otherwise it is simply not known whether one was opened
+      if (err instanceof PlatformError && err.opts.outcomeUnknown) throw new AppError("CONFLICT", err.opts.saleId ? err.message : "לא ידוע אם המכירה נוצרה. בדקו ברשימת המכירות לפני ניסיון נוסף.");
       throw err;
     }
   });

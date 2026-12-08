@@ -99,7 +99,7 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
               </Field>
             </fieldset>
             <fieldset>
-              <legend className="mb-2 text-[13px] font-semibold">API רשמי (לא חובה; נדרש רק ליצירת מכירה חדשה)</legend>
+              <legend className="mb-2 text-[13px] font-semibold">API רשמי (לא חובה)</legend>
               <Field label="טוקן" hint={c.hasToken ? "שמור. להשאיר ריק כדי לא לשנות." : "צריך לבקש מהתמיכה של ביטספיריט להפעיל, ולהוסיף את כתובת ה-IP של השרת."}>
                 {(p) => <Input {...p} dir="ltr" type="password" autoComplete="new-password" value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} />}
               </Field>
@@ -380,7 +380,7 @@ function SmokeTest({ url, connection, onDone }: { url: string; connection: Conne
           <div className="flex flex-wrap gap-x-5 gap-y-2">
             <Checkbox label="בדקתי: המכירה לא מפורסמת" checked={form.assumeUnpublished} onChange={(e) => setForm({ ...form, assumeUnpublished: e.target.checked })} />
             <Checkbox label="לבדוק גם מחיקת תמונה (של הניסוי)" checked={form.removeImage} onChange={(e) => setForm({ ...form, removeImage: e.target.checked })} />
-            <Checkbox label="לבדוק גם יצירת מכירה (דורש טוקן)" checked={form.createSale} onChange={(e) => setForm({ ...form, createSale: e.target.checked })} />
+            <Checkbox label="לבדוק גם פתיחת מכירה (תיפתח מכירת ניסיון מוסתרת, שתמחקו ידנית)" checked={form.createSale} onChange={(e) => setForm({ ...form, createSale: e.target.checked })} />
             <Checkbox label="לבדוק גם תגיות" checked={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.checked })} />
           </div>
           <Button variant="danger" loading={busy === "write"} disabled={!!busy || !form.saleId || form.confirm !== form.saleId} onClick={() => void run(true)}>

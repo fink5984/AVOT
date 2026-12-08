@@ -148,7 +148,7 @@ export async function runSmoke(o: SmokeOptions): Promise<SmokeReport> {
     if (o.createSale) {
       if (!o.write) step("יצירת מכירת ניסיון", null, "דורש --write");
       else {
-        await attempt("יצירת מכירת ניסיון (API רשמי)", async () => {
+        await attempt("יצירת מכירת ניסיון", async () => {
           const date = new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10);
           const id = await platform.createSale({ name: "AVOT TEST - למחוק", number: `AT${Date.now() % 100000}`, date, time: "19:00", currency: AVOT_CURRENCY });
           const sale = await platform.getSale(id);

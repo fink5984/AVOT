@@ -31,6 +31,10 @@ export const INTERNAL = {
   phoneCode: { path: "/admin/system/sessions/mfa/checkAdminPhoneMfaCode", write: false, op: "login" },
   getAll: { path: "/admin/auctions/get/getAll", write: false, op: "listSales" },
   getFull: { path: "/admin/auctions/get/getFull", write: false, op: "getSale" },
+  // the three requests the console makes to open a sale, in this order
+  createAuction: { path: "/admin/auctions/create", write: true, op: "createSale" },
+  updateAuction: { path: "/admin/auctions/update/updateDetails", write: true, op: "createSale" },
+  saveAuctionDay: { path: "/admin/auctions/days/save", write: true, op: "createSale" },
   catalog: { path: "/admin/auctions/catalog/getCatalogDataForAuction", write: false, op: "getCatalog" },
   // not catalog/edit/getLotInfoForEdit: on the real server that answers with the lot's bids and bidders, not the lot
   lotByIndex: { path: "/admin/auctions/catalog/search/getItemInfoByIndex", write: false, op: "getLot" },

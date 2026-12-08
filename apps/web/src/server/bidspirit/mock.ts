@@ -54,6 +54,8 @@ export interface MockSale {
   time: string;
   lots: MockLot[];
   categories: { id: number; name: string }[];
+  /** hidden from the public until the house shows it */
+  hidden?: boolean;
 }
 
 export interface MockState {
@@ -131,6 +133,7 @@ function takeFault(state: MockState, pathname: string): FaultKind | null {
 const saleOf = (s: MockState, id: string | null) => s.sales.find((x) => String(x.id) === id);
 const lotOf = (s: MockState, id: string | null) => s.sales.flatMap((x) => x.lots).find((x) => String(x.id) === id);
 const lotView = ({ imageNames, ...l }: MockLot) => ({ ...l, imagesListStr: imageNames.join(","), imagesBase: String(l.id), imageSeq: imageNames.length });
+const dayId = (x: MockSale) => x.id + 100_000;
 /** an auction as the admin interface lists it */
 const adminSale = (x: MockSale) => ({
   id: x.id,
@@ -138,8 +141,10 @@ const adminSale = (x: MockSale) => ({
   mainLangName: x.name,
   currency: x.currency === "USD" ? "$" : x.currency,
   publishedToPortal: x.published,
+  auctionHidden: !!x.hidden,
   state: x.state,
-  auctionDays: [{ ind: 1, startDate: x.date, startTime: x.time }],
+  currentAuctionDayId: dayId(x),
+  auctionDays: [{ id: dayId(x), ind: 1, auctionId: x.id, startDate: x.date, startTime: x.time }],
   itemsCount: x.lots.length,
 });
 
@@ -197,6 +202,25 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
     case "/admin/auctions/get/getFull": {
       const sale = saleOf(state, p("auctionId"));
       return ok(sale ? adminSale(sale) : null);
+    }
+    case "/admin/auctions/create": {
+      if (!p("catalogContentType")) return fail("VALIDATION", "catalogContentType is required");
+      // an empty sale with the house's defaults
+      const sale: MockSale = { id: ++state.seq, number: "", name: "", currency: "ILS", published: false, state: "PENDING", date: "", time: "", lots: [], categories: [], hidden: true };
+      state.sales.push(sale);
+      return ok(adminSale(sale));
+    }
+    case "/admin/auctions/update/updateDetails": {
+      const sale = saleOf(state, p("id"));
+      if (!sale) return fail("NOT_FOUND", "no such auction");
+      Object.assign(sale, { name: p("mainLangName") ?? "", number: p("auctionNumber") ?? "", currency: p("currency") === "$" ? "USD" : (p("currency") ?? ""), published: p("publishedToPortal") === "true", hidden: p("auctionHidden") === "true" });
+      return ok(null);
+    }
+    case "/admin/auctions/days/save": {
+      const sale = saleOf(state, p("auctionId"));
+      if (!sale || p("id") !== String(dayId(sale))) return fail("NOT_FOUND", "no such auction day");
+      Object.assign(sale, { date: p("startDate") ?? "", time: p("startTime") ?? "" });
+      return ok(null);
     }
     case "/admin/auctions/catalog/getCatalogDataForAuction": {
       const sale = saleOf(state, p("auctionId"));
