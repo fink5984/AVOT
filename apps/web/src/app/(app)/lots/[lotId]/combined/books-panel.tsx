@@ -201,6 +201,7 @@ export function BooksPanel({
       >
         <ul className="mb-1 list-disc space-y-1 ps-5 text-[13px] text-ink-2">
           <li>כל ספר יקבל מספר פריט חדש בסוף הקטלוג (מספרי הפריטים לא ממוחזרים).</li>
+          <li>כל ספר יחזור עם מחיר הפתיחה שהיה לו לפני האיחוד.</li>
           <li>מידע האיחוד נשמר ואינו נמחק.</li>
         </ul>
         <div className="mt-5 flex gap-2">

@@ -762,14 +762,31 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
 
     // taken apart again, they are uploaded anew
     await dissolveLot(s.org.admin, a.lotId);
-    // taking a lot apart leaves the prices to be set again
-    for (const book of [a, b, c]) {
-      const lot = await db.lotMember.findFirstOrThrow({ where: { inventoryItemId: book.itemId, removedAt: null, isActive: true } });
-      await setStartingPrice(s.org.admin, lot.lotId, { price: "100" });
-    }
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(remoteSale(s).lots).toHaveLength(4);
     expect(shown(s).map(([n]) => n)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("books combined before they ever went up go up as one lot once it has a price and is approved", async () => {
+    const s = await setup("bs-auto-unpriced");
+    const lots = [];
+    for (let i = 1; i <= 3; i++) {
+      const book = await readyBook(s.org.admin, `ספר ${i}`, 1);
+      lots.push((await assignToCatalog(s.org.admin, book.itemId, { catalogId: s.catalog.id })).id);
+    }
+    await link(s);
+    await setAutoSync(s.org.admin, s.catalog.id, true);
+    expect(await auto(s.catalog.id)).toBeNull();
+    await mergeLots(s.org.admin, { catalogId: s.catalog.id, lotIds: lots, keepLotId: lots[0]! });
+    await updateLot(s.org.admin, lots[0]!, { title: "שלושה ספרים", description: "תיאור משותף לשלושת הספרים" });
+    await setStartingPrice(s.org.admin, lots[0]!, { price: "300" });
+    // a price alone is not enough: the combined lot is approved in itself
+    expect(await auto(s.catalog.id)).toBeNull();
+    await setLotApproval(s.org.admin, lots[0]!, { approve: true });
+    await db.itemDesign.updateMany({ where: { lotId: lots[0]! }, data: { plainChosen: true, status: "READY" } });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(shown(s)).toEqual([["1", "שלושה ספרים"]]);
+    expect(remoteSale(s).lots).toHaveLength(1);
   });
 
   it("a lot that was only taken out of the catalog is hidden, not deleted", async () => {

@@ -148,18 +148,27 @@ describe.skipIf(!hasDb)("starting price on the lot (real database)", () => {
       expect(await priceOf(bids[0]!)).toBeNull();
     });
 
-    it("dissolving a combined lot does not split the price: the lots start empty and the old prices stay in the history", async () => {
+    it("dissolving a combined lot gives every book back the price it had; the combined price is not split", async () => {
       const { catalog, lots } = await setup(2);
       const ids = lots.map((l) => l.lot.id);
+      await setStartingPrice(ctx.editor, ids[0]!, { price: "40" });
       await setStartingPrice(ctx.editor, ids[1]!, { price: "70" });
       await mergeLots(ctx.editor, { catalogId: catalog.id, lotIds: ids, keepLotId: ids[0]!, startingPrice: "500" });
       await dissolveLot(ctx.editor, ids[0]!);
-      expect(await priceOf(ids[0]!)).toBeNull();
-      const active = await db.lot.findMany({ where: { catalogId: catalog.id, assignmentStatus: "ACTIVE" } });
-      expect(active).toHaveLength(2);
-      expect(active.every((l) => l.startingPrice === null)).toBe(true);
+      expect(await priceOf(ids[0]!)).toBe("40.00");
+      expect(await priceOf(ids[1]!)).toBe("70.00");
       const history = await db.lotPriceEvent.findMany({ where: { catalogId: catalog.id, kind: "DISSOLVED" } });
-      expect(history.map((e) => e.previous?.toFixed(2)).sort()).toEqual(["500.00", "70.00"].sort());
+      expect(history.map((e) => [e.previous?.toFixed(2), e.next?.toFixed(2)])).toEqual([["500.00", "40.00"]]);
+    });
+
+    it("books that had no price come out of the combination without one", async () => {
+      const { catalog, lots } = await setup(2);
+      const ids = lots.map((l) => l.lot.id);
+      await mergeLots(ctx.editor, { catalogId: catalog.id, lotIds: ids, keepLotId: ids[0]! });
+      await setStartingPrice(ctx.editor, ids[0]!, { price: "300" });
+      await dissolveLot(ctx.editor, ids[0]!);
+      expect(await priceOf(ids[0]!)).toBeNull();
+      expect(await priceOf(ids[1]!)).toBeNull();
     });
   });
 

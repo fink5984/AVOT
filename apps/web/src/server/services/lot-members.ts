@@ -355,7 +355,7 @@ async function absorb(
     mergedLots,
     addedUnassigned: newItemIds,
     // what the kept lot looked like before: restored by "פירוק הלוט", and the combined text stays in the version history
-    before: { title: keeper.title, subtitle: keeper.subtitle, shortDescription: keeper.shortDescription, description: keeper.description, author: keeper.author, printYear: keeper.printYear, printPlace: keeper.printPlace, primaryAssetId: keeper.primaryAssetId },
+    before: { title: keeper.title, subtitle: keeper.subtitle, shortDescription: keeper.shortDescription, description: keeper.description, author: keeper.author, printYear: keeper.printYear, printPlace: keeper.printPlace, primaryAssetId: keeper.primaryAssetId, startingPrice: money(keeper.startingPrice) },
   });
   await audit(
     user,
@@ -632,14 +632,31 @@ async function reactivateAbsorbed(tx: Tx, user: UserPrincipal, l: Lot, itemId: s
  * Where a book that leaves a combined lot goes: back to its own lot when that lot is still waiting (absorbed into this
  * lot and ended), otherwise a new lot with a new number. The lot number of the combined lot is never given away.
  */
-/** A lot coming out of a combination starts with NO price; whatever it held is kept in the price history. */
-async function clearLeftoverPrice(tx: Tx, user: UserPrincipal, lotId: string, note: string) {
-  const l = await tx.lot.findUnique({ where: { id: lotId } });
-  if (!l || !l.startingPrice) return;
-  await tx.lot.update({ where: { id: lotId }, data: { startingPrice: null, priceVersion: { increment: 1 } } });
-  await recordPriceEvent(tx, user, l, "DISSOLVED", l.startingPrice, null, { note });
+/** What the lot that holds a combination asked before it was combined (null = it had no price). */
+async function priceBeforeCombining(tx: Tx, lotId: string): Promise<string | null> {
+  const events = await tx.lotCompositionEvent.findMany({ where: { lotId, kind: { in: ["MERGE", "ADD", "DISSOLVE"] } }, orderBy: { createdAt: "asc" } });
+  const since = events.slice(events.map((e) => e.kind).lastIndexOf("DISSOLVE") + 1);
+  const began = [...since].reverse().find((e) => e.kind === "MERGE") ?? since[0];
+  const before = (began?.data as { before?: { startingPrice?: string | null } } | null | undefined)?.before;
+  if (before && "startingPrice" in before) return before.startingPrice ?? null;
+  // combined before this was written down: the merge's price record names what each lot asked
+  const merged = await tx.lotPriceEvent.findFirst({ where: { lotId, kind: "MERGED_FROM" }, orderBy: { createdAt: "desc" } });
+  return (merged?.data as { earlier?: { lotId: string; price: string | null }[] } | null | undefined)?.earlier?.find((p) => p.lotId === lotId)?.price ?? null;
 }
 
+/** The combined price is not split: a lot that stays after a combination gets back the price it had before it. */
+async function setPriceBack(tx: Tx, user: UserPrincipal, lotId: string, price: string | null, note: string) {
+  const l = await tx.lot.findUniqueOrThrow({ where: { id: lotId } });
+  if (money(l.startingPrice) === price) return;
+  await tx.lot.update({ where: { id: lotId }, data: { startingPrice: price === null ? null : new PrismaNs.Decimal(price), priceVersion: { increment: 1 } } });
+  await recordPriceEvent(tx, user, l, "DISSOLVED", l.startingPrice, price, { note });
+}
+
+/**
+ * Where a book that leaves a combined lot goes: back to its own lot when that lot is still waiting (absorbed into this
+ * lot and ended), with the price it had; otherwise a new lot with a new number. The combined lot's number is never given
+ * away.
+ */
 async function placeLeavingBook(tx: Tx, user: UserPrincipal, combined: Lot, catalog: { id: string; number: string }, member: { inventoryItemId: string; originLotId: string | null }, reason: string) {
   const origin = member.originLotId ? await tx.lot.findUnique({ where: { id: member.originLotId } }) : null;
   if (origin && origin.id !== combined.id && origin.mergedIntoLotId === combined.id && origin.assignmentStatus === "ENDED" && origin.catalogId === combined.catalogId) {
@@ -647,6 +664,8 @@ async function placeLeavingBook(tx: Tx, user: UserPrincipal, combined: Lot, cata
     return { lotId: origin.id, lotNumber: origin.lotNumber, restored: true };
   }
   const fresh = await openLotForItem(tx, user, catalog, member.inventoryItemId, reason);
+  // a lot of its own that cannot be reopened (the combination moved to another catalog): its price still comes along
+  if (origin?.startingPrice) await setPriceBack(tx, user, fresh.id, money(origin.startingPrice), "המחיר שהיה לספר לפני האיחוד");
   return { lotId: fresh.id, lotNumber: fresh.lotNumber, restored: false };
 }
 
@@ -691,7 +710,6 @@ export async function removeBookFromLot(user: UserPrincipal, lotId: string, item
       await refreshLotMirror(tx, lotId);
 
       const placed = await placeLeavingBook(tx, user, lot, head.catalog, member, `הוסר מלוט ${lot.lotNumber}`);
-      await clearLeftoverPrice(tx, user, placed.lotId, "אין חלוקה אוטומטית של מחיר הלוט המשולב");
       const { syncItemCommercial } = await import("./assignments");
       await syncItemCommercial(tx, user, itemId, { reason: `הוסר מלוט משולב ${lot.lotNumber}`, refId: placed.lotId });
       await recordComposition(tx, user, lot, "REMOVE", [itemId], { restoredLotId: placed.lotId, restoredLotNumber: placed.lotNumber, restoredOwnLot: placed.restored });
@@ -742,7 +760,6 @@ export async function dissolveLot(user: UserPrincipal, lotId: string) {
       for (const m of leaving) {
         const p = await placeLeavingBook(tx, user, lot, head.catalog, m, `פירוק לוט ${lot.lotNumber}`);
         placements.push({ itemId: m.inventoryItemId, ...p });
-        await clearLeftoverPrice(tx, user, p.lotId, "מחיר הלוט המשולב אינו מחולק בין הספרים");
         const { syncItemCommercial } = await import("./assignments");
         await syncItemCommercial(tx, user, m.inventoryItemId, { reason: `פירוק הלוט המשולב ${lot.lotNumber}`, refId: p.lotId });
         await audit(user, { action: "lot.book_removed", entityType: "lot", entityId: lotId, lotId, inventoryItemId: m.inventoryItemId, data: asJson({ dissolved: true, lotNumber: lot.lotNumber, newLotId: p.lotId, newLotNumber: p.lotNumber }) }, tx);
@@ -767,8 +784,8 @@ export async function dissolveLot(user: UserPrincipal, lotId: string) {
         await compactOrder(tx, lotId);
         await refreshLotMirror(tx, lotId);
       }
-      // the combined lot's price is not split among the books: the lot that stays loses it (kept in the history), the person sets new prices
-      if (founder) await clearLeftoverPrice(tx, user, lotId, "פירוק הלוט המשולב: מחיר הלוט אינו מחולק, יש לקבוע מחיר לכל פריט");
+      // the books return with what each asked before: here the lot that stays, the others kept theirs
+      if (founder) await setPriceBack(tx, user, lotId, await priceBeforeCombining(tx, lotId), "פירוק הלוט המשולב: חזר המחיר שהיה לפני האיחוד");
       await recordComposition(tx, user, lot, "DISSOLVE", members.map((m) => m.inventoryItemId), { placements, lotKeptBy: founder?.inventoryItemId ?? null, sharedTitle: lot.title, sharedDescription: lot.description });
       await audit(user, { action: "lot.dissolved", entityType: "lot", entityId: lotId, lotId, data: asJson({ lotNumber: lot.lotNumber, placements }) }, tx);
       return { lotId, keptBy: founder?.inventoryItemId ?? null, placements };
