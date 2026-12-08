@@ -18,7 +18,8 @@ import { PHOTO_CATEGORIES } from "@avot/shared";
  * together with the facts the readiness check needs. Nothing here writes.
  *
  *  title / description  combined lot: the lot's own; ordinary lot: the lot's catalog text, else the book's
- *  pictures             the designed cover when it is current, then the lot's published gallery (or every photo)
+ *  pictures             the lot's designed cover (as it looks now, also one that waits for a fix), then the lot's
+ *                       published gallery (or every photo)
  */
 
 export interface PictureOptions {
@@ -50,7 +51,9 @@ export interface LotFacts {
   /** pictures that should be published but have no readable file */
   brokenPictures: string[];
   /** the lot's designed cover: none = no design, or the plain photo was chosen */
-  cover: "none" | "current" | "rendering" | "outdated";
+  cover: "none" | "current" | "flagged" | "rendering" | "outdated";
+  /** what is to be fixed in a cover that is published as it is, or has no picture yet */
+  coverNote?: string | null;
   /** the lot's consignor when it was not linked to a platform seller (filled in by the synchronization) */
   unlinkedConsignor?: string | null;
   /** an ordinary lot whose catalog text differs from the book's approved draft (the system has no approval of its own for it) */
@@ -147,16 +150,29 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
       }
     }
 
-    /* the designed cover goes first, and only while it matches the approved content */
+    /* the designed cover goes first. The house's rule: one that waits for a fix goes up as it looks, and is flagged */
     let cover: LotFacts["cover"] = "none";
+    let coverNote: string | null = null;
     if (options.includeCover) {
       const design = await db.itemDesign.findFirst({ where: { lotId: lot.id } });
-      if (design && !design.plainChosen) {
+      if (design && !design.plainChosen && (design.plan as { family?: string } | null)?.family !== "plain") {
+        const add = (storageKey: string, version: string | null) =>
+          images.unshift({ key: `d:${design.id}`, fingerprint: sha([storageKey, version]), kind: "cover", storageKey, rotation: 0, inventoryItemId: null, label: "תמונת שער מעוצבת" });
         const current = await publishableCover(lot.id);
         if (current) {
           cover = "current";
-          images.unshift({ key: `d:${design.id}`, fingerprint: sha([current.key, design.renderedAt?.toISOString() ?? null]), kind: "cover", storageKey: current.key, rotation: 0, inventoryItemId: null, label: "תמונת שער מעוצבת" });
-        } else cover = design.status === "PENDING" ? "rendering" : "outdated";
+          add(current.key, design.renderedAt?.toISOString() ?? null);
+        } else if (design.status === "PENDING") cover = "rendering";
+        else {
+          coverNote = design.error ?? "העיצוב שונה ועוד לא הופקה לו תמונה סופית";
+          // the newest picture of the design: an edit makes a preview, newer than the last final one
+          const previewAt = Number(/preview-(\d+)/.exec(design.previewKey ?? "")?.[1] ?? 0);
+          const picture = design.previewKey && (!design.finalKey || previewAt > (design.renderedAt?.getTime() ?? 0)) ? design.previewKey : design.finalKey;
+          if (picture) {
+            cover = "flagged";
+            add(picture, null);
+          } else cover = "outdated";
+        }
       }
     }
 
@@ -212,6 +228,7 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
       })),
       brokenPictures: broken,
       cover,
+      coverNote,
       dedicatedText: !combined && (!sameText(title ?? null, first.catalogHeadline) || !sameText(description ?? null, first.catalogDescription)),
     };
     return { source, facts };

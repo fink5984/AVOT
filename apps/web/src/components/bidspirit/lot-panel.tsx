@@ -65,6 +65,11 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
             ))}
           </ul>
         )}
+        {view.issues.filter((i) => !i.blocking && i.type === "COVER").map((i) => (
+          <p key={i.message} className="rounded-md bg-warn-soft px-3 py-2 text-warn">
+            {i.message}
+          </p>
+        ))}
         {view.error && <p className="rounded-md bg-danger-soft px-3 py-2 text-danger">{view.error}</p>}
         {changed && view.diff && <DiffTable diff={view.diff} />}
         {view.syncedAt && (

@@ -800,6 +800,38 @@ describe.skipIf(!hasDb)("bidspirit: consignors and sellers", () => {
   });
 });
 
+describe.skipIf(!hasDb)("bidspirit: a cover that waits for a fix", () => {
+  it("goes up as it looks, is flagged, and every change of it follows", async () => {
+    const s = await setup("bs-cover-flagged");
+    const lot = await readyLot(s.org.admin, s.catalog.id, "ספר עם שער", "100", 2);
+    const key = (name: string) => `it/bidspirit/${randomUUID()}-${name}.jpg`;
+    const picture = async (name: string, shade: number) => {
+      const k = key(name);
+      await storage().putBuffer(k, await sharp({ create: { width: 300, height: 400, channels: 3, background: { r: shade, g: 40, b: 40 } } }).jpeg().toBuffer(), "image/jpeg");
+      return k;
+    };
+    const first = await picture(`preview-${Date.now()}`, 10);
+    await db.itemDesign.deleteMany({ where: { lotId: lot.lotId } });
+    const design = await db.itemDesign.create({
+      data: { organizationId: s.org.org.id, inventoryItemId: lot.itemId, lotId: lot.lotId, plan: { family: "split" }, planSource: "AI", status: "BLOCKED", error: "שנים סותרות", previewKey: first },
+    });
+    await link(s);
+    await setAutoSync(s.org.admin, s.catalog.id, true);
+    const view = (await catalogOverview(s.org.admin, s.catalog.id)).lots[0]!;
+    expect(view.issues.filter((i) => i.type === "COVER")).toMatchObject([{ blocking: false }]);
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    const names = [...remoteLot(s, 1).imageNames];
+    expect(names).toHaveLength(3);
+
+    // the design is changed: its new picture replaces the one on the platform
+    await db.itemDesign.update({ where: { id: design.id }, data: { previewKey: await picture(`preview-${Date.now() + 1}`, 200) } });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(remoteLot(s, 1).imageNames).toHaveLength(3);
+    expect(remoteLot(s, 1).imageNames[0]).not.toBe(names[0]);
+    expect(remoteLot(s, 1).imageNames.slice(1)).toEqual(names.slice(1));
+  });
+});
+
 describe.skipIf(!hasDb)("bidspirit: tags", () => {
   it("the analysis keeps its tags on the book, and a person's choice is never overwritten by the AI", async () => {
     const s = await setup("bs-tags-analysis");

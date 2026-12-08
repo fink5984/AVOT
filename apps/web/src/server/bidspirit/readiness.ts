@@ -85,6 +85,8 @@ export function lotIssues(lot: LoadedLot, all: LoadedLot[], ctx: ReadinessContex
   if (f.lotAiRunning) add("AI", "תיאור AI ללוט נמצא בהכנה");
   if (f.cover === "rendering") add("COVER", "תמונת השער נמצאת בהכנה");
   else if (f.cover === "outdated" && ctx.publishedCover?.has(s.lotId)) add("COVER", "תמונת השער שפורסמה אינה מעודכנת. יש להפיק אותה מחדש (או לבחור בתמונה רגילה).");
+  else if (f.cover === "outdated") add("COVER", `אין עדיין תמונה לעיצוב השער, והפריט עולה בלעדיה. הפיקו אותה בדף הלוט. ${f.coverNote ?? ""}`.trim(), { blocking: false });
+  else if (f.cover === "flagged") add("COVER", `תמונת השער עולה כמו שהיא, ויש בה מה לתקן: ${f.coverNote}`, { blocking: false });
   if (f.unlinkedConsignor) add("CONSIGNOR", "המפקיד עוד לא משויך למוכר בביטספיריט", { href: `/consignors/${f.unlinkedConsignor}` });
   if (f.dedicatedText) add("NOTICE", "הטקסט בקטלוג שונה מהטקסט שאושר בספר. אין לטקסט כזה שלב אישור נפרד.", { blocking: false });
   return issues;

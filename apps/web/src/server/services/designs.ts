@@ -352,7 +352,8 @@ export async function renderPreview(designId: string): Promise<RenderOutcome> {
     await deleteDesignCopies(design.previewKey);
   }
   const warnings = [...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
-  await db.itemDesign.update({ where: { id: design.id }, data: { previewKey, warnings: asJson(warnings), error: null, updatedAt: new Date() } });
+  // a blocked design keeps saying why: the preview only gives it a picture
+  await db.itemDesign.update({ where: { id: design.id }, data: { previewKey, warnings: asJson(warnings), error: design.status === "BLOCKED" ? design.error : null, updatedAt: new Date() } });
   return { status: design.status as DesignStatus, warnings, issues: verified.issues };
 }
 
@@ -376,6 +377,8 @@ export async function renderFinal(designId: string, userId: string | null = null
   }
   if (yearConflict(subject.headline, subject.description)) {
     const error = "בכותרת ובתיאור המאושרים מופיעות שנים סותרות: העיצוב ממתין לתיקון ובינתיים תוצג תמונה רגילה";
+    // there is still a picture of it to look at (and, on the auction site, to show as the house decided)
+    await renderPreview(design.id).catch((err) => log.warn("preview of a blocked cover failed", { designId: design.id, err }));
     await set("BLOCKED", error);
     return { status: "BLOCKED", warnings: [error], issues: [] };
   }
