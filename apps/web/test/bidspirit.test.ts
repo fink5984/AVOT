@@ -70,6 +70,13 @@ describe("bidspirit long texts are HTML", () => {
     expect(p.fields.mainLangDesc).toBe("<b>כותרת</b> &lt;ו&gt; &amp; <u>עוד</u><br />שורה");
   });
 
+  it("reads back letters the server stores by name", () => {
+    expect(sameValue("mainLangDesc", "הומנה (Humenné, סלובקיה) Kroměříž", "הומנה (Humenn&eacute;, סלובקיה) Kroměř&iacute;ž")).toBe(true);
+    expect(sameValue("mainLangName", "Éd. “Zürich” – 1809", "&Eacute;d. &ldquo;Z&uuml;rich&rdquo; &ndash; 1809")).toBe(true);
+    // a different letter is still a difference
+    expect(sameValue("mainLangDesc", "Humenné", "Humenn&Eacute;")).toBe(false);
+  });
+
   it("compares what a reader sees, not how the server re-wrote it", () => {
     const sent = '<b>כותרת</b> "א"<br />שורה שנייה';
     expect(sameValue("mainLangDesc", sent, "<div>\n  <strong>כותרת</strong> &quot;א&quot;\n  <br>\n  שורה שנייה\n</div>")).toBe(true);

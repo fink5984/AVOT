@@ -1,4 +1,4 @@
-import { htmlToText, RICH_FIELDS, stripMarks } from "./html";
+import { decodeEntities, htmlToText, RICH_FIELDS, stripMarks } from "./html";
 import { fieldLabel, type LotPayload } from "./mapper";
 import { currencyCode, type RemoteLot } from "./platform";
 
@@ -35,14 +35,7 @@ export function normalizeValue(field: string, v: unknown): string {
   if (RICH_FIELDS.has(field)) return htmlToText(s, true);
   if (NUMERIC.has(field) && s.trim() !== "" && Number.isFinite(Number(s))) return String(Number(s));
   if (field === "currency") return currencyCode(s);
-  s = s
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&");
+  s = decodeEntities(s.replace(/<br\s*\/?>/gi, "\n"));
   return s.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ").replace(/ $/gm, "").trim();
 }
 
