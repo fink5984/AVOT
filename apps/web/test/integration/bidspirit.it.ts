@@ -360,14 +360,21 @@ describe.skipIf(!hasDb)("bidspirit: a combined lot", () => {
     expect(row.images.map((i) => state.pictures[`${remote[0]!.id}/${i.remoteName}`])).toEqual(row.images.map((i) => i.contentHash));
   });
 
-  it("14. changing a book inside the lot marks the whole lot; changing the pictures' order uploads nothing", async () => {
+  it("14. a change that is sent marks the whole lot; changing the pictures' order uploads nothing", async () => {
+    // the condition is not sent separately: a book's notes alone change nothing on the platform
     await updateItem(s.org.admin, books[1]!.itemId, { conditionNotes: "קרע קטן בדף השער" });
-    let view = await lotSyncDetail(s.org.admin, lotId);
-    expect(view.linked && view.view!.state).toBe("WAITING_APPROVAL");
     await approve(s.org.admin, books[1]!.itemId);
+    let view = await lotSyncDetail(s.org.admin, lotId);
+    expect(view.linked && view.view!.state).toBe("SYNCED");
+
+    await updateLot(s.org.admin, lotId, { description: "תיאור מעודכן לשלושה ספרים" });
+    view = await lotSyncDetail(s.org.admin, lotId);
+    expect(view.linked && view.view!.state).toBe("WAITING_APPROVAL");
+    await setLotApproval(s.org.admin, lotId, { approve: true });
+    await db.itemDesign.updateMany({ where: { lotId }, data: { plainChosen: true } });
     view = await lotSyncDetail(s.org.admin, lotId);
     expect(view.linked && view.view!.state).toBe("CHANGED");
-    expect(view.linked && view.view!.changes).toContain("מצב השתנה");
+    expect(view.linked && view.view!.changes).toContain("תיאור השתנה");
     const uploads = calls(s, "uploadFile");
     expect((await sync(s)).status).toBe("SUCCEEDED");
     expect(calls(s, "uploadFile")).toBe(uploads);

@@ -31,7 +31,6 @@ export const connectionSettingsSchema = z.object({
   clientVersion: z.string().trim().regex(/^[0-9.]{1,20}$/).default(DEFAULT_CLIENT_VERSION),
   pictures: z.enum(["catalog", "all"]).default("catalog"),
   includeCover: z.boolean().default(true),
-  sendCondition: z.boolean().default(true),
   largeDisplay: z.boolean().default(true),
 });
 export type ConnectionSettings = z.infer<typeof connectionSettingsSchema>;

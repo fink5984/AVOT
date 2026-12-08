@@ -26,13 +26,13 @@ const source: SourceLot = {
     { key: "a:2", fingerprint: "y", kind: "photo", storageKey: "k2", rotation: 0, inventoryItemId: "i1", label: "2" },
   ],
 };
-const map = (s: SourceLot) => mapLot(s, { sendCondition: true, categoryIds: new Map([["חסידות", "8"]]) });
+const map = (s: SourceLot) => mapLot(s, { categoryIds: new Map([["חסידות", "8"]]) });
 
 describe("bidspirit mapping and diff", () => {
   it("maps plain text, whole prices and a category matched by name", () => {
     const p = map(source);
     expect(p.fields).toMatchObject({ itemIndex: "57", mainLangName: "ספר", mainLangDesc: 'שורה ראשונה<br />שורה "שנייה"', mainLangAuthor: "", startPrice: "150", currency: "USD", categoryId: "8", internalCatalogNumber: "10000001" });
-    expect(mapLot(source, { sendCondition: false, categoryIds: new Map() }).fields).not.toHaveProperty("categoryId");
+    expect(mapLot(source, { categoryIds: new Map() }).fields).not.toHaveProperty("categoryId");
     // a combined lot carries every book's inventory number
     expect(map({ ...source, members: [...source.members, { itemId: "i2", inventoryNumber: "10000002", title: "ב" }] }).fields.internalCatalogNumber).toBe("10000001, 10000002");
   });
@@ -43,11 +43,9 @@ describe("bidspirit mapping and diff", () => {
     expect(sameValue("mainLangName", "בערגסזז מונקאטש", "בערגסזזמונקאטש")).toBe(false);
   });
 
-  it("sends the condition once: the description's own, else the book's notes", () => {
-    expect(map(source).fields.mainLangConditionReport).toBe("טוב");
-    for (const description of ["ספר נדיר.\nמצב בינוני, בלאי.", "העותק במצב טוב", "מצבו טוב מאוד."]) expect(map({ ...source, description }).fields.mainLangConditionReport).toBe("");
-    // a tombstone is not a condition
-    expect(map({ ...source, description: "נוסח המצבה של המחבר" }).fields.mainLangConditionReport).toBe("טוב");
+  it("sends no separate condition report: the field goes empty, which clears an older one", () => {
+    expect(source.condition).toBeTruthy();
+    expect(map(source).fields.mainLangConditionReport).toBe("");
   });
 
   it("the hash changes only with what is sent", () => {

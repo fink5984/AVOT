@@ -80,15 +80,11 @@ export const plain = (s: string | null | undefined) => (s ?? "").normalize("NFC"
 export const priceValue = (price: string | null) => (price === null ? "" : String(Number(price)));
 
 export interface MapOptions {
-  sendCondition: boolean;
   /** every item is shown in the platform's large view */
   largeDisplay?: boolean;
   /** AVOT category name -> the platform's category id (matched by name in the linked sale) */
   categoryIds: Map<string, string>;
 }
-
-/** "מצב", "במצב", "מצבו" - not "מצבה" (a tombstone, a common subject of these books) */
-export const SAYS_CONDITION = /(^|[^א-ת])(וב|ו|ה|ב)?מצב(ו|ם|ן)?($|[^א-ת])/;
 
 export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   const categoryId = s.categoryName ? o.categoryIds.get(s.categoryName.trim()) : undefined;
@@ -102,9 +98,9 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
     // every book of a combined lot: it says which books to pull from the warehouse
     internalCatalogNumber: s.members.map((m) => m.inventoryNumber).join(", "),
   };
-  // once only: a description that speaks of the condition is the text people edit and approve, so the separate field is
-  // sent EMPTY (which also clears an older note already there); the book's notes go only when the description says nothing
-  if (o.sendCondition) fields.mainLangConditionReport = SAYS_CONDITION.test(plain(s.description)) ? "" : toHtml([{ t: plain(s.condition) }]);
+  // the house's decision (for now): the condition is only what the approved description says. The platform's separate
+  // field is sent EMPTY, which also clears a note that was put there before.
+  fields.mainLangConditionReport = "";
   // no match: the category on the platform is left alone
   if (categoryId) fields.categoryId = categoryId;
   if (o.largeDisplay) fields.largeDisplay = "true";
