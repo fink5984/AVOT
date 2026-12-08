@@ -12,7 +12,7 @@ import { noteConnectionError, writeBlockers } from "./connection";
 import type { Approvals } from "./execute";
 import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
-import { evaluate } from "./readiness";
+import { evaluate, storageIssues } from "./readiness";
 import { catalogContext } from "./sales";
 import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queueRun } from "./sync";
 
@@ -99,7 +99,9 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
   const all = await currentLots(connection, sale, sale.organizationId, catalog.id);
   const pending = all.filter((l) => isPending(rowOf.get(l.source.lotId), l.hash));
-  const blocked = new Set((await evaluate(pending, all, { publishedCover: publishedCoverLots(rows) }, { checkFiles: true })).filter((i) => i.blocking).map((i) => i.lotId));
+  const blocked = new Set((await evaluate(pending, all, { publishedCover: publishedCoverLots(rows) })).filter((i) => i.blocking).map((i) => i.lotId));
+  // the files are looked up only for lots that would otherwise go: a catalog being prepared has hundreds of pictures
+  for (const i of await storageIssues(pending.filter((l) => !blocked.has(l.source.lotId)))) blocked.add(i.lotId);
   const ready: string[] = [];
   for (const l of pending) {
     const row = rowOf.get(l.source.lotId);
@@ -123,7 +125,8 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     if (err instanceof PlatformError) await noteConnectionError(connection.id, err);
     // somebody started a run a moment ago, or the platform refused: the next round looks again
     if (!(err instanceof AppError) && !(err instanceof PlatformError)) throw err;
-    heldBack.set(sale.id, Date.now() + RETRY_AFTER_MS);
+    // the platform refusing is left alone for a while; something passing here (the data was changing) is not
+    heldBack.set(sale.id, Date.now() + (err instanceof PlatformError ? RETRY_AFTER_MS : 60_000));
     log.warn("bidspirit automatic sync not started", { saleId: sale.id, reason: err.message });
     return null;
   }

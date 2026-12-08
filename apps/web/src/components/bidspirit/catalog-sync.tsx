@@ -385,6 +385,11 @@ function Lots({ data, canRun, busy, onSync, onConflict }: { data: CatalogSyncOve
               </p>
               {l.changes.length > 0 && l.state !== "SYNCED" && <p className="text-[12.5px] text-accent-2">{l.changes.join(" · ")}</p>}
               {l.error && <p className="text-[12.5px] text-danger">{l.error}</p>}
+              {l.state !== "SYNCED" && l.state !== "SYNCING" && l.issues.some((i) => i.blocking) && (
+                <p className="text-[12.5px] text-warn">
+                  {[...new Set(l.issues.filter((i) => i.blocking).map((i) => i.message))].slice(0, 3).join(" · ")}
+                </p>
+              )}
             </div>
             <SyncStateBadge state={l.state} label={l.stateLabel} />
             {l.state === "CONFLICT" ? (

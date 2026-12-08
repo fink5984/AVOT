@@ -87,13 +87,16 @@ export async function goneLots(saleId: string, catalogId: string, rows: External
   });
 }
 
-/** The data is read again until nothing changed while reading it, so one frozen version is never a mix of two. */
-async function freeze(connection: PlatformConnection, sale: ExternalSale, organizationId: string, catalogId: string): Promise<CurrentLot[]> {
+/**
+ * The data is read again until nothing changed while reading it, so one frozen version is never a mix of two. Only the
+ * lots being sent have to hold still: while covers are being prepared, some other lot changes every few seconds.
+ */
+async function freeze(connection: PlatformConnection, sale: ExternalSale, organizationId: string, catalogId: string, only?: Set<string>): Promise<CurrentLot[]> {
   let previous = "";
   let lots: CurrentLot[] = [];
   for (let i = 0; i < 4; i++) {
     lots = await currentLots(connection, sale, organizationId, catalogId);
-    const signature = lots.map((l) => l.hash).join("|");
+    const signature = lots.filter((l) => !only || only.has(l.source.lotId)).map((l) => l.hash).join("|");
     if (signature === previous) return lots;
     previous = signature;
   }
@@ -174,7 +177,8 @@ export async function queueRun(target: RunTarget, input: z.infer<typeof startSch
   const categories = await platform.listCategories(link.externalId).catch(() => null);
   const sale = categories ? await db.externalSale.update({ where: { id: link.id }, data: { categories: asJson(categories) } }) : link;
 
-  const all = await freeze(connection, sale, organizationId, catalogId);
+  const sending = auto ? new Set(auto.lotIds) : input.kind === "LOTS" ? new Set(input.lotIds ?? []) : undefined;
+  const all = await freeze(connection, sale, organizationId, catalogId, sending);
   if (!all.length && !auto?.hide.length) throw new AppError("CONFLICT", "אין בקטלוג לוטים פעילים");
   const rows = await db.externalLot.findMany({ where: { saleId: sale.id } });
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
