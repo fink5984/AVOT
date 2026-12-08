@@ -23,6 +23,8 @@ export interface PictureRef {
 }
 
 export interface SourceLot {
+  /** a person chose the tags */
+  tagsManual?: boolean;
   /** the platform seller of the lot's consignor, when a person linked one */
   sellerId?: string | null;
   lotId: string;
@@ -42,6 +44,8 @@ export interface SourceLot {
 }
 
 export interface LotPayload {
+  /** the tags were chosen by a person in AVOT: they replace what is on the platform */
+  tagsManual?: boolean;
   v: 1;
   lotId: string;
   lotNumber: number;
@@ -105,7 +109,7 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   if (categoryId) fields.categoryId = categoryId;
   if (o.largeDisplay) fields.largeDisplay = "true";
   if (s.sellerId) fields.sellerId = s.sellerId;
-  return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: [] };
+  return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags, tagsManual: !!s.tagsManual };
 }
 
 /** Changes exactly when something that is sent changes (not on internal edits, timestamps or file locations). */

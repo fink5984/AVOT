@@ -6,6 +6,7 @@ import { canUser } from "../auth/permissions";
 import { getAiSettings } from "../ai/settings";
 import type { ProgressInfo } from "../ai/run-context";
 import { itemCategories, listCategories } from "./categories";
+import { TAG_OPTIONS } from "../bidspirit/tags";
 import { getItemGallery } from "./gallery";
 import { itemCrops } from "./crops";
 import { latestItemValuation } from "./valuations";
@@ -15,7 +16,7 @@ import { activeLotOfItem } from "./lot-members";
 /* Everything the book screen's "הכנה לקטלוג" area shows, with what the user may do and see. */
 
 export async function getCatalogPrep(user: UserPrincipal, itemId: string) {
-  const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId: user.organizationId }, select: { id: true, reviewStatus: true, aiStatus: true, aiState: true } });
+  const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId: user.organizationId }, select: { id: true, reviewStatus: true, aiStatus: true, aiState: true, bidspiritTags: true, bidspiritTagsManual: true } });
   if (!item) throw notFound("הספר");
   const canEdit = canUser(user, "catalogPrep.edit");
   const seesValue = canUser(user, "valuation.view");
@@ -43,6 +44,8 @@ export async function getCatalogPrep(user: UserPrincipal, itemId: string) {
     highlight: highlight?.main ? { main: highlight.main, secondary: highlight.secondary ?? [], reason: highlight.reason ?? null, verified: !!highlight.verified } : null,
     categories,
     categoryList: categoryList.map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
+    tags: { codes: item.bidspiritTags ?? [], manual: item.bidspiritTagsManual },
+    tagOptions: TAG_OPTIONS,
     gallery,
     crops,
     valuation,

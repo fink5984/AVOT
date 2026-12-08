@@ -28,6 +28,7 @@ export interface PipelineOutputs {
   composed: boolean;
   highlight: Composition["highlight"] | null;
   categories: ReturnType<typeof guardCategories> | null;
+  bidspiritTags?: string[];
   estimate: Estimate | null;
   comparables: Comparable[];
   gallery: GuardedGallery | null;
@@ -80,6 +81,12 @@ export async function applyOutputs(a: {
       if (!ids.primaryId && !ids.secondaryIds.length && !ids.attributeIds.length) return;
       await writeItemCategories(tx, organizationId, itemId, ids, { source: "AI", runId: a.runId, confidence: o.categories!.confidence });
     });
+  });
+
+  await part("תגיות", async () => {
+    if (!o.bidspiritTags?.length) return;
+    // a person's choice is kept
+    await db.inventoryItem.updateMany({ where: { id: itemId, organizationId, bidspiritTagsManual: false }, data: { bidspiritTags: o.bidspiritTags } });
   });
 
   await part("הערכת שווי", async () => {

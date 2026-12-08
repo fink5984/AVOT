@@ -6,6 +6,7 @@ import { log } from "../log";
 import { asJson } from "../json";
 import { JobDeferred } from "../jobs/queue";
 import { focusedCall } from "../ai/focused-call";
+import { tagApprovedBook } from "../bidspirit/tag-choice";
 import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { badgeSupported, contentHashOf, verifyCopy, wordsSupported, yearsIn, sameYear, type VerifiedCopy } from "../design/content";
 import { BADGE_CODES, designCopySchema, emptyCopy, type DesignCopy } from "../design/types";
@@ -176,6 +177,8 @@ export async function finalizeItem(organizationId: string, itemId: string, userI
     await db.itemAiState.updateMany({ where: { inventoryItemId: itemId }, data: { finalizeStatus: null } });
     return null;
   }
+  // the book's tags on the auction site, from the approved text (once; skipped when it already has them)
+  await tagApprovedBook(organizationId, itemId);
   const state = await db.itemAiState.upsert({ where: { inventoryItemId: itemId }, create: { inventoryItemId: itemId, organizationId }, update: {} });
   const headline = item.catalogHeadline ?? "";
   const description = item.catalogDescription ?? "";

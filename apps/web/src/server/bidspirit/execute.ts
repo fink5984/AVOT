@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { LotPayload, PictureRef } from "./mapper";
 import { PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
-import { hasPlatformTags } from "./tags";
+import { cleanTags, hasPlatformTags } from "./tags";
 import { baselineOf, remoteChanges, sameValue, verifyLot, type Baseline, type Check, type RemoteChange, type Verification } from "./verify";
 
 /*
@@ -75,7 +75,7 @@ export interface ExecuteInput {
   otherMapped: Set<string>;
   /** the JPEG to send for a picture of the payload */
   render(ref: PictureRef): Promise<Buffer>;
-  /** the tags for an item that has none yet; absent = tags are not touched */
+  /** asked for a lot whose books have no tags while the item has none either; absent = tags are not touched */
   chooseTags?: () => Promise<string[]>;
   /** AVOT hid this item when the lot left the catalog: show it again */
   unhide?: boolean;
@@ -308,10 +308,13 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
 
   /* 9. tags */
   const extra: Check[] = [];
-  // only an item that has none of the platform's tags is tagged: what was chosen there stays
-  if (i.chooseTags && !hasPlatformTags(remote.fields.tags)) {
-    const tags = await i.chooseTags();
-    if (tags.length) {
+  // an AI choice only fills an item that has none of the platform's tags (what was chosen there stays); a person's
+  // choice in AVOT replaces what is there
+  const there = remote.fields.tags;
+  if (i.chooseTags && (payload.tagsManual || !hasPlatformTags(there))) {
+    const tags = payload.tags.length ? payload.tags : await i.chooseTags();
+    const same = cleanTags(String(there ?? "").split(",")).sort().join() === [...tags].sort().join();
+    if (tags.length && !same) {
       try {
         await platform.setTags(saleId, lotId, tags);
         note(`נבחרו תגיות: ${tags.join(", ")}`);

@@ -127,6 +127,16 @@ export const MAX_TAGS = 2;
 export const TAG_CODES: string[] = Object.values(GROUPS).flatMap((g) => g.map(([code]) => code));
 const known = new Set(TAG_CODES);
 
+/** for a screen's drop-down: group, then code and name */
+export const TAG_OPTIONS = Object.entries(GROUPS).map(([group, tags]) => ({ group, tags: tags.map(([code, name]) => ({ code, name })) }));
+const names = new Map(Object.values(GROUPS).flat());
+export const tagName = (code: string): string => names.get(code) ?? code;
+
+export const TAG_RULES = [
+  `בחר תגית אחת או ${2}, רק מקודי הרשימה. הראשונה: סוג הפריט (ספר: judaica_books. מכתב או כתב יד של רב: judaica_letters. מסמך היסטורי: judaica_historicaldocs).`,
+  "השנייה: רק אם נושא או ייחוד מתאים בבירור (למשל חסידות או קבלה: judaica_kabala, הגדה: judaica_hagadot, חפץ או עותק של צדיק: judaica_virtuousitems). אם אין, אל תוסיף.",
+].join("\n");
+
 /** the whole list as the model reads it: group, then "code = name" */
 export const TAG_LIST_TEXT = Object.entries(GROUPS)
   .map(([group, tags]) => `${group}:\n${tags.map(([code, name]) => `  ${code} = ${name}`).join("\n")}`)

@@ -223,6 +223,91 @@ function Summary({ itemId, data, onSaved }: { itemId: string; data: CatalogPrep;
           </div>
         )}
       </div>
+      <TagsEditor itemId={itemId} data={data} onSaved={onSaved} />
+    </div>
+  );
+}
+
+/** The book's tags on the auction site: the AI's choice, or a person's. */
+function TagsEditor({ itemId, data, onSaved }: { itemId: string; data: CatalogPrep; onSaved: () => void }) {
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const [first, setFirst] = useState("");
+  const [second, setSecond] = useState("");
+  const [saving, setSaving] = useState(false);
+  const name = (code: string) => data.tagOptions.flatMap((g) => g.tags).find((t) => t.code === code)?.name ?? code;
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api(`/api/inventory/${itemId}/tags`, { method: "PUT", json: { tags: [first, second].filter(Boolean) } });
+      toast.success("התגיות נשמרו");
+      setEditing(false);
+      onSaved();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const pick = (label: string, value: string, set: (v: string) => void) => (
+    <label className="flex flex-wrap items-center gap-2">
+      {label}
+      <Select value={value} onChange={(e) => set(e.target.value)} className="w-auto max-w-full">
+        <option value="">ללא</option>
+        {data.tagOptions.map((g) => (
+          <optgroup key={g.group} label={g.group}>
+            {g.tags.map((t) => (
+              <option key={t.code} value={t.code}>
+                {t.name}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </Select>
+    </label>
+  );
+  return (
+    <div data-testid="prep-tags">
+      <div className="mb-1 flex items-center justify-between">
+        <span className="font-medium text-ink-2">תגיות ביטספיריט</span>
+        {data.canEdit && !editing && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setFirst(data.tags.codes[0] ?? "");
+              setSecond(data.tags.codes[1] ?? "");
+              setEditing(true);
+            }}
+          >
+            עריכה
+          </Button>
+        )}
+      </div>
+      {!editing ? (
+        <div className="flex flex-wrap gap-1.5">
+          {data.tags.codes.map((c) => (
+            <Badge key={c} dot={false}>
+              {name(c)}
+            </Badge>
+          ))}
+          {!data.tags.codes.length && <span className="text-muted">ייבחרו בניתוח ה-AI או בסנכרון הראשון</span>}
+          {data.tags.codes.length > 0 && !data.tags.manual && <span className="text-[11.5px] text-muted">הצעת AI</span>}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {pick("תגית 1", first, setFirst)}
+          {pick("תגית 2", second, setSecond)}
+          <div className="flex gap-2">
+            <Button size="sm" variant="primary" onClick={save} loading={saving}>
+              שמירה
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              ביטול
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -10,6 +10,7 @@ import { isLotTextApproved } from "../services/lot-approval-state";
 import { sameText } from "../ai/text";
 import { ITEM_FORMAT_FIELDS, readTextFormat } from "@/lib/rich-text";
 import type { PictureRef, SourceLot } from "./mapper";
+import { cleanTags } from "./tags";
 import { PHOTO_CATEGORIES } from "@avot/shared";
 
 /*
@@ -172,7 +173,8 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
       : first.conditionNotes;
     const categories = items.flatMap((it) => it.categories);
     const primary = categories.find((c) => c.isPrimary && c.category.kind === "CONTENT");
-    const tags = [...new Set(categories.filter((c) => c.category.name !== primary?.category.name).map((c) => c.category.name))].sort();
+    // the platform's tags, from the books themselves (a lot of several books: the first two between them)
+    const tags = cleanTags(items.flatMap((it) => it.bidspiritTags ?? []));
 
     const source: SourceLot = {
       lotId: lot.id,
@@ -185,6 +187,7 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
       price: money(lot.startingPrice),
       categoryName: primary?.category.name ?? null,
       tags,
+      tagsManual: items.some((it) => it.bidspiritTagsManual),
       members: items.map((it) => ({ itemId: it.id, inventoryNumber: it.inventoryNumber, title: it.title })),
       images,
     };

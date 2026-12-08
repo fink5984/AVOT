@@ -5,6 +5,7 @@ import { AppError } from "../errors";
 import { JobDeferred, LeaseLost } from "../jobs/queue";
 import { budgetsFor, capabilitiesFor } from "../ai/capabilities";
 import { cleanComposition, compositionSchema, compositionUserText, compositionZ, COMPOSITION_RULES, COMPOSITION_VERSION, designMagnifiers, guardCategories, guardGallery, visualFacts, type Composition, type CompositionContext, type SentImage } from "../ai/composition";
+import { cleanTags } from "../bidspirit/tags";
 import { CostLimitReached } from "../ai/limiter";
 import { runMarketResearch, type MarketRecord } from "../ai/market-research";
 import { identificationFrom, runResearch, type Meter, type ResearchRun } from "../ai/research";
@@ -181,6 +182,6 @@ export async function composeStep(a: ComposeArgs): Promise<ComposedPipeline> {
 
   return {
     result,
-    outputs: { ...empty, composed: true, highlight: composed.highlight, categories: guardCategories(composed.categories, cc), estimate, gallery, cropChoices: composed.crops, design: composed.design, partial },
+    outputs: { ...empty, composed: true, highlight: composed.highlight, categories: guardCategories(composed.categories, cc), bidspiritTags: cleanTags(composed.bidspiritTags), estimate, gallery, cropChoices: composed.crops, design: composed.design, partial },
   };
 }

@@ -387,6 +387,10 @@ model UserHouseAccess {
 /// One physical copy. Two copies of the same title are two items. The serial /
 /// inventory number never changes, whichever house or catalog the book is in.
 model InventoryItem {
+  /// the Bidspirit tags of the book (codes of the platform's list, up to 2): chosen by the AI, or by a person
+  bidspiritTags       String[]  @default([])
+  /// a person chose them: the AI no longer changes them, and they replace what is on the platform
+  bidspiritTagsManual Boolean   @default(false)
   id                       String             @id @default(uuid()) @db.Uuid
   organizationId           String             @db.Uuid
   /// sequence number; the public inventory number is 10000000 + serial and is never reused

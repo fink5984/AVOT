@@ -312,6 +312,7 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
   const others = await db.externalLot.findMany({ where: { saleId: run.saleId, id: { not: row.id }, externalId: { not: null }, lotId: { in: active.map((l) => l.id) } }, select: { externalId: true } });
   const state: LotState = { externalId: row.externalId, createStartedAt: row.createStartedAt, baseline: (row.remoteBaseline as Baseline | null) ?? null, images: row.images.map(rowToImage) };
 
+  let chosen: string[] = [];
   const result = await executeLot({
     platform,
     saleId: run.sale.externalId,
@@ -322,7 +323,7 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
     listLots,
     otherMapped: new Set(others.map((o) => o.externalId!)),
     render: renderPicture,
-    chooseTags: isVerified(run.sale.connection, "setTags") ? () => chooseTags(run.organizationId, payload) : undefined,
+    chooseTags: isVerified(run.sale.connection, "setTags") ? async () => (chosen = await chooseTags(run.organizationId, payload)) : undefined,
     unhide: !!row.hiddenAt,
     onImages: async (done) => {
       await db.syncRunItem.update({ where: { id: item.id }, data: { imagesDone: done } });
@@ -341,14 +342,16 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
     return;
   }
   const now = new Date();
+  // tags chosen during this run are now the books' own: the synchronized version includes them
+  const published = chosen.length ? { ...payload, tags: chosen } : payload;
   await finishItem(item, { status: result.action === "NOOP" ? "NOOP" : "DONE", action: result.action, externalId: result.externalId, error: null, errorKind: null, imagesDone: payload.images.length, log: asJson(result.log) });
   await db.externalLot.update({
     where: { id: row.id },
     data: {
       status: "SYNCED",
       externalIndex: payload.fields.itemIndex,
-      syncedSnapshot: asJson(payload),
-      syncedHash: payloadHash(payload),
+      syncedSnapshot: asJson(published),
+      syncedHash: payloadHash(published),
       syncedAt: now,
       syncedById: run.createdById,
       hiddenAt: null,

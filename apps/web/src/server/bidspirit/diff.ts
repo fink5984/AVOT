@@ -1,5 +1,6 @@
 import { htmlToText, RICH_FIELDS } from "./html";
 import { fieldLabel, type LotPayload } from "./mapper";
+import { tagName } from "./tags";
 
 /* The semantic difference between what was last sent (and verified) and what AVOT would send now. */
 
@@ -40,7 +41,7 @@ export function diffPayload(before: LotPayload, after: LotPayload): LotDiff {
     removed: before.members.filter((m) => !newBooks.has(m.itemId)).map((m) => `${m.inventoryNumber} · ${m.title}`),
   };
   const sorted = (t: string[]) => [...t].sort().join("|");
-  const tags = sorted(before.tags) !== sorted(after.tags) ? { before: before.tags, after: after.tags } : null;
+  const tags = after.tags.length && sorted(before.tags) !== sorted(after.tags) ? { before: before.tags.map(tagName), after: after.tags.map(tagName) } : null;
   const images = { added, removed, replaced, reordered, mainChanged };
   const any = fields.length > 0 || added.length > 0 || removed.length > 0 || replaced.length > 0 || reordered || books.added.length > 0 || books.removed.length > 0 || !!tags;
   return { any, fields, images, books, tags };

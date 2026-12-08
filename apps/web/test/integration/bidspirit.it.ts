@@ -22,6 +22,10 @@ import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
 import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
+import { setItemTags } from "@/server/bidspirit/item-tags";
+import { finalizeItem } from "@/server/services/finalizer";
+import { applyOutputs } from "@/server/services/ai-outputs";
+import { PIPELINE_DEFAULTS } from "@/server/ai/pipeline-settings";
 import { setProviderOverride } from "@/server/ai/providers";
 import type { AiProvider, ProviderRequest } from "@/server/ai/providers/types";
 import { autoSyncSale, setAutoSync } from "@/server/bidspirit/auto";
@@ -796,11 +800,38 @@ describe.skipIf(!hasDb)("bidspirit: consignors and sellers", () => {
 });
 
 describe.skipIf(!hasDb)("bidspirit: tags", () => {
+  it("the analysis keeps its tags on the book, and a person's choice is never overwritten by the AI", async () => {
+    const s = await setup("bs-tags-analysis");
+    const { item } = await createItem(s.org.admin, { title: "ספר נותח", consignorId: await consignorOf(s.org.admin), opId: randomUUID() });
+    const outputs = { schema: 2 as const, composed: true, highlight: null, categories: null, bidspiritTags: ["judaica_books", "judaica_hagadot"], estimate: null, comparables: [], gallery: null, crops: [], cropChoices: [], images: [], findings: [], design: null, partial: [], droppedRegions: [] };
+    const apply = () => applyOutputs({ organizationId: s.org.org.id, itemId: item.id, runId: randomUUID(), outputs, sources: {}, settings: PIPELINE_DEFAULTS, imagesFingerprint: null, userId: null });
+    const stored = async () => (await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).bidspiritTags;
+    await apply();
+    expect(await stored()).toEqual(["judaica_books", "judaica_hagadot"]);
+    await setItemTags(s.org.admin, item.id, { tags: ["judaica_letters"] });
+    await apply();
+    expect(await stored()).toEqual(["judaica_letters"]);
+  });
+
+  it("approving a book that has no tags chooses them once", async () => {
+    const s = await setup("bs-tags-approval");
+    const { item } = await createItem(s.org.admin, { title: "ספר ממתין", consignorId: await consignorOf(s.org.admin), catalogHeadline: "כותרת", catalogDescription: "תיאור", opId: randomUUID() });
+    await db.inventoryItem.update({ where: { id: item.id }, data: { reviewStatus: "APPROVED" } });
+    const asked = tagModel.requests.length;
+    await finalizeItem(s.org.org.id, item.id, null);
+    await finalizeItem(s.org.org.id, item.id, null);
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).bidspiritTags).toEqual(["judaica_books", "judaica_kabala"]);
+    expect(tagModel.requests.slice(asked).filter((r) => r.schemaName === "bidspirit_tags")).toHaveLength(1);
+  });
+
   it("an item without a tag gets the AI's choice from the platform's list; a chosen tag is never replaced", async () => {
     const s = await automatic("bs-tags", 1);
     await auto(s.catalog.id);
     expect(remoteLot(s, 1).tags).toBe("judaica_books,judaica_kabala");
     expect(tagModel.requests.at(-1)!.userText).toContain("ספר 1");
+    // kept on the book, and the lot is not left looking changed
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: s.lots[0]!.itemId } })).bidspiritTags).toEqual(["judaica_books", "judaica_kabala"]);
+    expect(await auto(s.catalog.id)).toBeNull();
 
     // a person chose other tags on the platform: a later update leaves them
     const state = s.mock.read();
@@ -812,7 +843,13 @@ describe.skipIf(!hasDb)("bidspirit: tags", () => {
     expect(remoteLot(s, 1).tags).toBe("judaica_letters");
     expect(tagModel.requests.length).toBe(asked);
 
+    // a person's choice in AVOT replaces what is on the platform
+    await setItemTags(s.org.admin, s.lots[0]!.itemId, { tags: ["judaica_hagadot"] });
+    await auto(s.catalog.id);
+    expect(remoteLot(s, 1).tags).toBe("judaica_hagadot");
+
     // names of ours that were written there by mistake are replaced
+    await setItemTags(s.org.admin, s.lots[0]!.itemId, { tags: [] });
     const again = s.mock.read();
     again.sales[0]!.lots[0]!.tags = "חסידות,חתימה";
     s.mock.write(again);

@@ -6,6 +6,7 @@
  *
  * Pure: unit tested.
  */
+import { TAG_LIST_TEXT, TAG_RULES } from "../bidspirit/tags";
 import { z } from "zod";
 import { BADGE_CODES, designCopySchema, MAGNIFIER_SHAPES } from "../design/types";
 import type { DesignFamily } from "./pipeline-settings";
@@ -206,6 +207,8 @@ export function compositionSchema(c: CompositionContext) {
     conditionNotes: nstr("condition of the copy, one paragraph"),
     boldPhrases: strArr("exact phrases of the description"),
     claims: { type: "array", items: obj({ claim: { type: "string" }, sourceIds: strArr(), scope: enumOf(["work", "edition", "copy"]) }) },
+    // codes from the list in the request; not an enum (a long one weighs on the schema), anything else is dropped
+    bidspiritTags: strArr("1-2 tag codes for the auction site, from the list of tags"),
     contradictions: strArr(),
     requiresReview: { type: "array", items: obj({ field: { type: "string" }, reason: { type: "string" } }) },
     categories: obj({ primary: nullableEnumOf(categories), secondary: { type: "array", items: enumOf(categories.length ? categories : ["-"]) }, attributes: { type: "array", items: enumOf(attributes.length ? attributes : ["-"]) }, confidence: enumOf(CONFIDENCES) }),
@@ -316,6 +319,11 @@ export function compositionUserText(i: CompositionInput): string {
     "# רשימות ומדיניות",
     `קטגוריות: ${i.c.categories.map(enumName).join(" | ")}`,
     `מאפיינים: ${i.c.attributes.map(enumName).join(" | ")}`,
+    "",
+    "# תגיות לאתר המכירות (bidspiritTags)",
+    TAG_RULES,
+    TAG_LIST_TEXT,
+    "",
     i.categoryHint ? `רמז לקטגוריה: ${i.categoryHint}` : "",
     `מטבע ההערכה: ${i.c.currency}`,
     `TARGET הגלריה: ${i.c.gallery.targetMin}-${i.c.gallery.targetMax} תמונות.`,
@@ -339,6 +347,7 @@ export const compositionZ = z.object({
   description: ns,
   conditionNotes: ns,
   boldPhrases: list,
+  bidspiritTags: list,
   claims: z.array(z.object({ claim: z.string(), sourceIds: z.array(z.string()), scope: z.enum(["work", "edition", "copy"]) })).default([]),
   contradictions: list,
   requiresReview: z.array(z.object({ field: z.string(), reason: z.string() })).default([]),
