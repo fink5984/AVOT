@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { db } from "../db";
 import { money } from "../services/lot-pricing";
 import { effectiveLotGallery } from "../services/gallery";
-import { publishableCover } from "../services/designs";
+import { publishableCover, wideCoverOf } from "../services/designs";
 import { defaultSourceKind, sourceFileOf, sourceFingerprint } from "../services/crops";
 import { photoReadinessMany, type PhotoReadiness } from "../services/photo-readiness";
 import { isLotTextApproved } from "../services/lot-approval-state";
@@ -26,6 +26,8 @@ export interface PictureOptions {
   /** "catalog" = the lot's published gallery, "all" = every photo of its books */
   pictures: "catalog" | "all";
   includeCover: boolean;
+  /** every lot is shown large on the platform: its cover is the wide picture (when there is one) */
+  largeDisplay?: boolean;
 }
 
 export interface LotFacts {
@@ -163,7 +165,10 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
         const current = await publishableCover(lot.id);
         if (current) {
           cover = "current";
-          add(current.key, design.renderedAt?.toISOString() ?? null);
+          // wide for a large display; until the wide picture exists the ordinary one stays, so nothing is ever without a cover
+          const wide = options.largeDisplay ? await wideCoverOf(design) : null;
+          if (wide) add(wide.key, `wide:${wide.at.toISOString()}`);
+          else add(current.key, design.renderedAt?.toISOString() ?? null);
         } else if (design.status === "PENDING") cover = "rendering";
         else {
           coverNote = design.error ?? "העיצוב שונה ועוד לא הופקה לו תמונה סופית";

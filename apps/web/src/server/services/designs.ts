@@ -382,6 +382,63 @@ async function renderParts(design: ItemDesign) {
   return { subject, plan, pictures, versions, verified };
 }
 
+/** The profile of the picture sent to Bidspirit (every lot there is shown large); the ordinary cover is the design's own profile. */
+export const WIDE_PROFILE = "bidspirit_large" as const;
+
+/** the same JSON whatever the order of the keys (the database keeps its own order) */
+const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
+
+const withoutProfile = (plan: unknown) => {
+  const { profile: _profile, ...rest } = (plan ?? {}) as Record<string, unknown>;
+  return canon(rest);
+};
+
+/**
+ * The wide (Bidspirit) picture of a design: drawn from the same plan, text and pictures as its final image, and counted
+ * only while it still agrees with it - the same approved text, the same photos, the same engine, the same plan.
+ */
+export async function wideCoverOf(design: ItemDesign): Promise<{ key: string; at: Date } | null> {
+  if (!design.finalKey || !design.contentHash) return null;
+  const render = await db.itemDesignRender.findFirst({ where: { designId: design.id, profile: WIDE_PROFILE, contentHash: design.contentHash, engineVersion: design.engineVersion }, orderBy: { createdAt: "desc" } });
+  if (!render) return null;
+  const same = canon(render.assetVersions ?? {}) === canon(design.assetVersions ?? {}) && withoutProfile(render.plan) === withoutProfile(design.plan);
+  return same ? { key: render.storageKey, at: render.createdAt } : null;
+}
+
+async function drawWide(design: ItemDesign, parts: Awaited<ReturnType<typeof renderParts>>, userId: string | null) {
+  const plan = { ...parts.plan, profile: WIDE_PROFILE };
+  const r = await renderCover({ plan, copy: parts.verified.copy, pictures: parts.pictures, branding: await brandingFor(parts.subject) });
+  const key = keys.design(design.organizationId, design.id, `wide-${Date.now()}-${randomUUID().slice(0, 8)}`);
+  await storage().putBuffer(key, r.png, "image/png");
+  await saveDesignCopies(key, r.png, ["screen", "thumb"]);
+  return { key, plan, width: r.width, height: r.height, userId };
+}
+
+/**
+ * Makes the wide picture of a design that is already final and fresh but has none (an older design). Nothing else of the
+ * design changes. Returns what it did.
+ */
+export async function renderWide(designId: string, userId: string | null = null): Promise<"made" | "have" | "skipped"> {
+  const design = await db.itemDesign.findUnique({ where: { id: designId } });
+  if (!design || design.plan == null || !(await freshFinal(design))) return "skipped";
+  if (parsePlan(design).profile === WIDE_PROFILE) return "skipped";
+  if (await wideCoverOf(design)) return "have";
+  const parts = await renderParts(design);
+  if (canon(parts.versions) !== canon(design.assetVersions ?? {})) return "skipped";
+  const wide = await drawWide(design, parts, userId);
+  await db.itemDesignRender.create({ data: { designId: design.id, plan: asJson(wide.plan), copy: asJson(parts.verified.copy), contentHash: design.contentHash, assetVersions: asJson(parts.versions), engineVersion: design.engineVersion, profile: WIDE_PROFILE, storageKey: wide.key, width: wide.width, height: wide.height, createdById: userId } });
+  return "made";
+}
+
+/** The designs that are final and fresh-looking but have no wide picture yet (to be queued as background jobs). */
+export async function designsWithoutWide(organizationId: string): Promise<string[]> {
+  const rows = await db.itemDesign.findMany({
+    where: { organizationId, status: "READY", finalKey: { not: null }, plainChosen: false, NOT: { renders: { some: { profile: WIDE_PROFILE } } } },
+    select: { id: true, plan: true },
+  });
+  return rows.filter((r) => (r.plan as { family?: string; profile?: string } | null)?.family !== "plain" && (r.plan as { profile?: string } | null)?.profile !== WIDE_PROFILE).map((r) => r.id);
+}
+
 /** A screen-size preview of the design as it would be now. */
 export async function renderPreview(designId: string): Promise<RenderOutcome> {
   const design = await db.itemDesign.findUniqueOrThrow({ where: { id: designId } });
@@ -434,8 +491,14 @@ export async function renderFinal(designId: string, userId: string | null = null
     }
     const hash = subjectHash(subject);
     const inputHash = inputHashOf(plan, verified.copy, subject, versions);
-    if (design.status === "READY" && design.inputHash === inputHash && design.finalKey) return { status: "READY", warnings: [], issues: verified.issues };
+    if (design.status === "READY" && design.inputHash === inputHash && design.finalKey) {
+      // unchanged: only the wide picture may be missing (a design made before there was one)
+      await renderWide(design.id, userId).catch((err) => log.warn("wide cover not made", { designId: design.id, err }));
+      return { status: "READY", warnings: [], issues: verified.issues };
+    }
     const r = await renderCover({ plan, copy: verified.copy, pictures, branding: await brandingFor(subject) });
+    // the wide picture for Bidspirit comes out of the same data in the same job, so the two are never apart
+    const wide = plan.profile === WIDE_PROFILE ? null : await drawWide(design, { subject, plan, pictures, versions, verified }, userId).catch((err) => (log.warn("wide cover not drawn", { designId: design.id, err }), null));
     const key = keys.design(design.organizationId, design.id, `final-${Date.now()}-${randomUUID().slice(0, 8)}`);
     await storage().putBuffer(key, r.png, "image/png");
     await saveDesignCopies(key, r.png, ["screen", "thumb"]);
@@ -443,6 +506,10 @@ export async function renderFinal(designId: string, userId: string | null = null
     if (subjectHash(await designSubject(design.organizationId, design.inventoryItemId, design.lotId)) !== hash) {
       await storage().delete(key).catch(() => undefined);
       await deleteDesignCopies(key);
+      if (wide) {
+        await storage().delete(wide.key).catch(() => undefined);
+        await deleteDesignCopies(wide.key);
+      }
       await set("STALE", "התוכן השתנה בזמן הרינדור");
       return { status: "STALE", warnings: [], issues: verified.issues };
     }
@@ -454,6 +521,7 @@ export async function renderFinal(designId: string, userId: string | null = null
       });
       // every final image is kept (history), never overwritten
       await tx.itemDesignRender.create({ data: { designId: design.id, plan: asJson(plan), copy: asJson(verified.copy), contentHash: hash, assetVersions: asJson(versions), engineVersion: ENGINE_VERSION, profile: plan.profile, storageKey: key, width: r.width, height: r.height, createdById: userId } });
+      if (wide) await tx.itemDesignRender.create({ data: { designId: design.id, plan: asJson(wide.plan), copy: asJson(verified.copy), contentHash: hash, assetVersions: asJson(versions), engineVersion: ENGINE_VERSION, profile: WIDE_PROFILE, storageKey: wide.key, width: wide.width, height: wide.height, createdById: userId } });
     });
     if (!design.lotId) await db.itemAiState.updateMany({ where: { inventoryItemId: design.inventoryItemId }, data: { designStale: null } });
     return { status: "READY", warnings, issues: verified.issues };
@@ -471,11 +539,12 @@ export async function enqueueRender(organizationId: string, designId: string, cr
 
 export async function runDesignRenderJob(job: Job) {
   // mode "direct" (choosing the pictures again) is services/art-direction.ts
-  const { designId, mode } = job.payload as { designId: string; mode?: "final" | "preview" };
+  const { designId, mode } = job.payload as { designId: string; mode?: "final" | "preview" | "wide" };
   const design = await db.itemDesign.findUnique({ where: { id: designId } });
   if (!design) return;
   try {
     if (mode === "preview") await renderPreview(designId);
+    else if (mode === "wide") await renderWide(designId, job.createdById);
     else await renderFinal(designId, job.createdById);
   } catch (err) {
     if (err instanceof RendererUnavailable || (err instanceof AppError && err.status < 500)) {
@@ -560,6 +629,8 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
       renderedAt: design.renderedAt?.toISOString() ?? null,
       previewUrl: design.previewKey ? `/api/designs/${design.id}/image?kind=preview&v=${design.updatedAt.getTime()}` : null,
       finalUrl: design.finalKey ? `/api/designs/${design.id}/image?kind=final&v=${design.renderedAt?.getTime() ?? 0}` : null,
+      // the picture that goes to Bidspirit (wide), when it exists and agrees with the final image
+      wideUrl: fresh && (await wideCoverOf(design)) ? `/api/designs/${design.id}/image?kind=final&variant=bidspirit&v=${design.renderedAt?.getTime() ?? 0}` : null,
     },
   };
 }

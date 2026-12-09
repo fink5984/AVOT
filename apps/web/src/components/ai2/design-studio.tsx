@@ -42,6 +42,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   const [plan, setPlan] = useState<DesignPlan | null>(initial.design?.plan ?? null);
   const [copy, setCopy] = useState<DesignCopy | null>(initial.design?.copy ?? null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [variant, setVariant] = useState<"regular" | "bidspirit">("regular");
   const [editing, setEditing] = useState(false);
 
   // the screen looks at the server again every few seconds while something is being prepared: what a person changed and
@@ -114,7 +115,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
     );
   }
   const status = d.plainChosen || d.plan?.family === "plain" ? { label: "תמונה רגילה", tone: "neutral" as Tone } : (STATUS[d.status] ?? STATUS.PREVIEW!);
-  const image = d.fresh && d.finalUrl ? d.finalUrl : d.previewUrl;
+  const image = variant === "bidspirit" && d.wideUrl ? d.wideUrl : d.fresh && d.finalUrl ? d.finalUrl : d.previewUrl;
   const planDirty = JSON.stringify(plan) !== JSON.stringify(d.plan);
   const copyDirty = JSON.stringify(copy) !== JSON.stringify(d.copy);
   const patch = (p: Partial<DesignPlan>) => setPlan((x) => (x ? { ...x, ...p } : x));
@@ -174,9 +175,21 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
         </p>
       )}
 
+      {d.wideUrl && !d.plainChosen && (
+        <div className="mx-auto flex w-full max-w-[640px] items-center justify-between gap-2" data-testid="design-variants">
+          <div className="inline-flex rounded-md border border-rule p-0.5" role="tablist" aria-label="סוג תמונת השער">
+            {([["regular", "רגיל"], ["bidspirit", "לבידספיריט"]] as const).map(([v, label]) => (
+              <button key={v} type="button" role="tab" aria-selected={variant === v} onClick={() => setVariant(v)} className={`rounded px-3 py-1 text-[13px] ${variant === v ? "bg-ink text-paper" : "text-ink-2 hover:bg-stone"}`} data-testid={`design-variant-${v}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {variant === "bidspirit" && <ButtonLink href={`${d.wideUrl}&download=1`} size="sm" icon={<Download />}>הורדה</ButtonLink>}
+        </div>
+      )}
       {image && !d.plainChosen ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={`${image}&size=screen`} alt="תצוגה מקדימה של תמונת השער" fetchPriority="high" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
+        <img src={`${image}&size=screen`} alt={variant === "bidspirit" && d.wideUrl ? "תמונת השער לבידספיריט" : "תצוגה מקדימה של תמונת השער"} fetchPriority="high" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
       ) : (
         <div className="mx-auto flex aspect-[5/3] w-full max-w-[640px] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
           <ImageOff className="me-2 size-4" aria-hidden />

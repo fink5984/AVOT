@@ -18,7 +18,8 @@ import { moveLotToCatalog, updateLot } from "@/server/services/lots";
 import { moveLotInCatalog } from "@/server/services/lot-order";
 import { setLotAssetHidden, softDeleteAssets } from "@/server/services/assets";
 import { effectiveLotGallery } from "@/server/services/gallery";
-import { renderFinal } from "@/server/services/designs";
+import { renderFinal, wideCoverOf } from "@/server/services/designs";
+import { loadCatalogLots } from "@/server/bidspirit/source";
 import { connectionOfHouse, mockAction, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
 import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
@@ -456,7 +457,14 @@ describe.skipIf(!hasDb)("bidspirit: the designed cover", () => {
     await setLotApproval(s.org.admin, lotId, { approve: true });
     const design = await db.itemDesign.findFirstOrThrow({ where: { lotId } });
     await renderFinal(design.id);
-    expect((await db.itemDesign.findUniqueOrThrow({ where: { id: design.id } })).status).toBe("READY");
+    const ready = await db.itemDesign.findUniqueOrThrow({ where: { id: design.id } });
+    expect(ready.status).toBe("READY");
+    // every lot is shown large on the platform: its cover is the wide picture; without a large display, the ordinary one
+    const wideCover = (await wideCoverOf(ready))!;
+    expect(wideCover).not.toBeNull();
+    const coverKey = async (largeDisplay: boolean) => (await loadCatalogLots(s.org.org.id, s.catalog.id, { pictures: "catalog", includeCover: true, largeDisplay }, [lotId]))[0]!.source.images[0]!.storageKey;
+    expect(await coverKey(true)).toBe(wideCover.key);
+    expect(await coverKey(false)).toBe(ready.finalKey);
     await link(s);
     expect((await sync(s)).status).toBe("SUCCEEDED");
     const row = await db.externalLot.findFirstOrThrow({ where: { lotId }, include: { images: { orderBy: { position: "asc" } } } });

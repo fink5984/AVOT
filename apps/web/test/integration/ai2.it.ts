@@ -21,7 +21,7 @@ import { setLinkProbeOverride } from "@/server/ai/research-links";
 import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
 import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { finalizeItem } from "@/server/services/finalizer";
-import { freshFinal, renderFinal, findDesign, designView, editDesign } from "@/server/services/designs";
+import { freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
 import { closeRenderer } from "@/server/design/render";
 import { runDirectionJob } from "@/server/services/art-direction";
 import type { DesignPlan } from "@/server/design/plan";
@@ -293,6 +293,25 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const done = (await findDesign(ctx.org.id, item.id, null))!;
     expect(done.status).toBe("READY");
     expect(await freshFinal(done)).toBe(true);
+
+    // the wide picture for Bidspirit is made in the same job, from the same data, and counts only while it agrees with the final image
+    const wide = (await wideCoverOf(done))!;
+    expect(wide).not.toBeNull();
+    const wideMeta = await sharp(await storage().getBuffer(wide.key)).metadata();
+    expect([wideMeta.width, wideMeta.height]).toEqual([3000, 1110]);
+    expect((await designView(ctx.admin, item.id, null)).design!.wideUrl).toContain("variant=bidspirit");
+    expect(await storage().exists(keys.designScreen(wide.key))).toBe(true);
+    // a cover made before there was one: it is found, made once, and then left alone
+    await db.itemDesignRender.deleteMany({ where: { designId: done.id, profile: "bidspirit_large" } });
+    expect(await wideCoverOf(done)).toBeNull();
+    expect(await designsWithoutWide(ctx.org.id)).toContain(done.id);
+    expect(await renderWide(done.id)).toBe("made");
+    expect(await renderWide(done.id)).toBe("have");
+    expect(await designsWithoutWide(ctx.org.id)).not.toContain(done.id);
+    // a changed plan makes the old wide picture not count
+    await db.itemDesign.update({ where: { id: done.id }, data: { plan: { ...(done.plan as object), ornament: "flanked" } } });
+    expect(await wideCoverOf((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })))).toBeNull();
+    await db.itemDesign.update({ where: { id: done.id }, data: { plan: done.plan as object } });
 
     // the inventory list shows the designed cover as a small picture, made together with the final image
     const row = async () => (await listInventory(ctx.editor, { q: item.inventoryNumber })).items.find((r) => r.id === item.id)!;
