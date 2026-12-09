@@ -12,7 +12,7 @@
  * Pure (no files, no network): unit tested. render.ts turns it into pixels.
  */
 import { BADGE_LABEL, type DesignCopy } from "./types";
-import { PROFILE_SAFE_TOP, PROFILE_SIZE, type DesignPlan, type Palette } from "./plan";
+import { PROFILE_PANEL, PROFILE_SIZE, type DesignPlan, type Palette } from "./plan";
 
 export interface EmbeddedPicture {
   /** data:image/...;base64 */
@@ -149,7 +149,7 @@ const ARR: Record<string, Slot[]> = {
 export const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 const STRIP = 52;
-const PANEL = 410;
+const PANEL_DEFAULT = 410;
 const SHADOW = "drop-shadow(0 20px 22px rgba(40,22,8,0.42)) drop-shadow(0 3px 5px rgba(40,22,8,0.35))";
 
 /** A title set on one, two or three lines of about the same length. */
@@ -197,14 +197,13 @@ function sealOf(copy: DesignCopy): { he: string[]; en: string | null } | null {
 }
 
 export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInput): string {
-  const { w: W, h: fullH } = PROFILE_SIZE[plan.profile];
-  // the band at the head (see PROFILE_SAFE_TOP): everything else is laid out in the rest
-  const bandTop = PROFILE_SAFE_TOP[plan.profile] ?? 0;
-  const H = fullH - bandTop;
+  const { w: W, h: H } = PROFILE_SIZE[plan.profile];
+  const PANEL = PROFILE_PANEL[plan.profile] ?? PANEL_DEFAULT;
+  const wide = plan.profile === "bidspirit_large";
   const t = THEMES[plan.palette];
   const plain = plan.family === "plain";
   const square = plan.profile === "square";
-  const stripW = plan.branding.strip && !plain && !bandTop ? STRIP : 0;
+  const stripW = plan.branding.strip && !plain ? STRIP : 0;
 
   /* zones */
   const panelOnRight = plan.panelSide === "start";
@@ -327,13 +326,8 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
 <style>
 ${fontsCss}
 *{box-sizing:border-box;margin:0;padding:0}
-body{width:${W}px;height:${fullH}px;overflow:hidden;font-family:'Noto Serif Hebrew',serif;background:${t.cream}}
-.root{position:relative;width:${W}px;height:${fullH}px;overflow:hidden}
-.stage{position:absolute;left:0;width:${W}px;height:${H}px;overflow:hidden}
-.head{position:absolute;left:0;top:0;width:${W}px;height:${bandTop}px;display:flex;align-items:center;justify-content:space-between;padding:0 34px;background:${t.dark2};color:${t.gold};border-bottom:1px solid rgba(224,189,110,0.45);z-index:40}
-.head .lotno{font-family:'Bellefair',serif;font-size:34px;line-height:1}
-.head .name{font-family:'Bellefair',serif;font-size:21px;letter-spacing:6px;white-space:nowrap}
-.head .mark{height:46px;width:auto}
+body{width:${W}px;height:${H}px;overflow:hidden;font-family:'Noto Serif Hebrew',serif;background:${t.cream}}
+.root{position:relative;width:${W}px;height:${H}px;overflow:hidden}
 .fill{position:absolute;left:0;top:0;right:0;bottom:0}
 .pic{position:absolute;display:block}
 .mag{position:absolute;border:4px solid ${t.cream};box-shadow:0 0 0 2px ${t.accent},0 14px 24px rgba(30,16,6,0.45);overflow:hidden;z-index:30;display:flex;align-items:center;justify-content:center}
@@ -367,9 +361,8 @@ ${plan.ornament === "flanked" ? `.kh{display:flex;align-items:center;gap:10px}.k
 .strip .lotno{font-family:'Bellefair',serif;font-size:22px;line-height:1;min-height:22px}
 .strip .vert{writing-mode:vertical-rl;font-family:'Bellefair',serif;font-size:14px;letter-spacing:5px;white-space:nowrap}
 .strip .mark{width:40px;height:auto}
+${wide ? `.strip{padding-top:78px}.strip .vert{order:1;flex:1;display:flex;align-items:center}.strip .lotno{order:2;margin-bottom:14px}.strip .mark,.strip span{order:3}` : ""}
 </style></head><body><div class="root">
-${bandTop ? `<div class="head" data-head><div class="lotno">${branding.lotNumber ?? ""}</div><div class="name">${esc(branding.marks ? "אבות · בית מכירות פומביות" : branding.houseName)}</div>${logo ? `<img class="mark" src="${logo.gold}" alt="">` : "<span></span>"}</div>` : ""}
-<div class="stage" style="top:${bandTop}px">
 ${bg}
 ${imgs}
 ${edge}
@@ -377,7 +370,6 @@ ${mags}
 ${sealHtml}
 ${panel}
 ${strip}
-</div>
 </div></body></html>`;
 }
 

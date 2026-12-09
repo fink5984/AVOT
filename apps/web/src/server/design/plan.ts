@@ -57,12 +57,13 @@ export const CORNERS = ["bottom-outer", "bottom-inner", "top-outer", "top-inner"
 export const PROFILES = ["bidspirit", "bidspirit_large", "wide", "square"] as const;
 export type Profile = (typeof PROFILES)[number];
 /** layout units; the output is these x2 */
-export const PROFILE_SIZE: Record<Profile, { w: number; h: number }> = { bidspirit: { w: 1000, h: 600 }, bidspirit_large: { w: 1000, h: 370 }, wide: { w: 1000, h: 563 }, square: { w: 1000, h: 1000 } };
+export const PROFILE_SIZE: Record<Profile, { w: number; h: number }> = { bidspirit: { w: 1000, h: 600 }, bidspirit_large: { w: 1000, h: 420 }, wide: { w: 1000, h: 563 }, square: { w: 1000, h: 1000 } };
 /**
- * A lot shown large on Bidspirit has a picture box of 594x220 (2.7:1); the platform lays its blue price badge over the top
- * 40 of the 220 pixels. This many units at the head of that profile carry no picture or text: the house band lives there.
+ * A lot shown large on Bidspirit: a picture box of 594x220 on a computer (2.7:1) and about 1.5:1 on a phone, so the wide cover
+ * is 2.4:1. The platform lays its blue price badge over the top fifth on a computer and the heart / note icons over the top
+ * corner on a phone: no text sits up there. The text panel is narrower than on the ordinary cover.
  */
-export const PROFILE_SAFE_TOP: Partial<Record<Profile, number>> = { bidspirit_large: 68 };
+export const PROFILE_PANEL: Partial<Record<Profile, number>> = { bidspirit_large: 380 };
 
 /** a picture of the plan: a photo ("a:<assetId>") or a close-up ("c:<cropId>") of the same book(s) */
 export const pictureRef = z.string().regex(/^[ac]:[0-9a-f-]{36}$/i);
