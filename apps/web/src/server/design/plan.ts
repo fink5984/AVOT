@@ -57,12 +57,17 @@ export const CORNERS = ["bottom-outer", "bottom-inner", "top-outer", "top-inner"
 export const PROFILES = ["bidspirit", "bidspirit_large", "wide", "square"] as const;
 export type Profile = (typeof PROFILES)[number];
 /** layout units; the output is these x2 */
-export const PROFILE_SIZE: Record<Profile, { w: number; h: number }> = { bidspirit: { w: 1000, h: 600 }, bidspirit_large: { w: 1000, h: 420 }, wide: { w: 1000, h: 563 }, square: { w: 1000, h: 1000 } };
+export const PROFILE_SIZE: Record<Profile, { w: number; h: number }> = { bidspirit: { w: 1000, h: 600 }, bidspirit_large: { w: 1000, h: 370 }, wide: { w: 1000, h: 563 }, square: { w: 1000, h: 1000 } };
 /**
  * A lot shown large on Bidspirit: a picture box of 594x220 on a computer (2.7:1) and about 1.5:1 on a phone, so the wide cover
- * is 2.4:1. The platform lays its blue price badge over the top fifth on a computer and the heart / note icons over the top
+ * is 2.7:1 (the picture box of a computer; a phone is limited by the width, so it is full there too). The platform lays its blue price badge over the top fifth on a computer and the heart / note icons over the top
  * corner on a phone: no text sits up there. The text panel is narrower than on the ordinary cover.
  */
+/**
+ * The Bidspirit covers carry no lot number: the platform prints it above the picture, and a number drawn into the image would
+ * be wrong after every move of a lot (and make every move a new picture to send).
+ */
+export const profileShowsLotNumber = (profile: Profile) => profile !== "bidspirit" && profile !== "bidspirit_large";
 export const PROFILE_PANEL: Partial<Record<Profile, number>> = { bidspirit_large: 380 };
 
 /** a picture of the plan: a photo ("a:<assetId>") or a close-up ("c:<cropId>") of the same book(s) */

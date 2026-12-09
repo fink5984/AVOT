@@ -21,7 +21,7 @@ import { badgeSupported, contentHashOf, verifyCopy, autoCopy, lotCopy, yearConfl
 import { designCopySchema, MAGNIFIER_SHAPES, type BadgeCode, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
-import { ALL_ARRANGEMENTS, defaultBrief, ENGINE_VERSION, HOUSE_PALETTES, makePlan,PALETTES, planRefs, planSchema, PROFILES, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
+import { ALL_ARRANGEMENTS, defaultBrief, ENGINE_VERSION, HOUSE_PALETTES, makePlan,PALETTES, planRefs, planSchema, PROFILES, profileShowsLotNumber, variationBrief, type DesignPlan, type PlanBrief, type PlanPicture } from "../design/plan";
 import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
 import { cutCrop, pixelBox, sourceFileOf, sourceFingerprint, defaultSourceKind, type SourceKind } from "./crops";
@@ -371,7 +371,7 @@ const copyOf = (d: ItemDesign, subject: Subject): DesignCopy => {
 
 /** Everything a render depends on: a change of any of it makes the final image out of date. */
 export function inputHashOf(plan: DesignPlan, copy: DesignCopy, subject: Subject, versions: Record<string, string>): string {
-  return contentHashOf(JSON.stringify([plan, copy, versions, subject.lotNumber, subject.houseName, subject.lotCompositionVersion]), `${subject.headline}\n${subject.description}`);
+  return contentHashOf(JSON.stringify([plan, copy, versions, profileShowsLotNumber(plan.profile) ? subject.lotNumber : null, subject.houseName, subject.lotCompositionVersion]), `${subject.headline}\n${subject.description}`);
 }
 
 async function renderParts(design: ItemDesign) {

@@ -12,7 +12,7 @@
  * Pure (no files, no network): unit tested. render.ts turns it into pixels.
  */
 import { BADGE_LABEL, type DesignCopy } from "./types";
-import { PROFILE_PANEL, PROFILE_SIZE, type DesignPlan, type Palette } from "./plan";
+import { PROFILE_PANEL, PROFILE_SIZE, profileShowsLotNumber, type DesignPlan, type Palette } from "./plan";
 
 export interface EmbeddedPicture {
   /** data:image/...;base64 */
@@ -314,7 +314,7 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
 
   /* the house strip (lot number only once the book is in a catalog) */
   const logo = plan.branding.logo && branding.marks ? branding.marks : null;
-  const strip = stripW ? `<div class="strip"><div class="lotno">${branding.lotNumber ?? ""}</div><div class="vert">${esc(branding.marks ? "אבות · בית מכירות פומביות" : branding.houseName)}</div>${logo ? `<img class="mark" src="${logo.gold}" alt="">` : "<span></span>"}</div>` : "";
+  const strip = stripW ? `<div class="strip"><div class="lotno">${profileShowsLotNumber(plan.profile) ? (branding.lotNumber ?? "") : ""}</div><div class="vert">${esc(branding.marks ? "אבות · בית מכירות פומביות" : branding.houseName)}</div>${logo ? `<img class="mark" src="${logo.gold}" alt="">` : "<span></span>"}</div>` : "";
 
   const he = HE[plan.heFont];
   const en = EN[plan.enFont];
@@ -361,7 +361,7 @@ ${plan.ornament === "flanked" ? `.kh{display:flex;align-items:center;gap:10px}.k
 .strip .lotno{font-family:'Bellefair',serif;font-size:22px;line-height:1;min-height:22px}
 .strip .vert{writing-mode:vertical-rl;font-family:'Bellefair',serif;font-size:14px;letter-spacing:5px;white-space:nowrap}
 .strip .mark{width:40px;height:auto}
-${wide ? `.strip{padding-top:78px}.strip .vert{order:1;flex:1;display:flex;align-items:center}.strip .lotno{order:2;margin-bottom:14px}.strip .mark,.strip span{order:3}` : ""}
+${wide ? `.strip{padding-top:64px}.strip .vert{order:1;flex:1;display:flex;align-items:center}.strip .lotno{display:none}.strip .mark,.strip span{order:3}` : ""}
 </style></head><body><div class="root">
 ${bg}
 ${imgs}
