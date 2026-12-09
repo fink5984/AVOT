@@ -879,10 +879,15 @@ describe.skipIf(!hasDb)("bidspirit: consignors and sellers", () => {
     const opened = (await consignorSellers(s.org.admin, other)).houses[0]!.link!;
     expect(opened).toMatchObject({ name: "משה כהן", createdHere: true });
     await expect(sellerAction(s.org.admin, other, { action: "create", houseId: house, firstName: "משה", lastName: "כהן", phone: "", email: "", notes: "", vatRule: "EXEMPTED_FROM_VAT" })).rejects.toMatchObject({ code: "CONFLICT" });
+    const savesBefore = calls(s, "saveAuctionLot") + calls(s, "uploadFile") + calls(s, "addToLot");
+    const sellerBefore = calls(s, "bulkUpdateSeller");
     await updateItem(s.org.admin, lot.itemId, { consignorId: other });
     await approve(s.org.admin, lot.itemId);
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(String(remoteLot(s, 1).sellerId)).toBe(opened.sellerId);
+    // only the seller request: the lot is not saved again and no picture is touched
+    expect(calls(s, "bulkUpdateSeller")).toBe(sellerBefore + 1);
+    expect(calls(s, "saveAuctionLot") + calls(s, "uploadFile") + calls(s, "addToLot")).toBe(savesBefore);
     expect(remoteSale(s).lots).toHaveLength(1);
   });
 
