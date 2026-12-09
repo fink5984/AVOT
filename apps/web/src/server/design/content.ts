@@ -180,7 +180,7 @@ export interface CatalogText {
 }
 
 /** the fields of a copy a person can write by hand (the rest is composed) */
-export const MANUAL_FIELDS = ["titleHe", "subtitleHe", "titleEn", "subtitleEn", "authorHe", "placeHe", "placeEn", "yearHe", "yearEn", "hookHe", "hookEn", "aboutHe", "badges", "points", "captions"] as const;
+export const MANUAL_FIELDS = ["leadHe", "leadEn", "titleHe", "subtitleHe", "titleEn", "subtitleEn", "authorHe", "placeHe", "placeEn", "yearHe", "yearEn", "hookHe", "hookEn", "aboutHe", "badges", "points", "captions"] as const;
 
 /** Which fields a person changed from `before` to `after`: they become (or stop being) hand-written. */
 export function manualAfterEdit(before: DesignCopy, after: DesignCopy): string[] {
@@ -282,6 +282,10 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   }
   if (copy.yearHe) copy.quotes.yearHe = source.quotes.yearHe ?? copy.yearHe;
 
+  // the big words: every content word of them is in the approved text (or a person wrote them)
+  copy.leadHe = source.leadHe && (byHand("leadHe") || wordsSupported(full, source.leadHe, PROSE_WORDS)) ? source.leadHe : null;
+  if (source.leadHe && !copy.leadHe) drop("leadHe", source.leadHe, "אינו נתמך בתיאור המאושר", false);
+  copy.leadEn = copy.leadHe && (copy.leadHe === source.leadHe) ? source.leadEn : null;
   if (source.hookHe) {
     const years = yearsIn(source.hookHe);
     const yearsFine = years.every((y) => !conflict && stated.some((s) => sameYear(s, y)));

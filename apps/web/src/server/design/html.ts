@@ -295,10 +295,17 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const enKicker = english && plan.hook !== "none" ? copy.hookEn : null;
     const { sub: enSub, year: enYear } = englishLines(english && plan.show.subtitle ? copy.subtitleEn : null, copy.placeEn, both && plan.show.placeYear ? [copy.placeEn, copy.yearEn].filter(Boolean).join(" ") : "");
     const lines = (text: string) => titleLines(text).map((x) => `<span>${esc(x)}</span>`).join("");
-    const top = `<div class="half upper">${kicker ? `<div class="fit kh">${esc(kicker)}</div>` : ""}<div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : 1))}px">${lines(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}<div class="orn"><i></i><b></b><i></i></div></div>`;
+    // the big words are what draws the eye; the name of the book is then the line under them
+    const lead = copy.leadHe?.trim() ? copy.leadHe : null;
+    const top = lead
+      ? `<div class="half upper"><div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : 1))}px">${lines(lead)}</div><div class="fit nm">${esc(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}<div class="orn"><i></i><b></b><i></i></div></div>`
+      : `<div class="half upper">${kicker ? `<div class="fit kh">${esc(kicker)}</div>` : ""}<div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : 1))}px">${lines(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}<div class="orn"><i></i><b></b><i></i></div></div>`;
     // without an English title the lower half still carries the place and year, in Hebrew
+    const leadEn = lead && copy.leadEn?.trim() ? copy.leadEn : null;
     const lower = english
-      ? `${enKicker ? `<div class="fit ke">${esc(enKicker)}</div>` : ""}<div class="te" data-fit style="font-size:${square ? 46 : 62}px">${lines(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
+      ? leadEn
+        ? `<div class="te" data-fit style="font-size:${square ? 46 : 62}px">${lines(leadEn)}</div><div class="fit se nmE">${esc(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
+        : `${enKicker ? `<div class="fit ke">${esc(enKicker)}</div>` : ""}<div class="te" data-fit style="font-size:${square ? 46 : 62}px">${lines(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
       : `${detail && place ? `<div class="fit hy" dir="rtl">${esc(place)}</div>` : ""}${enYear ? `<div class="fit sc" dir="ltr">${esc(enYear)}</div>` : ""}`;
     const style = square ? `left:0;top:${H - panelH}px;width:${panelW}px;height:${panelH}px;flex-direction:row-reverse` : `left:${panelX}px;top:0;width:${panelW}px;height:${H}px`;
     panel = `<div class="panel" data-panel style="${style}">${top}<div class="half lower" dir="${english ? "ltr" : "rtl"}">${lower}</div></div>`;
@@ -340,6 +347,8 @@ body{width:${W}px;height:${H}px;overflow:hidden;font-family:'Noto Serif Hebrew',
 .th span{${he.finish?.(t) ?? ""}}
 .th{font-family:${he.title ?? he.fam};font-weight:${he.w};line-height:1;margin:8px 0 10px;display:flex;flex-direction:column;align-items:center;max-width:100%;flex-shrink:0}
 .th span,.te span{white-space:nowrap}
+.nm{font-family:${small.fam};font-weight:700;font-size:${px(34, small.k)};line-height:1.15;color:${t.accent};margin-top:4px}
+.nmE{font-weight:700;font-size:${px(26, smallEn.k)};color:${t.cream}}
 .sh{font-family:${small.fam};font-weight:${small.w};font-size:${px(25, small.k)};line-height:1.2}
 .ke{font-family:${smallEn.fam};font-weight:${smallEn.w};font-style:${smallEn.italic ? "italic" : "normal"};font-size:${px(20, smallEn.k)};line-height:1.2}
 .te{font-family:${en.fam};font-weight:${en.w};color:${t.gold};line-height:1;margin:8px 0;display:flex;flex-direction:column;align-items:center;max-width:100%;flex-shrink:0}

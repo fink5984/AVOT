@@ -38,6 +38,11 @@ export const designCopySchema = z.object({
   yearEn: t(40),
   hookHe: t(120),
   hookEn: t(120),
+  /** the BIG words of the cover: what draws a collector in (not always the name of the book); the name is then the line under it */
+  leadHe: t(60),
+  leadEn: t(80),
+  /** the alternatives prepared with the first one (each with its English and the passage it rests on) */
+  leadOptions: z.array(z.object({ he: z.string().max(60), en: z.string().max(80).nullable().default(null), quote: z.string().max(400).nullable().default(null) })).max(4).optional(),
   /** a short background paragraph about the item */
   aboutHe: t(340),
   /** the points list the works bound together in one volume */
@@ -56,4 +61,4 @@ export const designCopySchema = z.object({
 });
 export type DesignCopy = z.infer<typeof designCopySchema>;
 
-export const emptyCopy = (titleHe: string): DesignCopy => ({ titleHe, subtitleHe: null, titleEn: null, subtitleEn: null, authorHe: null, placeHe: null, placeEn: null, yearHe: null, yearEn: null, hookHe: null, hookEn: null, aboutHe: null, multiWork: false, volumeHe: null, points: [], badges: [], quotes: {}, captions: {} });
+export const emptyCopy = (titleHe: string): DesignCopy => ({ titleHe, leadHe: null, leadEn: null, subtitleHe: null, titleEn: null, subtitleEn: null, authorHe: null, placeHe: null, placeEn: null, yearHe: null, yearEn: null, hookHe: null, hookEn: null, aboutHe: null, multiWork: false, volumeHe: null, points: [], badges: [], quotes: {}, captions: {} });
