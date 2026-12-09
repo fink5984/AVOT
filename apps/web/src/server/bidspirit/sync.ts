@@ -232,7 +232,8 @@ export async function queueRun(target: RunTarget, input: z.infer<typeof startSch
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
 
   let chosen: CurrentLot[];
-  if (auto) chosen = all.filter((l) => auto.lotIds.includes(l.source.lotId));
+  // the list was made a moment ago: a lot that a run which has just ended already sent is not sent again
+  if (auto) chosen = all.filter((l) => auto.lotIds.includes(l.source.lotId) && isPending(rowOf.get(l.source.lotId), l.hash));
   else if (wholeCatalog) chosen = all;
   else if (input.kind === "LOTS") {
     chosen = all.filter((l) => input.lotIds?.includes(l.source.lotId));
