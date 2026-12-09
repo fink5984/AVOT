@@ -28,6 +28,14 @@ export const contentHashOf = (headline: string | null | undefined, description: 
 const PREFIX = "[והבלמשכד]{0,3}";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The big words say again what another line of the cover already says (most of their content words are there): they would only repeat it. */
+export function repeatsLine(lead: string | null | undefined, others: (string | null | undefined)[]): boolean {
+  const want = normalizeHebrew(lead).split(" ").filter((w) => w && !STOP.has(w)).map(stem);
+  if (!want.length) return false;
+  const have = new Set(others.flatMap((o) => normalizeHebrew(o).split(" ").filter(Boolean).map(stem)));
+  return want.filter((w) => have.has(w)).length / want.length >= 0.6;
+}
+
 /** The value appears in the text as a phrase (its first word may carry a prefix: "בזולקווא"). */
 export function containsPhrase(text: string, value: string): boolean {
   const v = normalizeHebrew(value);
@@ -283,8 +291,8 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   if (copy.yearHe) copy.quotes.yearHe = source.quotes.yearHe ?? copy.yearHe;
 
   // the big words: every content word of them is in the approved text (or a person wrote them)
-  copy.leadHe = source.leadHe && (byHand("leadHe") || wordsSupported(full, source.leadHe, PROSE_WORDS)) ? source.leadHe : null;
-  if (source.leadHe && !copy.leadHe) drop("leadHe", source.leadHe, "אינו נתמך בתיאור המאושר", false);
+  copy.leadHe = source.leadHe && (byHand("leadHe") || (wordsSupported(full, source.leadHe, PROSE_WORDS) && !repeatsLine(source.leadHe, [copy.titleHe, copy.subtitleHe, copy.authorHe]))) ? source.leadHe : null;
+  if (source.leadHe && !copy.leadHe) drop("leadHe", source.leadHe, "אינו נתמך בתיאור המאושר או חוזר על שורה אחרת בשער", false);
   copy.leadEn = copy.leadHe && (copy.leadHe === source.leadHe) ? source.leadEn : null;
   if (source.hookHe) {
     const years = yearsIn(source.hookHe);

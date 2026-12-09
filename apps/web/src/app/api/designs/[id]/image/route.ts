@@ -5,7 +5,7 @@ import { notFound } from "@/server/errors";
 import { assertHouse } from "@/server/auth/houses";
 import { serveKey } from "@/server/services/asset-read";
 import { designCopyKey } from "@/server/services/design-thumbs";
-import { wideCoverOf } from "@/server/services/designs";
+import { wideCoverOf, widePreviewKey } from "@/server/services/designs";
 import { log } from "@/server/log";
 
 export const runtime = "nodejs";
@@ -19,7 +19,8 @@ export const GET = route<Ctx>(async (req, { params }) => {
   if (design.lot) assertHouse(user, design.lot.catalog.auctionHouseId);
   const url = new URL(req.url);
   // ?variant=bidspirit: the wide picture that goes to Bidspirit
-  const key = url.searchParams.get("variant") === "bidspirit" ? (await wideCoverOf(design))?.key : url.searchParams.get("kind") === "final" ? design.finalKey : design.previewKey;
+  const wantsWide = url.searchParams.get("variant") === "bidspirit";
+  const key = wantsWide ? (url.searchParams.get("kind") === "preview" ? (design.previewKey ? widePreviewKey(design.previewKey) : null) : (await wideCoverOf(design))?.key) : url.searchParams.get("kind") === "final" ? design.finalKey : design.previewKey;
   if (!key) throw notFound("התמונה");
   if (url.searchParams.get("size") === "screen" && url.searchParams.get("download") !== "1") {
     // without a light copy the full image is still shown, only more slowly

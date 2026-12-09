@@ -21,7 +21,7 @@ import { setLinkProbeOverride } from "@/server/ai/research-links";
 import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
 import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { finalizeItem } from "@/server/services/finalizer";
-import { freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
+import { ensureLeads, freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
 import { closeRenderer } from "@/server/design/render";
 import { runDirectionJob } from "@/server/services/art-direction";
 import type { DesignPlan } from "@/server/design/plan";
@@ -105,6 +105,7 @@ class Fake implements AiProvider {
   requests: ProviderRequest[] = [];
   fail: ((req: ProviderRequest, n: number) => ProviderError | null) | null = null;
   finalizeAnswer: unknown = null;
+  leadAnswer: unknown = { leads: [] };
   async generate(req: ProviderRequest): Promise<ProviderResponse> {
     this.requests.push(req);
     const err = this.fail?.(req, this.requests.length);
@@ -115,6 +116,7 @@ class Fake implements AiProvider {
     else if (req.schemaName === "catalog_composition") body = composition(((req.schema as { properties: { categories: { properties: { primary: { enum: string[] } } } } }).properties.categories.properties.primary.enum.filter(Boolean)));
     else if (req.schemaName === "catalog_finalize") body = this.finalizeAnswer;
     else if (req.schemaName === "cover_director") body = direction();
+    else if (req.schemaName === "cover_lead") body = this.leadAnswer;
     else throw new ProviderError("bad_request", `unexpected ${req.schemaName}`);
     return { text: JSON.stringify(body), usage: { inputTokens: 3000, cachedInputTokens: 1000, outputTokens: 800, reasoningTokens: 100, extraReasoningTokens: 0 }, model: "gpt-5.4-mini", requestId: null, finish: "completed" };
   }
@@ -312,6 +314,19 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     await db.itemDesign.update({ where: { id: done.id }, data: { plan: { ...(done.plan as object), ornament: (done.plan as { ornament?: string }).ornament === "flanked" ? "double" : "flanked" } } });
     expect(await wideCoverOf((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })))).toBeNull();
     await db.itemDesign.update({ where: { id: done.id }, data: { plan: done.plan as object } });
+
+    // the big words: made once per approved text, the best first, nothing that repeats the name, a person's choice kept
+    fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature" }, { he: "אמונת חכמים", en: "Emunat Chachamim", quote: null, kind: "title" }, { he: "דבר שלא כתוב בתיאור כלל", en: "x", quote: null, kind: "other" }] };
+    expect(await ensureLeads(done.id)).toBe("made");
+    const led = (await designView(ctx.admin, item.id, null)).design!.copy;
+    expect(led.leadOptions!.map((o) => o.he)).toEqual(["חתימת רבי עקיבא איגר"]); // the name repeats the title and the third is not in the text
+    expect([led.leadHe, led.leadEn]).toEqual(["חתימת רבי עקיבא איגר", "Signature of Rabbi Akiva Eger"]);
+    expect(await ensureLeads(done.id)).toBe("have");
+    const chosen = await editDesign(ctx.editor, item.id, null, { action: "copy", copy: { ...led, leadHe: "עותק מיוחד", leadEn: "A special copy" } });
+    expect(chosen.design!.copy.manual).toEqual(expect.arrayContaining(["leadHe", "leadEn"]));
+    expect(await ensureLeads(done.id, { force: true })).toBe("made");
+    expect((await designView(ctx.admin, item.id, null)).design!.copy.leadHe).toBe("עותק מיוחד"); // another round of the AI does not take the person's choice
+    fake.leadAnswer = { leads: [] };
 
     // the inventory list shows the designed cover as a small picture, made together with the final image
     const row = async () => (await listInventory(ctx.editor, { q: item.inventoryNumber })).items.find((r) => r.id === item.id)!;

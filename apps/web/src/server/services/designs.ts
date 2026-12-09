@@ -17,7 +17,8 @@ import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
 import { isLotTextApproved } from "./lot-approval-state";
-import { badgeSupported, contentHashOf, manualAfterEdit, verifyCopy, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
+import { badgeSupported, contentHashOf, keepManual, manualAfterEdit, PROSE_WORDS, repeatsLine, verifyCopy, wordsSupported, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
+import { rankLeads, suggestLeads } from "../ai/cover-lead";
 import { designCopySchema, MAGNIFIER_SHAPES, type BadgeCode, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
@@ -459,8 +460,20 @@ export async function renderWide(designId: string, userId: string | null = null)
 
 /** The designs that are final and fresh-looking but have no wide picture yet (to be queued as background jobs). */
 export async function designsWithoutWide(organizationId: string): Promise<string[]> {
+  return publishedDesigns(organizationId, { NOT: { renders: { some: { profile: WIDE_PROFILE } } } });
+}
+
+/** The designs whose big words were not made for the approved text they now show (to be remade as background jobs). */
+export async function designsWithoutLeads(organizationId: string): Promise<string[]> {
+  const ids = await publishedDesigns(organizationId, {});
+  const rows = await db.itemDesign.findMany({ where: { id: { in: ids } }, select: { id: true, copy: true } });
+  return rows.filter((r) => !(r.copy as { leadOptions?: unknown[]; leadsHash?: string } | null)?.leadsHash).map((r) => r.id);
+}
+
+/** The final designs something publishes: a book's own, or the lot's own where it differs (combined, another house). */
+async function publishedDesigns(organizationId: string, extra: Prisma.ItemDesignWhereInput): Promise<string[]> {
   const rows = await db.itemDesign.findMany({
-    where: { organizationId, status: "READY", finalKey: { not: null }, plainChosen: false, NOT: { renders: { some: { profile: WIDE_PROFILE } } } },
+    where: { organizationId, status: "READY", finalKey: { not: null }, plainChosen: false, ...extra },
     select: { id: true, plan: true },
   });
   const wanted = rows.filter((r) => (r.plan as { family?: string; profile?: string } | null)?.family !== "plain" && (r.plan as { profile?: string } | null)?.profile !== WIDE_PROFILE);
@@ -478,6 +491,37 @@ export async function designsWithoutWide(organizationId: string): Promise<string
   return out;
 }
 
+/**
+ * The big words of the cover: made once per approved text, with the English and three alternatives, all about what is special
+ * in the copy; every one checked against the text and not repeating another line of the cover. The first is the best by the
+ * ranking and is the one on the cover; what a person chose by hand is kept. A failure of the AI leaves the cover as it was.
+ */
+export async function ensureLeads(designId: string, opts: { force?: boolean } = {}): Promise<"made" | "have" | "skipped"> {
+  const design = await db.itemDesign.findUnique({ where: { id: designId } });
+  if (!design || design.plainChosen || design.plan == null || parsePlan(design).family === "plain") return "skipped";
+  const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId);
+  if (!subject.approved || !subject.headline.trim()) return "skipped";
+  const copy = copyOf(design, subject);
+  const hash = subjectHash(subject);
+  if (!opts.force && copy.leadsHash === hash && copy.leadOptions) return "have";
+  const settings = await getAiSettings(design.organizationId);
+  if (!settings.pipeline.enabled || !settings.pipeline.design.enabled) return "skipped";
+  const answer = await suggestLeads(design.organizationId, design.inventoryItemId, settings, null, { headline: subject.headline, description: subject.description });
+  const text = { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle };
+  const shown = verifyCopy(copy, text).copy;
+  const full = `${subject.headline}
+${subject.description}`;
+  const options = rankLeads(answer.leads.filter((l) => wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe])))
+    .slice(0, 4)
+    .map((l) => ({ he: l.he, en: l.en, quote: l.quote }));
+  const next = keepManual(copy, { ...copy, leadOptions: options, leadsHash: hash, leadHe: options[0]?.he ?? null, leadEn: options[0]?.en ?? null });
+  await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(next), updatedAt: new Date() } });
+  return "made";
+}
+
+/** where the wide preview lies beside a preview */
+export const widePreviewKey = (previewKey: string) => previewKey.replace(/\.png$/, "-wide.png");
+
 /** A screen-size preview of the design as it would be now. */
 export async function renderPreview(designId: string): Promise<RenderOutcome> {
   const design = await db.itemDesign.findUniqueOrThrow({ where: { id: designId } });
@@ -487,9 +531,21 @@ export async function renderPreview(designId: string): Promise<RenderOutcome> {
   const previewKey = keys.design(design.organizationId, design.id, `preview-${Date.now()}`);
   await storage().putBuffer(previewKey, r.png, "image/png");
   await saveDesignCopies(previewKey, r.png, ["screen"]);
+  // the same, wide, beside it (the one that goes to Bidspirit): a person switching between variations sees both
+  if (plan.profile !== WIDE_PROFILE) {
+    try {
+      const wide = await renderCover({ plan: { ...plan, profile: WIDE_PROFILE }, copy: verified.copy, pictures, branding: await brandingFor(subject) }, { scale: 2 });
+      await storage().putBuffer(widePreviewKey(previewKey), wide.png, "image/png");
+      await saveDesignCopies(widePreviewKey(previewKey), wide.png, ["screen"]);
+    } catch (err) {
+      log.warn("wide preview not drawn", { designId, err });
+    }
+  }
   if (design.previewKey) {
     await storage().delete(design.previewKey).catch(() => undefined);
     await deleteDesignCopies(design.previewKey);
+    await storage().delete(widePreviewKey(design.previewKey)).catch(() => undefined);
+    await deleteDesignCopies(widePreviewKey(design.previewKey));
   }
   const warnings = [...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
   // a blocked design keeps saying why: the preview only gives it a picture
@@ -587,7 +643,11 @@ export async function runDesignRenderJob(job: Job) {
   try {
     if (mode === "preview") await renderPreview(designId);
     else if (mode === "wide") await renderWide(designId, job.createdById);
-    else await renderFinal(designId, job.createdById);
+    else {
+      // the big words come first (a failure of the AI never stops the cover)
+      await ensureLeads(designId).catch((err) => log.warn("cover lead not made", { designId, err }));
+      await renderFinal(designId, job.createdById);
+    }
   } catch (err) {
     if (err instanceof RendererUnavailable || (err instanceof AppError && err.status < 500)) {
       log.warn("design render not possible", { designId, err });
@@ -676,6 +736,7 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
       finalUrl: design.finalKey ? `/api/designs/${design.id}/image?kind=final&v=${design.renderedAt?.getTime() ?? 0}` : null,
       // the picture that goes to Bidspirit (wide), when it exists and agrees with the final image
       wideUrl: fresh && (await wideCoverOf(design)) ? `/api/designs/${design.id}/image?kind=final&variant=bidspirit&v=${design.renderedAt?.getTime() ?? 0}` : null,
+      widePreviewUrl: design.previewKey && (await storage().exists(widePreviewKey(design.previewKey))) ? `/api/designs/${design.id}/image?kind=preview&variant=bidspirit&v=${design.updatedAt.getTime()}` : null,
     },
   };
 }
@@ -755,6 +816,8 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
     // the fields this save changed are the person's own words: they are shown as written (the server decides, never the screen)
     const manual = manualAfterEdit(before, input.copy);
     await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions, manual }), planSource: "MANUAL", ...changed } });
+    // an approved book: the chosen words go to the final picture (and to Bidspirit) without another step
+    if (subject.approved && design.finalKey) await enqueueRender(user.organizationId, id, user.userId);
   } else if (input.action === "reset") {
     if (!design.aiPlan) throw new AppError("CONFLICT", "אין הצעת AI לעיצוב הזה");
     const state = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { designCopy: true } });

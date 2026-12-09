@@ -115,7 +115,8 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
     );
   }
   const status = d.plainChosen || d.plan?.family === "plain" ? { label: "תמונה רגילה", tone: "neutral" as Tone } : (STATUS[d.status] ?? STATUS.PREVIEW!);
-  const image = variant === "bidspirit" && d.wideUrl ? d.wideUrl : d.fresh && d.finalUrl ? d.finalUrl : d.previewUrl;
+  const wideImage = d.fresh && d.wideUrl ? d.wideUrl : d.widePreviewUrl;
+  const image = variant === "bidspirit" && wideImage ? wideImage : d.fresh && d.finalUrl ? d.finalUrl : d.previewUrl;
   const planDirty = JSON.stringify(plan) !== JSON.stringify(d.plan);
   const copyDirty = JSON.stringify(copy) !== JSON.stringify(d.copy);
   const patch = (p: Partial<DesignPlan>) => setPlan((x) => (x ? { ...x, ...p } : x));
@@ -176,7 +177,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
         </p>
       )}
 
-      {d.wideUrl && !d.plainChosen && (
+      {wideImage && !d.plainChosen && (
         <div className="mx-auto flex w-full max-w-[640px] items-center justify-between gap-2" data-testid="design-variants">
           <div className="inline-flex rounded-md border border-rule p-0.5" role="tablist" aria-label="סוג תמונת השער">
             {([["regular", "רגיל"], ["bidspirit", "לבידספיריט"]] as const).map(([v, label]) => (
@@ -185,12 +186,27 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
               </button>
             ))}
           </div>
-          {variant === "bidspirit" && <ButtonLink href={`${d.wideUrl}&download=1`} size="sm" icon={<Download />}>הורדה</ButtonLink>}
+          {variant === "bidspirit" && d.wideUrl && <ButtonLink href={`${d.wideUrl}&download=1`} size="sm" icon={<Download />}>הורדה</ButtonLink>}
+        </div>
+      )}
+      {canEdit && !d.plainChosen && (d.copy.leadOptions?.length ?? 0) > 0 && (
+        <div className="mx-auto w-full max-w-[640px] space-y-1.5" data-testid="design-leads">
+          <p className="text-[12px] text-muted">המילים הגדולות בשער (לחיצה מחליפה מיד, והבחירה נשמרת):</p>
+          <div className="flex flex-wrap gap-1.5">
+            {[{ he: null as string | null, en: null as string | null }, ...(d.copy.leadOptions ?? [])].map((o, i) => {
+              const active = (d.copy.leadHe ?? null) === o.he;
+              return (
+                <button key={o.he ?? "none"} type="button" disabled={!!busy} onClick={() => !active && void send("copy", { action: "copy", copy: { ...d.copy, leadHe: o.he, leadEn: o.en } })} className={`rounded-full border px-3 py-1 text-[13px] ${active ? "border-ink bg-ink text-paper" : "border-rule text-ink-2 hover:bg-stone"}`} data-testid={`design-lead-${i}`} aria-pressed={active}>
+                  {o.he ?? "בלי מילה גדולה"}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
       {image && !d.plainChosen ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={`${image}&size=screen`} alt={variant === "bidspirit" && d.wideUrl ? "תמונת השער לבידספיריט" : "תצוגה מקדימה של תמונת השער"} fetchPriority="high" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
+        <img src={`${image}&size=screen`} alt={variant === "bidspirit" && wideImage ? "תמונת השער לבידספיריט" : "תצוגה מקדימה של תמונת השער"} fetchPriority="high" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
       ) : (
         <div className="mx-auto flex aspect-[5/3] w-full max-w-[640px] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
           <ImageOff className="me-2 size-4" aria-hidden />

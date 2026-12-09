@@ -42,6 +42,8 @@ export const designCopySchema = z.object({
   leadHe: t(60),
   leadEn: t(80),
   /** the alternatives prepared with the first one (each with its English and the passage it rests on) */
+  /** the approved text the options were made for (they are made again when it changes) */
+  leadsHash: z.string().max(60).nullable().optional(),
   leadOptions: z.array(z.object({ he: z.string().max(60), en: z.string().max(80).nullable().default(null), quote: z.string().max(400).nullable().default(null) })).max(4).optional(),
   /** a short background paragraph about the item */
   aboutHe: t(340),
