@@ -15,6 +15,7 @@ import { environmentOf, isVerified, noteConnectionError, platformFor, settingsOf
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
+import { nextMove, type Placed } from "./reorder";
 import { chooseTags } from "./tag-choice";
 import { AVOT_CURRENCY, mapLot, payloadHash, type LotPayload } from "./mapper";
 import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
@@ -506,6 +507,7 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
 
   // a lot that was being worked on when the process died is simply taken again
   await db.syncRunItem.updateMany({ where: { runId, status: "RUNNING" }, data: { status: "PENDING" } });
+  await renumber(run, platform, listLots);
   for (;;) {
     const state = await db.syncRun.findUniqueOrThrow({ where: { id: runId }, select: { cancelRequestedAt: true, status: true } });
     if (state.status !== "RUNNING") return;
@@ -552,6 +554,50 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
   // first, so that nobody reading a finished run sees the catalog as not uploaded yet
   await markFirstSync(run.sale);
   await closeRun(runId, status, { summary });
+}
+
+/**
+ * Lots that got new numbers in AVOT (one dragged to another place, one taken out) are renumbered with the platform's own
+ * "move" before they are saved: usually a single request, and no lot ever asks for a number its neighbour still holds.
+ * Whatever this cannot do is left to the ordinary save, which reports it as before.
+ */
+async function renumber(run: RunWithSale, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+  try {
+    const items = await db.syncRunItem.findMany({ where: { runId: run.id, status: "PENDING", action: { not: "HIDE" } }, select: { externalLotId: true, payload: true } });
+    if (!items.length) return;
+    const rows = await db.externalLot.findMany({ where: { id: { in: items.map((i) => i.externalLotId) }, externalId: { not: null }, hiddenAt: null }, select: { id: true, externalId: true } });
+    const idOf = new Map(rows.map((r) => [r.id, r.externalId!]));
+    const wanted = new Map<string, number>();
+    for (const item of items) {
+      const id = idOf.get(item.externalLotId);
+      const n = Number((item.payload as unknown as LotPayload | null)?.fields?.itemIndex);
+      if (id && Number.isInteger(n) && n > 0) wanted.set(id, n);
+    }
+    if (!wanted.size) return;
+    const remote = await listLots(true);
+    const mine: Placed[] = remote.flatMap((l) => (wanted.has(l.id) && Number.isInteger(Number(l.itemIndex)) ? [{ id: l.id, current: Number(l.itemIndex), desired: wanted.get(l.id)! }] : []));
+    const others = remote.filter((l) => !wanted.has(l.id)).map((l) => Number(l.itemIndex));
+    if (!mine.some((l) => l.current !== l.desired)) return;
+    let moves = 0;
+    for (let guard = 0; guard < mine.length + 5; guard++) {
+      const move = nextMove(mine, others);
+      if (!move) break;
+      const changed = await platform.moveLot(run.sale.externalId, move.id, move.to);
+      moves++;
+      const at = mine.find((l) => l.id === move.id)!;
+      at.current = move.to;
+      // the platform says which lots moved with it; a lot of this run is updated, anything else it names is not ours to move
+      for (const [id, n] of Object.entries(changed)) {
+        const lot = mine.find((l) => l.id === id);
+        if (lot && Number.isInteger(Number(n))) lot.current = Number(n);
+      }
+    }
+    if (moves) log.info("bidspirit renumbered", { runId: run.id, moves });
+    await listLots(true);
+  } catch (err) {
+    // a failed move changes nothing that matters: the lots are saved the ordinary way, and their errors are shown as usual
+    if (!(err instanceof PlatformError)) log.error("bidspirit renumbering failed", { runId: run.id, err });
+  }
 }
 
 /** "the catalog was uploaded" only when every active lot is verified on the platform */

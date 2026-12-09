@@ -251,6 +251,13 @@ export class BidspiritAdapter implements SalesPlatform {
     contract("createLot", "הפריט נשמר אך לא הוחזר מזהה", true);
   }
 
+  async moveLot(saleId: string, lotId: string, itemIndex: number): Promise<Record<string, string>> {
+    const r = await this.client.internalGet(INTERNAL.moveLot, { auctionId: saleId, lotId, itemIndex: String(itemIndex) });
+    const out: Record<string, string> = {};
+    if (isRecord(r)) for (const [id, n] of Object.entries(r)) if (typeof n === "string" || typeof n === "number") out[id] = String(n);
+    return out;
+  }
+
   async deleteLot(saleId: string, lotId: string) {
     await this.client.internalGet(INTERNAL.removeLot, { auctionId: saleId, lotId });
   }

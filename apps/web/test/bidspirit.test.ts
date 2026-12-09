@@ -248,6 +248,22 @@ describe("bidspirit client", () => {
     expect(sale("ARCHIVED", false).published).toBe(true);
   });
 
+  it("moves an item with the platform's own move, and refuses two items with one number", async () => {
+    const store = memoryStore();
+    const adapter = new BidspiritAdapter(client(mockTransport(store), true));
+    await client(mockTransport(store), true).login().catch(() => undefined);
+    const ids: string[] = [];
+    for (let i = 1; i <= 5; i++) ids.push(await adapter.saveLot("227", { itemIndex: String(i), mainLangName: `פריט ${i}` }, null));
+    // the number of a neighbour is refused, as on the real server
+    await expect(adapter.saveLot("227", { itemIndex: "2" }, (await adapter.getLot("227", ids[0]!, "1"))!)).rejects.toMatchObject({ kind: "rejected" });
+    // the first item goes to the end: one request, everybody else steps up
+    const changed = await adapter.moveLot("227", ids[0]!, 5);
+    expect(changed[ids[0]!]).toBe("5");
+    expect(Object.keys(changed)).toHaveLength(5);
+    const now = Object.fromEntries((await adapter.listLots("227")).map((l) => [l.id, l.itemIndex]));
+    expect(ids.map((id) => now[id])).toEqual(["5", "1", "2", "3", "4"]);
+  });
+
   it("does not guess an unknown answer", async () => {
     const odd: Transport = async () => new Response(JSON.stringify({ response: { rows: [] } }), { headers: { "set-cookie": "s=1" } });
     await expect(new BidspiritAdapter(client(odd, true)).listLots("1")).rejects.toMatchObject({ kind: "contract" });

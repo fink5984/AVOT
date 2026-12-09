@@ -99,7 +99,7 @@ AVOT היא מקור האמת של הקטלוג. Bidspirit היא מערכת ה�
 ## נתיבי API
 
 **פנימי** (`POST <base>/api<path>.api`, שדות טופס, עוגיית סשן, `localId` ו-`clientVersion`):
-`/admin/system/sessions/create` · `.../check` · `.../mfa/checkAdminTotpMfaCode` · `.../mfa/checkAdminPhoneMfaCode` · `/admin/auctions/get/getAll` · `/admin/auctions/get/getFull` · `/admin/auctions/create` · `/admin/auctions/update/updateDetails` · `/admin/auctions/days/save` · `/admin/auctions/catalog/getCatalogDataForAuction` · `/admin/auctions/catalog/search/getItemInfoByIndex` · `/admin/auctions/catalog/edit/saveAuctionLot` · `/admin/system/upload/uploadFileFromBinaryData` (גוף בינארי) · `/admin/catalog/images/addToLot` · `.../setImageInd` · `.../remove` · `/admin/catalog/categories/getCategories` · `.../setLotsTags`
+`/admin/system/sessions/create` · `.../check` · `.../mfa/checkAdminTotpMfaCode` · `.../mfa/checkAdminPhoneMfaCode` · `/admin/auctions/get/getAll` · `/admin/auctions/get/getFull` · `/admin/auctions/create` · `/admin/auctions/update/updateDetails` · `/admin/auctions/days/save` · `/admin/auctions/catalog/getCatalogDataForAuction` · `/admin/auctions/catalog/search/getItemInfoByIndex` · `/admin/auctions/catalog/edit/saveAuctionLot` · `/admin/auctions/catalog/order/setLotIndexAndAdjust` (הזזת פריט למספר, וביטספיריט מסיטה את שבאמצע; GET; התשובה: מזהה פריט ← מספר חדש לכל מי שזז) · `/admin/system/upload/uploadFileFromBinaryData` (גוף בינארי) · `/admin/catalog/images/addToLot` · `.../setImageInd` · `.../remove` · `/admin/catalog/categories/getCategories` · `.../setLotsTags`
 
 **רשמי** (`<base>/api/thirdparty/v1/server/`, טוקן Bearer): `meta/whoami` · `auctions/list` · `auctions/get` · `auctions/saveAuction`
 

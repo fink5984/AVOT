@@ -103,6 +103,7 @@ export const OPERATION_LABEL: Record<Operation, string> = {
   updateLot: "עדכון פריט",
   hideLot: "הסתרת פריט",
   deleteLot: "מחיקת פריט",
+  moveLot: "הזזת פריט",
   uploadImage: "העלאת תמונה",
   attachImage: "צירוף תמונה לפריט",
   orderImages: "סידור תמונות",

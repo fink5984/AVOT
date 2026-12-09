@@ -40,6 +40,7 @@ export const INTERNAL = {
   lotByIndex: { path: "/admin/auctions/catalog/search/getItemInfoByIndex", write: false, op: "getLot" },
   saveLot: { path: "/admin/auctions/catalog/edit/saveAuctionLot", write: true, op: "updateLot" },
   // the console deletes an item with a GET, the ids in the address
+  moveLot: { path: "/admin/auctions/catalog/order/setLotIndexAndAdjust", write: true, op: "moveLot" },
   removeLot: { path: "/admin/auctions/catalog/remove/removeLotFromAuction", write: true, op: "deleteLot" },
   upload: { path: "/admin/system/upload/uploadFileFromBinaryData", write: true, op: "uploadImage" },
   addToLot: { path: "/admin/catalog/images/addToLot", write: true, op: "attachImage" },

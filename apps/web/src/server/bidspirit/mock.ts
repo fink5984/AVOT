@@ -243,6 +243,8 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       // like the real server: long texts are HTML, so a plain line break turns into a space and quotes are encoded
       for (const k of ["mainLangDesc", "mainLangConditionReport"]) if (typeof fields[k] === "string") fields[k] = (fields[k] as string).replace(/\s*\n\s*/g, " ").replace(/"/g, "&quot;").replace(/é/g, "&eacute;").replace(/í/g, "&iacute;");
       const id = p("id");
+      // like the real server: two items of one sale never share a number
+      if (sale.lots.some((l) => String(l.id) !== id && String(l.itemIndex) === p("itemIndex"))) return fail("VALIDATION", `A lot with index ${p("itemIndex")} already exists in this auction`);
       if (id) {
         const lot = sale.lots.find((l) => String(l.id) === id);
         if (!lot) return fail("NOT_FOUND", "no such lot");
@@ -252,6 +254,26 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       const lot: MockLot = { ...fields, id: ++state.seq, imageNames: [] };
       sale.lots.push(lot);
       return ok(lotView(lot));
+    }
+    case "/admin/auctions/catalog/order/setLotIndexAndAdjust": {
+      const sale = saleOf(state, p("auctionId"));
+      const lot = sale?.lots.find((l) => String(l.id) === p("lotId"));
+      const to = Number(p("itemIndex"));
+      if (!sale || !lot || !Number.isInteger(to)) return fail("NOT_FOUND", "no such lot");
+      const from = Number(lot.itemIndex);
+      // the lots between the old and the new place move one step towards the old place
+      const changed: Record<string, string> = {};
+      for (const l of sale.lots) {
+        const n = Number(l.itemIndex);
+        if (l === lot) continue;
+        if (to < from && n >= to && n < from) l.itemIndex = String(n + 1);
+        else if (to > from && n > from && n <= to) l.itemIndex = String(n - 1);
+        else continue;
+        changed[String(l.id)] = String(l.itemIndex);
+      }
+      lot.itemIndex = String(to);
+      changed[String(lot.id)] = String(to);
+      return ok(changed);
     }
     case "/admin/auctions/catalog/remove/removeLotFromAuction": {
       const sale = saleOf(state, p("auctionId"));
