@@ -463,7 +463,19 @@ export async function designsWithoutWide(organizationId: string): Promise<string
     where: { organizationId, status: "READY", finalKey: { not: null }, plainChosen: false, NOT: { renders: { some: { profile: WIDE_PROFILE } } } },
     select: { id: true, plan: true },
   });
-  return rows.filter((r) => (r.plan as { family?: string; profile?: string } | null)?.family !== "plain" && (r.plan as { profile?: string } | null)?.profile !== WIDE_PROFILE).map((r) => r.id);
+  const wanted = rows.filter((r) => (r.plan as { family?: string; profile?: string } | null)?.family !== "plain" && (r.plan as { profile?: string } | null)?.profile !== WIDE_PROFILE);
+  // a design that nothing publishes (a lot that is the book itself, or one that is no longer in a catalog) is not made
+  const out: string[] = [];
+  for (const r of wanted) {
+    const d = await db.itemDesign.findUnique({ where: { id: r.id }, select: { id: true, organizationId: true, inventoryItemId: true, lotId: true } });
+    if (!d) continue;
+    if (d.lotId) {
+      if ((await coverOwner(d.organizationId, d.inventoryItemId, d.lotId)).shared) continue;
+      if (await db.lot.count({ where: { id: d.lotId, OR: [{ mergedIntoLotId: { not: null } }, { assignmentStatus: { not: "ACTIVE" } }] } })) continue;
+    }
+    out.push(d.id);
+  }
+  return out;
 }
 
 /** A screen-size preview of the design as it would be now. */
