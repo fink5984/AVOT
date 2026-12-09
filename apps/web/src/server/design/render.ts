@@ -54,10 +54,10 @@ export function embeddedFonts(): Promise<string> {
   })());
 }
 
-export async function brandMarks(): Promise<{ gold: string; dark: string }> {
+export async function brandMarks(): Promise<{ gold: string; dark: string; logo: string }> {
   const dir = assetsDir("brand");
   const read = async (f: string) => `data:image/png;base64,${(await readFile(path.join(dir, f))).toString("base64")}`;
-  return { gold: await read("mark_gold.png"), dark: await read("mark_dark.png") };
+  return { gold: await read("mark_gold.png"), dark: await read("mark_dark.png"), logo: await read("logo_gold.png") };
 }
 
 /** the server's own Chromium (installed by railpack.json); on a developer machine playwright's own is used */

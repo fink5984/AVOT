@@ -32,7 +32,7 @@ export interface EmbeddedPicture {
 export interface Branding {
   houseName: string;
   /** the Avot marks are used only for the Avot house */
-  marks: { gold: string; dark: string } | null;
+  marks: { gold: string; dark: string; logo: string } | null;
   lotNumber: number | null;
 }
 
@@ -199,7 +199,6 @@ function sealOf(copy: DesignCopy): { he: string[]; en: string | null } | null {
 export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInput): string {
   const { w: W, h: H } = PROFILE_SIZE[plan.profile];
   const PANEL = PROFILE_PANEL[plan.profile] ?? PANEL_DEFAULT;
-  const wide = plan.profile === "bidspirit_large";
   const t = THEMES[plan.palette];
   const plain = plan.family === "plain";
   const square = plan.profile === "square";
@@ -314,7 +313,7 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
 
   /* the house strip (lot number only once the book is in a catalog) */
   const logo = plan.branding.logo && branding.marks ? branding.marks : null;
-  const strip = stripW ? `<div class="strip"><div class="lotno">${profileShowsLotNumber(plan.profile) ? (branding.lotNumber ?? "") : ""}</div><div class="vert">${esc(branding.marks ? "אבות · בית מכירות פומביות" : branding.houseName)}</div>${logo ? `<img class="mark" src="${logo.gold}" alt="">` : "<span></span>"}</div>` : "";
+  const strip = stripW ? `<div class="strip">${!profileShowsLotNumber(plan.profile) && branding.marks ? `<img class="logo" src="${branding.marks.logo}" alt="">` : `<div class="lotno">${profileShowsLotNumber(plan.profile) ? (branding.lotNumber ?? "") : ""}</div>`}<div class="vert">${esc(branding.marks ? "אבות · בית מכירות פומביות" : branding.houseName)}</div>${logo ? `<img class="mark" src="${logo.gold}" alt="">` : "<span></span>"}</div>` : "";
 
   const he = HE[plan.heFont];
   const en = EN[plan.enFont];
@@ -361,7 +360,7 @@ ${plan.ornament === "flanked" ? `.kh{display:flex;align-items:center;gap:10px}.k
 .strip .lotno{font-family:'Bellefair',serif;font-size:22px;line-height:1;min-height:22px}
 .strip .vert{writing-mode:vertical-rl;font-family:'Bellefair',serif;font-size:14px;letter-spacing:5px;white-space:nowrap}
 .strip .mark{width:40px;height:auto}
-${wide ? `.strip{padding-top:64px}.strip .vert{order:1;flex:1;display:flex;align-items:center}.strip .lotno{display:none}.strip .mark,.strip span{order:3}` : ""}
+${!profileShowsLotNumber(plan.profile) ? `.strip .logo{width:40px;height:auto;flex-shrink:0}.strip .lotno{display:none}.strip .vert{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}` : ""}
 </style></head><body><div class="root">
 ${bg}
 ${imgs}
