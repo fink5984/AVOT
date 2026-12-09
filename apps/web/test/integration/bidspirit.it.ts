@@ -932,9 +932,10 @@ describe.skipIf(!hasDb)("bidspirit: a cover that waits for a fix", () => {
       return k;
     };
     const first = await picture(`preview-${Date.now()}`, 10);
-    await db.itemDesign.deleteMany({ where: { lotId: lot.lotId } });
+    // an ordinary lot is the book itself: its cover is the book's design
+    await db.itemDesign.deleteMany({ where: { inventoryItemId: lot.itemId } });
     const design = await db.itemDesign.create({
-      data: { organizationId: s.org.org.id, inventoryItemId: lot.itemId, lotId: lot.lotId, plan: { family: "split" }, planSource: "AI", status: "BLOCKED", error: "שנים סותרות", previewKey: first },
+      data: { organizationId: s.org.org.id, inventoryItemId: lot.itemId, lotId: null, plan: { family: "split" }, planSource: "AI", status: "BLOCKED", error: "שנים סותרות", previewKey: first },
     });
     await link(s);
     await setAutoSync(s.org.admin, s.catalog.id, true);

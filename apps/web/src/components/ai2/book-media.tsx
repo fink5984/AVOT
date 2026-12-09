@@ -68,7 +68,12 @@ export function BookMedia({ itemId, source, stamp }: { itemId: string; /** the p
           {tab === "cover" && (
             <>
               {data.stale.design && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">{data.stale.design}: מומלץ לבדוק את העיצוב</p>}
-              {data.lot && <p className="text-[12px] text-muted">הספר נמצא בקטלוג (פריט <span className="num">{data.lot.lotNumber}</span>): העיצוב של הלוט, עם מספר הלוט, נערך בדף הפריט בקטלוג.</p>}
+              {data.lot && (
+                <p className="text-[12px] text-muted">
+                  הספר נמצא בקטלוג (פריט <span className="num">{data.lot.lotNumber}</span>):{" "}
+                  {data.lot.sharedCover ? "זו אותה תמונת שער גם בקטלוג. עריכה כאן או בלוט משנה אותה בשני המקומות." : "ללוט יש עיצוב משלו, והוא נערך בדף הפריט בקטלוג."}
+                </p>
+              )}
               <DesignStudio url={`/api/inventory/${itemId}/design`} initial={data.design} canEdit={data.canEdit} onChanged={load} preparing={data.finalize?.status === "PENDING"} />
             </>
           )}

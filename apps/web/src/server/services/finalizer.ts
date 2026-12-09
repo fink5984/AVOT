@@ -10,7 +10,7 @@ import { tagApprovedBook } from "../bidspirit/tag-choice";
 import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
 import { badgeSupported, contentHashOf, keepManual, verifyCopy, wordsSupported, yearsIn, sameYear, type VerifiedCopy } from "../design/content";
 import { BADGE_CODES, designCopySchema, emptyCopy, type DesignCopy } from "../design/types";
-import { designSubject, enqueueRender, findDesign, lotDesignFromBook, renderPreview, wantsDesign } from "./designs";
+import { coverOwner, designSubject, enqueueRender, findDesign, lotDesignFromBook, renderPreview, wantsDesign } from "./designs";
 import { composeApprovedCover } from "./art-direction";
 import { redactPersonal } from "../ai/prompt-builder";
 
@@ -248,6 +248,8 @@ export async function finalizeItem(organizationId: string, itemId: string, userI
     const members = await db.lotMember.findMany({ where: { inventoryItemId: itemId, isActive: true, removedAt: null }, select: { lotId: true, lot: { select: { inventoryItemId: true, catalog: { select: { status: true, auctionHouseId: true } }, commercialStatus: true } } } });
     for (const m of members) {
       if (m.lot.catalog.status === "ARCHIVED") continue;
+      // a lot that is the book itself shows the book's cover, which is the one just made
+      if ((await coverOwner(organizationId, m.lot.inventoryItemId, m.lotId)).shared) continue;
       let lotDesign = await findDesign(organizationId, m.lot.inventoryItemId, m.lotId);
       if (!lotDesign && wantsDesign(settings.pipeline.design, { houseId: m.lot.catalog.auctionHouseId, aiNeeded: true, special: !!highlight, estimate: Number(valuation?.mid ?? 0) || null })) {
         lotDesign = await lotDesignFromBook(organizationId, m.lot.inventoryItemId, m.lotId);

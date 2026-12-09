@@ -10,7 +10,7 @@ import { TAG_OPTIONS } from "../bidspirit/tags";
 import { getItemGallery } from "./gallery";
 import { itemCrops } from "./crops";
 import { latestItemValuation } from "./valuations";
-import { designView } from "./designs";
+import { coverOwner, designView } from "./designs";
 import { activeLotOfItem } from "./lot-members";
 
 /* Everything the book screen's "הכנה לקטלוג" area shows, with what the user may do and see. */
@@ -52,7 +52,7 @@ export async function getCatalogPrep(user: UserPrincipal, itemId: string) {
     design,
     finalize: state?.finalizeStatus ? { status: state.finalizeStatus, notes: (state.finalizeNotes as string[] | null) ?? [], at: state.finalizedAt?.toISOString() ?? null } : null,
     stale: { valuation: state?.valuationStale ?? null, gallery: state?.galleryStale ?? null, design: state?.designStale ?? null },
-    lot: lot ? { id: lot.id, lotNumber: lot.lotNumber } : null,
+    lot: lot ? { id: lot.id, lotNumber: lot.lotNumber, sharedCover: (await coverOwner(user.organizationId, itemId, lot.id)).shared } : null,
   };
 }
 export type CatalogPrep = Awaited<ReturnType<typeof getCatalogPrep>>;

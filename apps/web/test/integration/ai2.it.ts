@@ -309,7 +309,7 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(await renderWide(done.id)).toBe("have");
     expect(await designsWithoutWide(ctx.org.id)).not.toContain(done.id);
     // a changed plan makes the old wide picture not count
-    await db.itemDesign.update({ where: { id: done.id }, data: { plan: { ...(done.plan as object), ornament: "flanked" } } });
+    await db.itemDesign.update({ where: { id: done.id }, data: { plan: { ...(done.plan as object), ornament: (done.plan as { ornament?: string }).ornament === "flanked" ? "double" : "flanked" } } });
     expect(await wideCoverOf((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })))).toBeNull();
     await db.itemDesign.update({ where: { id: done.id }, data: { plan: done.plan as object } });
 

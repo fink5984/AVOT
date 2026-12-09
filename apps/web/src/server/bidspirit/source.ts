@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { db } from "../db";
 import { money } from "../services/lot-pricing";
 import { effectiveLotGallery } from "../services/gallery";
-import { publishableCover, wideCoverOf } from "../services/designs";
+import { designOfLot, publishableCover, wideCoverOf } from "../services/designs";
 import { defaultSourceKind, sourceFileOf, sourceFingerprint } from "../services/crops";
 import { photoReadinessMany, type PhotoReadiness } from "../services/photo-readiness";
 import { isLotTextApproved } from "../services/lot-approval-state";
@@ -158,7 +158,7 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     let cover: LotFacts["cover"] = "none";
     let coverNote: string | null = null;
     if (options.includeCover) {
-      const design = await db.itemDesign.findFirst({ where: { lotId: lot.id } });
+      const design = await designOfLot(lot.id);
       if (design && !design.plainChosen && (design.plan as { family?: string } | null)?.family !== "plain") {
         const add = (storageKey: string, version: string | null) =>
           images.unshift({ key: `d:${design.id}`, fingerprint: sha([storageKey, version]), kind: "cover", storageKey, rotation: 0, inventoryItemId: null, label: "תמונת שער מעוצבת" });

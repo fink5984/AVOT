@@ -165,6 +165,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
           )}
         </div>
       </div>
+      {view.sharedWithLot && <p className="text-[12px] text-muted" data-testid="design-shared">זו תמונת השער של הספר עצמו: עריכה כאן משנה אותה גם בדף הספר במלאי.</p>}
       {canEdit && (
         <p className="text-[12px] text-muted" data-testid="design-help">
           {view.combined

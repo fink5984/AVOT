@@ -244,8 +244,33 @@ async function neighbourPlans(subject: Subject, exceptId: string | null): Promis
   return rows.reverse().map((r) => planSchema.safeParse(r.plan)).filter((p): p is z.SafeParseSuccess<DesignPlan> => p.success).map((p) => p.data);
 }
 
-export const findDesign = (organizationId: string, itemId: string, lotId: string | null) =>
-  db.itemDesign.findFirst({ where: { organizationId, ...(lotId ? { lotId } : { inventoryItemId: itemId, lotId: null }) } });
+/**
+ * Whose design a lot's cover is. A lot of ONE book of the Avot house that has no text of its own is the same product as the
+ * book in the inventory: it has no design of its own, its cover is the book's (one picture, edited in either place). A lot of
+ * several books, a lot of another house, or a lot whose text was written for the lot, has its own.
+ */
+export async function coverOwner(organizationId: string, itemId: string, lotId: string | null): Promise<{ itemId: string; lotId: string | null; shared: boolean }> {
+  if (!lotId) return { itemId, lotId: null, shared: false };
+  const lot = await db.lot.findFirst({
+    where: { id: lotId, organizationId },
+    select: { inventoryItemId: true, shortDescription: true, description: true, item: { select: { catalogHeadline: true, catalogDescription: true } }, catalog: { select: { auctionHouse: { select: { slug: true } } } }, _count: { select: { members: { where: { removedAt: null } } } } },
+  });
+  if (!lot) return { itemId, lotId, shared: false };
+  const own = (t: string | null, book: string | null) => !!t?.trim() && t.trim() !== (book ?? "").trim();
+  const sharesBook = lot._count.members <= 1 && lot.catalog.auctionHouse.slug === "avot" && !own(lot.shortDescription, lot.item.catalogHeadline) && !own(lot.description, lot.item.catalogDescription);
+  return sharesBook ? { itemId: lot.inventoryItemId, lotId: null, shared: true } : { itemId, lotId, shared: false };
+}
+
+export const findDesign = async (organizationId: string, itemId: string, lotId: string | null) => {
+  const owner = await coverOwner(organizationId, itemId, lotId);
+  return db.itemDesign.findFirst({ where: { organizationId, ...(owner.lotId ? { lotId: owner.lotId } : { inventoryItemId: owner.itemId, lotId: null }) } });
+};
+
+/** The design whose picture a lot publishes (its own, or its book's). */
+export async function designOfLot(lotId: string): Promise<ItemDesign | null> {
+  const lot = await db.lot.findUnique({ where: { id: lotId }, select: { organizationId: true, inventoryItemId: true } });
+  return lot ? findDesign(lot.organizationId, lot.inventoryItemId, lotId) : null;
+}
 
 /** a close-up is magnified on a lot's cover only when the lot's own text presents such a thing */
 const CLOSEUP_BADGE: Record<string, BadgeCode> = { signature: "SIGNATURE", dedication: "DEDICATION", stamp: "STAMP", gloss: "GLOSSES" };
@@ -332,6 +357,8 @@ export async function upsertDesign(subject: Subject, seed: DesignSeed, settings:
 
 /** A lot's design starts from the book's design (same plan and texts), with the lot's number and house branding. */
 export async function lotDesignFromBook(organizationId: string, itemId: string, lotId: string): Promise<ItemDesign | null> {
+  // a lot that is the book itself has no design of its own
+  if ((await coverOwner(organizationId, itemId, lotId)).shared) return findDesign(organizationId, itemId, lotId);
   const existing = await findDesign(organizationId, itemId, lotId);
   if (existing) return existing;
   const subject = await designSubject(organizationId, itemId, lotId);
@@ -542,6 +569,9 @@ export async function runDesignRenderJob(job: Job) {
   const { designId, mode } = job.payload as { designId: string; mode?: "final" | "preview" | "wide" };
   const design = await db.itemDesign.findUnique({ where: { id: designId } });
   if (!design) return;
+  // a lot that is the book itself, or one that is no longer in a catalog, needs no picture of its own
+  if (design.lotId && (await coverOwner(design.organizationId, design.inventoryItemId, design.lotId)).shared) return;
+  if (design.lotId && (await db.lot.count({ where: { id: design.lotId, OR: [{ mergedIntoLotId: { not: null } }, { assignmentStatus: { not: "ACTIVE" } }] } }))) return;
   try {
     if (mode === "preview") await renderPreview(designId);
     else if (mode === "wide") await renderWide(designId, job.createdById);
@@ -573,7 +603,7 @@ export async function freshFinal(design: ItemDesign): Promise<boolean> {
 
 /** The published cover of a lot: its own fresh design, else (an ordinary lot) nothing - the plain photos are used. */
 export async function publishableCover(lotId: string): Promise<{ key: string; designId: string } | null> {
-  const d = await db.itemDesign.findFirst({ where: { lotId } });
+  const d = await designOfLot(lotId);
   return d && (await freshFinal(d)) ? { key: d.finalKey!, designId: d.id } : null;
 }
 
@@ -599,6 +629,9 @@ export async function refreshPreviewsOfCrop(organizationId: string, itemId: stri
 /* ───────────── editing ───────────── */
 
 export async function designView(user: UserPrincipal, itemId: string, lotId: string | null) {
+  // from a lot of one book the cover shown (and edited) is the book's own
+  const owner = await coverOwner(user.organizationId, itemId, lotId);
+  ({ itemId, lotId } = owner);
   const subject = await designSubject(user.organizationId, itemId, lotId);
   if (subject.houseId) assertHouse(user, subject.houseId);
   const design = await findDesign(user.organizationId, itemId, lotId);
@@ -606,7 +639,7 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   const activeLot = lotId ? null : await activeLotOfItem(itemId);
   const options = { families: settings.families, allFamilies: DESIGN_FAMILIES, palettes: HOUSE_PALETTES, arrangements: ALL_ARRANGEMENTS, profiles: PROFILES, shapes: MAGNIFIER_SHAPES };
-  const base = { isLot: !!lotId, combined: subject.itemIds.length > 1, pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled };
+  const base = { isLot: !!lotId, combined: subject.itemIds.length > 1, pictures, options, approved: subject.approved, lotNumber: subject.lotNumber, activeLotId: activeLot?.id ?? null, enabled: settings.enabled, /** this is the book's cover, also shown on its lot */ sharedWithLot: owner.shared };
   if (!design) return { ...base, design: null };
   const plan = planSchema.safeParse(design.plan);
   const verified = verifyCopy(copyOf(design, subject), { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle });
@@ -655,6 +688,8 @@ export const designEditSchema = z.discriminatedUnion("action", [
 export type DesignEdit = z.infer<typeof designEditSchema>;
 
 export async function editDesign(user: UserPrincipal, itemId: string, lotId: string | null, input: DesignEdit) {
+  // a lot of one book: the edit is made on the book's cover, the same picture
+  ({ itemId, lotId } = await coverOwner(user.organizationId, itemId, lotId));
   const subject = await designSubject(user.organizationId, itemId, lotId);
   if (subject.houseId) assertHouse(user, subject.houseId);
   // the cover says what the item is: nothing is made or changed before a person approved that

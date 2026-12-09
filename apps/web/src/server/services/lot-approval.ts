@@ -8,7 +8,7 @@ import type { UserPrincipal } from "../auth/principal";
 import { getAiSettings } from "../ai/settings";
 import { getLotForUser } from "./lots";
 import { CATALOG_APPROVAL_MANAGED_MESSAGE, isLotManaged } from "./catalog-ownership";
-import { enqueueRender, findDesign, lotDesignFromBook } from "./designs";
+import { coverOwner, enqueueRender, findDesign, lotDesignFromBook } from "./designs";
 import { enqueueJob } from "../jobs/queue";
 import { PRIORITY } from "../jobs/lanes";
 import { isLotTextApproved, lotTextHash } from "./lot-approval-state";
@@ -60,6 +60,8 @@ export async function setLotApproval(user: UserPrincipal, lotId: string, input: 
 async function makeLotCover(user: UserPrincipal, lotId: string, itemId: string) {
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   if (!settings.enabled) return;
+  // a lot that is the book itself shows the book's cover: nothing of its own to make
+  if ((await coverOwner(user.organizationId, itemId, lotId)).shared) return;
   const design = (await findDesign(user.organizationId, itemId, lotId)) ?? (await lotDesignFromBook(user.organizationId, itemId, lotId));
   if (!design) return;
   if (design.planSource === "MANUAL") return enqueueRender(user.organizationId, design.id, user.userId);
