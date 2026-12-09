@@ -21,7 +21,9 @@ export const GET = route<Ctx>(async (req, { params }) => {
   // ?variant=bidspirit: the wide picture that goes to Bidspirit
   const wantsWide = url.searchParams.get("variant") === "bidspirit";
   const kind = url.searchParams.get("kind");
-  const key = kind === "try" ? tryKey(design.organizationId, design.id, wantsWide) : wantsWide ? (url.searchParams.get("kind") === "preview" ? (design.previewKey ? widePreviewKey(design.previewKey) : null) : (await wideCoverOf(design))?.key) : url.searchParams.get("kind") === "final" ? design.finalKey : design.previewKey;
+  const lookId = url.searchParams.get("h") ?? "";
+  if (kind === "try" && !/^[a-f0-9]{8,64}$/.test(lookId)) throw notFound("התמונה");
+  const key = kind === "try" ? tryKey(design.organizationId, design.id, lookId, wantsWide) : wantsWide ? (url.searchParams.get("kind") === "preview" ? (design.previewKey ? widePreviewKey(design.previewKey) : null) : (await wideCoverOf(design))?.key) : url.searchParams.get("kind") === "final" ? design.finalKey : design.previewKey;
   if (!key) throw notFound("התמונה");
   if (kind !== "try" && url.searchParams.get("size") === "screen" && url.searchParams.get("download") !== "1") {
     // without a light copy the full image is still shown, only more slowly

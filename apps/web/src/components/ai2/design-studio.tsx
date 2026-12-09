@@ -44,8 +44,27 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   const [busy, setBusy] = useState<string | null>(null);
   const [variant, setVariant] = useState<"regular" | "bidspirit">("regular");
   // big words that are only being looked at: nothing saved, nothing sent to the auction site until a person chooses them
-  const [trying, setTrying] = useState<{ leadHe: string | null; leadEn: string | null; url: string; wideUrl: string } | null>(null);
-  const [looking, setLooking] = useState(false);
+  const [trying, setTrying] = useState<{ leadHe: string | null; leadEn: string | null; url: string; wideUrl: string; hash: string } | null>(null);
+  // the variation being fetched after a click ("" is the one without big words)
+  const [looking, setLooking] = useState<string | null>(null);
+  const wanted = useRef<string | null>(null);
+  // every look is asked for once and kept: the page asks for all of them in the background when it opens, a click takes what is there
+  type Look = { url: string; wideUrl: string; hash: string };
+  const looks = useRef(new Map<string, Promise<Look>>());
+  const lookOf = (o: { he: string | null; en: string | null }): Promise<Look> => {
+    const key = o.he ?? "";
+    let p = looks.current.get(key);
+    if (!p) {
+      p = api<{ tried: Look }>(url, { method: "POST", json: { action: "trylead", leadHe: o.he, leadEn: o.en } }).then((r) => {
+        // the pictures are fetched by the browser now, so showing one is instant
+        for (const src of [r.tried.url, r.tried.wideUrl]) new Image().src = src;
+        return r.tried;
+      });
+      p.catch(() => looks.current.delete(key));
+      looks.current.set(key, p);
+    }
+    return p;
+  };
   const [editing, setEditing] = useState(false);
 
   // the screen looks at the server again every few seconds while something is being prepared: what a person changed and
@@ -84,6 +103,26 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
     }
   };
 
+  // the page asks for the other variations in the background; a new state of the design starts it again
+  const lookVersion = `${view.design?.previewUrl ?? ""}|${view.design?.finalUrl ?? ""}|${view.design?.copy.leadHe ?? ""}|${view.design?.copy.leadsHash ?? ""}`;
+  useEffect(() => {
+    looks.current = new Map();
+    const options = view.design?.copy.leadOptions ?? [];
+    if (!canEdit || !view.approved || !view.design || options.length === 0) return;
+    let live = true;
+    const saved = view.design.copy.leadHe ?? null;
+    void (async () => {
+      for (const o of [{ he: null as string | null, en: null as string | null }, ...options].filter((x) => x.he !== saved)) {
+        if (!live) return;
+        await lookOf(o).catch(() => undefined);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookVersion, canEdit]);
+
   const d = view.design;
   if (!view.enabled && !d) return <p className="py-4 text-[13px] text-muted">יצירת עיצובים כבויה בהגדרות AI.</p>;
   // before the approval there is no cover to make; one made earlier is only shown, until the next approval
@@ -121,19 +160,21 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   const wideImage = d.fresh && d.wideUrl ? d.wideUrl : d.widePreviewUrl;
   const image = trying ? (variant === "bidspirit" ? trying.wideUrl : trying.url) : variant === "bidspirit" && wideImage ? wideImage : d.fresh && d.finalUrl ? d.finalUrl : d.previewUrl;
   const look = async (o: { he: string | null; en: string | null }) => {
-    if (looking) return;
+    wanted.current = o.he ?? "";
     if ((d.copy.leadHe ?? null) === o.he) {
       setTrying(null);
+      setLooking(null);
       return;
     }
-    setLooking(true);
+    setLooking(o.he ?? "");
     try {
-      const r = await api<{ tried: { url: string; wideUrl: string } }>(url, { method: "POST", json: { action: "trylead", leadHe: o.he, leadEn: o.en } });
-      setTrying({ leadHe: o.he, leadEn: o.en, url: r.tried.url, wideUrl: r.tried.wideUrl });
+      const t = await lookOf(o);
+      // another click came meanwhile: the last one wins
+      if (wanted.current === (o.he ?? "")) setTrying({ leadHe: o.he, leadEn: o.en, url: t.url, wideUrl: t.wideUrl, hash: t.hash });
     } catch (e) {
-      toast.error(errorMessage(e));
+      if (wanted.current === (o.he ?? "")) toast.error(errorMessage(e));
     } finally {
-      setLooking(false);
+      if (wanted.current === (o.he ?? "")) setLooking(null);
     }
   };
   const planDirty = JSON.stringify(plan) !== JSON.stringify(d.plan);
@@ -216,9 +257,10 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
               const saved = (d.copy.leadHe ?? null) === o.he;
               const looked = trying ? trying.leadHe === o.he : saved;
               return (
-                <button key={o.he ?? "none"} type="button" disabled={!!busy || looking} onClick={() => void look(o)} className={`rounded-full border px-3 py-1 text-[13px] ${looked ? "border-ink bg-ink text-paper" : "border-rule text-ink-2 hover:bg-stone"}`} data-testid={`design-lead-${i}`} aria-pressed={looked}>
+                <button key={o.he ?? "none"} type="button" disabled={!!busy} onClick={() => void look(o)} className={`rounded-full border px-3 py-1 text-[13px] ${looked ? "border-ink bg-ink text-paper" : "border-rule text-ink-2 hover:bg-stone"}`} data-testid={`design-lead-${i}`} aria-pressed={looked}>
                   {o.he ?? "בלי מילה גדולה"}
                   {saved && <span className="ms-1 text-[11px] opacity-80">· נבחר</span>}
+                  {looking === (o.he ?? "") && <span className="ms-1 text-[11px] opacity-80" aria-live="polite">· טוען…</span>}
                 </button>
               );
             })}
@@ -226,7 +268,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
           {trying && (
             <div className="flex flex-wrap items-center gap-2 rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" data-testid="design-trying">
               <span>תצוגה מקדימה בלבד: זה עדיין לא נשמר.</span>
-              <Button size="sm" variant="primary" loading={busy === "copy"} onClick={async () => { await send("copy", { action: "copy", copy: { ...d.copy, leadHe: trying.leadHe, leadEn: trying.leadEn } }, "המילה הגדולה נבחרה"); setTrying(null); }}>
+              <Button size="sm" variant="primary" loading={busy === "copy"} onClick={async () => { await send("copy", { action: "copy", copy: { ...d.copy, leadHe: trying.leadHe, leadEn: trying.leadEn }, lookHash: trying.hash }, "המילה הגדולה נבחרה"); setTrying(null); }}>
                 בחירה
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setTrying(null)}>

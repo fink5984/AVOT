@@ -21,7 +21,7 @@ import { setLinkProbeOverride } from "@/server/ai/research-links";
 import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
 import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { finalizeItem } from "@/server/services/finalizer";
-import { ensureLeads, tryLead, tryKey, freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
+import { ensureLeads, tryLead, tryKey, widePreviewKey, freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
 import { closeRenderer } from "@/server/design/render";
 import { runDirectionJob } from "@/server/services/art-direction";
 import type { DesignPlan } from "@/server/design/plan";
@@ -342,9 +342,21 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const queued = await db.job.count({ where: { type: "DESIGN_RENDER" } });
     const looked = await tryLead(ctx.editor, item.id, null, { leadHe: "חתימת רבי עקיבא איגר", leadEn: "Signature of Rabbi Akiva Eger" });
     expect(looked.tried.url).toContain("kind=try");
-    expect(await storage().exists(tryKey(ctx.org.id, done.id, true))).toBe(true);
+    expect(await storage().exists(tryKey(ctx.org.id, done.id, looked.tried.hash, true))).toBe(true);
     expect((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).copy).toEqual(savedCopy);
     expect(await db.job.count({ where: { type: "DESIGN_RENDER" } })).toBe(queued);
+    // the same look again is there at once (nothing is drawn: the stored picture is untouched)
+    const stamp = (await storage().getBuffer(tryKey(ctx.org.id, done.id, looked.tried.hash, false))).toString("base64");
+    expect((await tryLead(ctx.editor, item.id, null, { leadHe: "חתימת רבי עקיבא איגר", leadEn: "Signature of Rabbi Akiva Eger" })).tried.hash).toBe(looked.tried.hash);
+    expect((await storage().getBuffer(tryKey(ctx.org.id, done.id, looked.tried.hash, false))).toString("base64")).toBe(stamp);
+    // choosing what was looked at: that picture becomes the preview at once, and the final one is queued
+    const previewBefore = (await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).previewKey;
+    const picked = await editDesign(ctx.editor, item.id, null, { action: "copy", copy: { ...(await designView(ctx.admin, item.id, null)).design!.copy, leadHe: "חתימת רבי עקיבא איגר", leadEn: "Signature of Rabbi Akiva Eger" }, lookHash: looked.tried.hash });
+    expect(picked.design!.copy.leadHe).toBe("חתימת רבי עקיבא איגר");
+    const afterPick = await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } });
+    expect(afterPick.previewKey).not.toBe(previewBefore);
+    expect(await storage().exists(widePreviewKey(afterPick.previewKey!))).toBe(true);
+    expect(afterPick.status).toBe("PENDING"); // the final picture follows in the background
     fake.leadAnswer = { leads: [] };
 
     // the inventory list shows the designed cover as a small picture, made together with the final image

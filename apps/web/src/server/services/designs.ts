@@ -402,10 +402,25 @@ export function inputHashOf(plan: DesignPlan, copy: DesignCopy, subject: Subject
   return contentHashOf(JSON.stringify([plan, copy, versions, profileShowsLotNumber(plan.profile) ? subject.lotNumber : null, subject.houseName, subject.lotCompositionVersion]), `${subject.headline}\n${subject.description}`);
 }
 
-async function renderParts(design: ItemDesign) {
+/** The loaded pictures of a design, kept for a minute: a person leafing through the big-words variations asks for several looks in a row. */
+const loadedPictures = new Map<string, { at: number; value: Promise<Awaited<ReturnType<typeof loadPictures>>> }>();
+function loadPicturesBriefly(organizationId: string, itemIds: string[], plan: DesignPlan) {
+  const now = Date.now();
+  for (const [k, v] of loadedPictures) if (now - v.at > 60_000) loadedPictures.delete(k);
+  const key = contentHashOf(JSON.stringify([organizationId, itemIds, plan]), "");
+  let hit = loadedPictures.get(key);
+  if (!hit) {
+    hit = { at: now, value: loadPictures(organizationId, itemIds, plan) };
+    hit.value.catch(() => loadedPictures.delete(key));
+    loadedPictures.set(key, hit);
+  }
+  return hit.value;
+}
+
+async function renderParts(design: ItemDesign, opts: { brief?: boolean } = {}) {
   const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId);
   const plan = parsePlan(design);
-  const { pictures, versions } = await loadPictures(design.organizationId, subject.itemIds, plan);
+  const { pictures, versions } = await (opts.brief ? loadPicturesBriefly(design.organizationId, subject.itemIds, plan) : loadPictures(design.organizationId, subject.itemIds, plan));
   const verified = verifyCopy(copyOf(design, subject), { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle });
   return { subject, plan, pictures, versions, verified };
 }
@@ -551,6 +566,32 @@ export async function renderPreview(designId: string): Promise<RenderOutcome> {
   // a blocked design keeps saying why: the preview only gives it a picture
   await db.itemDesign.update({ where: { id: design.id }, data: { previewKey, warnings: asJson(warnings), error: design.status === "BLOCKED" ? design.error : null, updatedAt: new Date() } });
   return { status: design.status as DesignStatus, warnings, issues: verified.issues };
+}
+
+/** The preview of a design made from pictures that were already drawn (a look the person has just chosen), without drawing again. */
+async function adoptPreview(designId: string, look: { regular: Buffer; wide: Buffer }) {
+  const design = await db.itemDesign.findUniqueOrThrow({ where: { id: designId } });
+  const previewKey = keys.design(design.organizationId, design.id, `preview-${Date.now()}`);
+  await storage().putBuffer(previewKey, look.regular, "image/png");
+  await saveDesignCopies(previewKey, look.regular, ["screen"]);
+  await storage().putBuffer(widePreviewKey(previewKey), look.wide, "image/png");
+  await saveDesignCopies(widePreviewKey(previewKey), look.wide, ["screen"]);
+  if (design.previewKey) {
+    await storage().delete(design.previewKey).catch(() => undefined);
+    await deleteDesignCopies(design.previewKey);
+    await storage().delete(widePreviewKey(design.previewKey)).catch(() => undefined);
+    await deleteDesignCopies(widePreviewKey(design.previewKey));
+  }
+  await db.itemDesign.update({ where: { id: design.id }, data: { previewKey, updatedAt: new Date() } });
+}
+
+/** The copy of the design is the same except for the big words (and what follows from choosing them). */
+function sameBesidesLead(before: DesignCopy, next: DesignCopy): boolean {
+  const rest = (c: DesignCopy) => {
+    const { leadHe: _a, leadEn: _b, manual: _c, quotes: _d, ...others } = c;
+    return canon(others);
+  };
+  return rest(before) === rest(next);
 }
 
 /**
@@ -743,7 +784,9 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
 export type DesignView = Awaited<ReturnType<typeof designView>>;
 
 /** where the picture of a variation that is only being looked at lies (one pair per design, overwritten at every look) */
-export const tryKey = (organizationId: string, designId: string, wide: boolean) => keys.design(organizationId, designId, wide ? "try-wide" : "try");
+export const tryKey = (organizationId: string, designId: string, hash: string, wide: boolean) => keys.design(organizationId, designId, `try-${hash}${wide ? "-wide" : ""}`);
+/** what a look depends on: the design as it is stored now and the big words looked at (a look of an older state is never shown) */
+const lookHash = (design: { id: string; updatedAt: Date }, leadHe: string | null, leadEn: string | null) => contentHashOf(JSON.stringify([design.id, design.updatedAt.getTime(), leadHe, leadEn]), "");
 
 export const designEditSchema = z.discriminatedUnion("action", [
   /** only LOOK at the cover with other big words: nothing is saved, nothing is rendered for publication, nothing is synchronized */
@@ -757,7 +800,7 @@ export const designEditSchema = z.discriminatedUnion("action", [
   /** the AI looks at all the photos again and chooses pictures, cuts and arrangement (a paid call, in the background) */
   z.object({ action: z.literal("direct") }),
   /** the texts: each is shown only if the catalog text supports it */
-  z.object({ action: z.literal("copy"), copy: designCopySchema }),
+  z.object({ action: z.literal("copy"), copy: designCopySchema, /** the picture the person has just looked at: the same words, so it is used at once instead of drawn again */ lookHash: z.string().regex(/^[a-f0-9]{8,64}$/).optional() }),
   z.object({ action: z.literal("reset") }),
   z.object({ action: z.literal("plain"), plain: z.boolean() }),
   z.object({ action: z.literal("render") }),
@@ -772,18 +815,21 @@ export async function tryLead(user: UserPrincipal, itemId: string, lotId: string
   if (subject.houseId) assertHouse(user, subject.houseId);
   const design = await findDesign(user.organizationId, itemId, lotId);
   if (!design) throw notFound("העיצוב");
+  const hash = lookHash(design, input.leadHe, input.leadEn);
+  const urls = { leadHe: input.leadHe, hash, url: `/api/designs/${design.id}/image?kind=try&h=${hash}`, wideUrl: `/api/designs/${design.id}/image?kind=try&variant=bidspirit&h=${hash}` };
+  // a look made before (by the page opening, or an earlier click) is there at once
+  const regularKey = tryKey(design.organizationId, design.id, hash, false);
+  const wideKey = tryKey(design.organizationId, design.id, hash, true);
+  if ((await storage().exists(regularKey)) && (await storage().exists(wideKey))) return { tried: urls };
   const stored = copyOf(design, subject);
   const tried: ItemDesign = { ...design, copy: { ...stored, leadHe: input.leadHe, leadEn: input.leadEn, manual: [...new Set([...(stored.manual ?? []), "leadHe", "leadEn"])] } as unknown as ItemDesign["copy"] };
-  const parts = await renderParts(tried);
+  const parts = await renderParts(tried, { brief: true });
   const branding = await brandingFor(parts.subject);
-  const [regular, wide] = await Promise.all([
-    renderCover({ plan: parts.plan, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 }),
-    renderCover({ plan: { ...parts.plan, profile: WIDE_PROFILE }, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 }),
-  ]);
-  await storage().putBuffer(tryKey(design.organizationId, design.id, false), regular.png, "image/png");
-  await storage().putBuffer(tryKey(design.organizationId, design.id, true), wide.png, "image/png");
-  const v = Date.now();
-  return { tried: { leadHe: input.leadHe, url: `/api/designs/${design.id}/image?kind=try&v=${v}`, wideUrl: `/api/designs/${design.id}/image?kind=try&variant=bidspirit&v=${v}` } };
+  const regular = await renderCover({ plan: parts.plan, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 });
+  const wide = await renderCover({ plan: { ...parts.plan, profile: WIDE_PROFILE }, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 });
+  await storage().putBuffer(regularKey, regular.png, "image/png");
+  await storage().putBuffer(wideKey, wide.png, "image/png");
+  return { tried: urls };
 }
 
 export async function editDesign(user: UserPrincipal, itemId: string, lotId: string | null, input: DesignEdit) {
@@ -803,6 +849,7 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
   if (!design) throw notFound("העיצוב");
   const id = design.id;
   const changed = { status: design.finalKey ? "STALE" : "PREVIEW", error: null, updatedAt: new Date() } as const;
+  let adopted: { regular: Buffer; wide: Buffer } | null = null;
   if (input.action === "direct") {
     const combined = subject.itemIds.length > 1;
     if (lotId && !combined) throw new AppError("CONFLICT", "בחירת התמונות מחדש נעשית בדף הספר");
@@ -842,6 +889,11 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
     const captions = Object.fromEntries(Object.entries(input.copy.captions).map(([k, c]) => [k, before.captions[k]?.he === c.he ? c : { ...c, quote: null }]));
     // the fields this save changed are the person's own words: they are shown as written (the server decides, never the screen)
     const manual = manualAfterEdit(before, input.copy);
+    // the person has just looked at exactly this cover: that picture becomes the preview at once (the final one is drawn in the background)
+    if (input.lookHash && design.status !== "BLOCKED" && input.lookHash === lookHash(design, input.copy.leadHe ?? null, input.copy.leadEn ?? null) && sameBesidesLead(before, input.copy)) {
+      const [regular, wide] = await Promise.all([storage().getBuffer(tryKey(design.organizationId, id, input.lookHash, false)), storage().getBuffer(tryKey(design.organizationId, id, input.lookHash, true))]).catch(() => [null, null] as const);
+      if (regular && wide) adopted = { regular, wide };
+    }
     await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions, manual }), planSource: "MANUAL", ...changed } });
     // an approved book: the chosen words go to the final picture (and to Bidspirit) without another step
     if (subject.approved && design.finalKey) await enqueueRender(user.organizationId, id, user.userId);
@@ -860,7 +912,8 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
   if (input.action !== "create") await audit(user, { action: `design.${input.action}`, entityType: lotId ? "lot" : "inventory", entityId: lotId ?? itemId, inventoryItemId: itemId, lotId, data: { designId: id } });
   // the change is shown at once (a screen-size render, about a second)
   try {
-    await renderPreview(id);
+    if (adopted) await adoptPreview(id, adopted);
+    else await renderPreview(id);
   } catch (err) {
     if (!(err instanceof RendererUnavailable)) throw err;
     await db.itemDesign.update({ where: { id }, data: { error: err.message } });
