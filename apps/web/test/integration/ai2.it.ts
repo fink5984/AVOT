@@ -21,7 +21,7 @@ import { setLinkProbeOverride } from "@/server/ai/research-links";
 import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
 import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { finalizeItem } from "@/server/services/finalizer";
-import { ensureLeads, freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
+import { ensureLeads, tryLead, tryKey, freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
 import { closeRenderer } from "@/server/design/render";
 import { runDirectionJob } from "@/server/services/art-direction";
 import type { DesignPlan } from "@/server/design/plan";
@@ -326,6 +326,14 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(chosen.design!.copy.manual).toEqual(expect.arrayContaining(["leadHe", "leadEn"]));
     expect(await ensureLeads(done.id, { force: true })).toBe("made");
     expect((await designView(ctx.admin, item.id, null)).design!.copy.leadHe).toBe("עותק מיוחד"); // another round of the AI does not take the person's choice
+    // only looking at another variation: a picture for the screen, and nothing saved, nothing queued
+    const savedCopy = (await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).copy;
+    const queued = await db.job.count({ where: { type: "DESIGN_RENDER" } });
+    const looked = await tryLead(ctx.editor, item.id, null, { leadHe: "חתימת רבי עקיבא איגר", leadEn: "Signature of Rabbi Akiva Eger" });
+    expect(looked.tried.url).toContain("kind=try");
+    expect(await storage().exists(tryKey(ctx.org.id, done.id, true))).toBe(true);
+    expect((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).copy).toEqual(savedCopy);
+    expect(await db.job.count({ where: { type: "DESIGN_RENDER" } })).toBe(queued);
     fake.leadAnswer = { leads: [] };
 
     // the inventory list shows the designed cover as a small picture, made together with the final image

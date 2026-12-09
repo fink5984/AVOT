@@ -742,7 +742,12 @@ export async function designView(user: UserPrincipal, itemId: string, lotId: str
 }
 export type DesignView = Awaited<ReturnType<typeof designView>>;
 
+/** where the picture of a variation that is only being looked at lies (one pair per design, overwritten at every look) */
+export const tryKey = (organizationId: string, designId: string, wide: boolean) => keys.design(organizationId, designId, wide ? "try-wide" : "try");
+
 export const designEditSchema = z.discriminatedUnion("action", [
+  /** only LOOK at the cover with other big words: nothing is saved, nothing is rendered for publication, nothing is synchronized */
+  z.object({ action: z.literal("trylead"), leadHe: z.string().max(60).nullable(), leadEn: z.string().max(80).nullable() }),
   /** create a design for this book / lot (from the AI proposal when there is one) */
   z.object({ action: z.literal("create") }),
   /** the person's layout (validated) */
@@ -760,6 +765,27 @@ export const designEditSchema = z.discriminatedUnion("action", [
 ]);
 export type DesignEdit = z.infer<typeof designEditSchema>;
 
+/** Looks at the cover with other big words: drawn for the screen only; the design is not touched and nothing is published. */
+export async function tryLead(user: UserPrincipal, itemId: string, lotId: string | null, input: { leadHe: string | null; leadEn: string | null }) {
+  ({ itemId, lotId } = await coverOwner(user.organizationId, itemId, lotId));
+  const subject = await designSubject(user.organizationId, itemId, lotId);
+  if (subject.houseId) assertHouse(user, subject.houseId);
+  const design = await findDesign(user.organizationId, itemId, lotId);
+  if (!design) throw notFound("העיצוב");
+  const stored = copyOf(design, subject);
+  const tried: ItemDesign = { ...design, copy: { ...stored, leadHe: input.leadHe, leadEn: input.leadEn, manual: [...new Set([...(stored.manual ?? []), "leadHe", "leadEn"])] } as unknown as ItemDesign["copy"] };
+  const parts = await renderParts(tried);
+  const branding = await brandingFor(parts.subject);
+  const [regular, wide] = await Promise.all([
+    renderCover({ plan: parts.plan, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 }),
+    renderCover({ plan: { ...parts.plan, profile: WIDE_PROFILE }, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 }),
+  ]);
+  await storage().putBuffer(tryKey(design.organizationId, design.id, false), regular.png, "image/png");
+  await storage().putBuffer(tryKey(design.organizationId, design.id, true), wide.png, "image/png");
+  const v = Date.now();
+  return { tried: { leadHe: input.leadHe, url: `/api/designs/${design.id}/image?kind=try&v=${v}`, wideUrl: `/api/designs/${design.id}/image?kind=try&variant=bidspirit&v=${v}` } };
+}
+
 export async function editDesign(user: UserPrincipal, itemId: string, lotId: string | null, input: DesignEdit) {
   // a lot of one book: the edit is made on the book's cover, the same picture
   ({ itemId, lotId } = await coverOwner(user.organizationId, itemId, lotId));
@@ -769,6 +795,7 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
   if (!subject.approved) throw new AppError("CONFLICT", "תמונת השער נוצרת רק אחרי אישור פרטי הספר");
   const settings = (await getAiSettings(user.organizationId)).pipeline.design;
   let design = await findDesign(user.organizationId, itemId, lotId);
+  if (input.action === "trylead") throw new AppError("VALIDATION", "זו תצוגה בלבד: tryLead");
   if (input.action === "create") {
     design ??= lotId ? await lotDesignFromBook(user.organizationId, itemId, lotId) : await upsertDesign(subject, { brief: null, copy: null, source: "AUTO" }, settings);
     if (!design) throw new AppError("CONFLICT", "אין תמונות מאומתות לעיצוב");

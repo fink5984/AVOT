@@ -5,7 +5,7 @@ import { notFound } from "@/server/errors";
 import { assertHouse } from "@/server/auth/houses";
 import { serveKey } from "@/server/services/asset-read";
 import { designCopyKey } from "@/server/services/design-thumbs";
-import { wideCoverOf, widePreviewKey } from "@/server/services/designs";
+import { tryKey, wideCoverOf, widePreviewKey } from "@/server/services/designs";
 import { log } from "@/server/log";
 
 export const runtime = "nodejs";
@@ -20,9 +20,10 @@ export const GET = route<Ctx>(async (req, { params }) => {
   const url = new URL(req.url);
   // ?variant=bidspirit: the wide picture that goes to Bidspirit
   const wantsWide = url.searchParams.get("variant") === "bidspirit";
-  const key = wantsWide ? (url.searchParams.get("kind") === "preview" ? (design.previewKey ? widePreviewKey(design.previewKey) : null) : (await wideCoverOf(design))?.key) : url.searchParams.get("kind") === "final" ? design.finalKey : design.previewKey;
+  const kind = url.searchParams.get("kind");
+  const key = kind === "try" ? tryKey(design.organizationId, design.id, wantsWide) : wantsWide ? (url.searchParams.get("kind") === "preview" ? (design.previewKey ? widePreviewKey(design.previewKey) : null) : (await wideCoverOf(design))?.key) : url.searchParams.get("kind") === "final" ? design.finalKey : design.previewKey;
   if (!key) throw notFound("התמונה");
-  if (url.searchParams.get("size") === "screen" && url.searchParams.get("download") !== "1") {
+  if (kind !== "try" && url.searchParams.get("size") === "screen" && url.searchParams.get("download") !== "1") {
     // without a light copy the full image is still shown, only more slowly
     const light = await designCopyKey(key, "screen").catch((err) => void log.warn("design screen copy not made", { key, err }));
     if (light) return serveKey(light, "image/webp");
