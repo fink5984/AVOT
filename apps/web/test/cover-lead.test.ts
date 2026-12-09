@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { rankLeads } from "@/server/ai/cover-lead";
-import { repeatsLine, verifyCopy } from "@/server/design/content";
+import { PROSE_WORDS, repeatsLine, verifyCopy, wordsSupported } from "@/server/design/content";
 import { emptyCopy } from "@/server/design/types";
 
 describe("the big words of a cover", () => {
@@ -12,6 +12,22 @@ describe("the big words of a cover", () => {
       { he: "הסכמה בכתב ידו", kind: "handwriting" },
     ]);
     expect(ranked.map((l) => l.he)).toEqual(["חתימת יד קדשו", "שורות בכתב ידו", "מכתב המלצה", "הסכמה בכתב ידו"]);
+  });
+
+  it("the AI's own score decides first, a second of the same kind waits for the other kinds", () => {
+    const ranked = rankLeads([
+      { he: "נמכר ב־100,000 דולר", kind: "price_or_record", score: 8 },
+      { he: "מהספרים היקרים ביותר", kind: "price_or_record", score: 8 },
+      { he: "ראשון, שאלוניקי רפ״ב", kind: "first_edition", score: 9 },
+      { he: "דף בודד", kind: "other", score: 6 },
+    ]);
+    expect(ranked.map((l) => l.he)).toEqual(["ראשון, שאלוניקי רפ״ב", "נמכר ב־100,000 דולר", "דף בודד", "מהספרים היקרים ביותר"]);
+  });
+
+  it("a prefix and a hyphen before a number do not make a stated fact unsupported", () => {
+    expect(wordsSupported("דף בודד מתוך מן הספרים העבריים היקרים ביותר ונמכר באזור ה100,000 דולר", "מהספרים העבריים היקרים ביותר", PROSE_WORDS)).toBe(true);
+    expect(wordsSupported("דף בודד מתוך מן הספרים העבריים היקרים ביותר ונמכר באזור ה100,000 דולר", "נמכר באזור ה-100,000 דולר", PROSE_WORDS)).toBe(true);
+    expect(wordsSupported("נמכר באזור ה100,000 דולר", "נמכר באזור 900,000 דולר", PROSE_WORDS)).toBe(false);
   });
 
   it("words that only say again another line of the cover are caught", () => {

@@ -74,9 +74,16 @@ export function wordsSupported(text: string, value: string, free: readonly strin
     for (let i = 1; i <= 3 && i < w.length - 1; i++) if (new RegExp(`^${PREFIX}$`).test(w.slice(0, i))) stems.add(stem(w.slice(i)));
   }
   const skip = new Set(free.map((w) => normalizeHebrew(w)));
-  const want = normalizeHebrew(value).split(" ").filter((w) => w && !STOP.has(w) && !skip.has(w));
+  // the word as it stands, and with each prefix that may be taken off it ("מהספרים" → "הספרים" → "ספרים")
+  const forms = (w: string) => {
+    const out = [w];
+    for (let i = 1; i <= 3 && i < w.length - 1; i++) if (new RegExp(`^${PREFIX}$`).test(w.slice(0, i))) out.push(w.slice(i));
+    return out;
+  };
+  // a lone letter left from "ה-100,000" is only the prefix
+  const want = normalizeHebrew(value).split(" ").filter((w) => w.length > 1 && !STOP.has(w) && !forms(w).some((f) => skip.has(f)));
   // a value made only of free words claims nothing
-  return (want.length > 0 || free.length > 0) && want.every((w) => stems.has(stem(w)) || stems.has(stem(w.replace(/^[והבל]/, ""))));
+  return (want.length > 0 || free.length > 0) && want.every((w) => stems.has(stem(w)) || forms(w).some((f) => stems.has(stem(f))) || stems.has(stem(w.replace(/^[והבל]/, ""))));
 }
 
 /* ───────────── years ───────────── */

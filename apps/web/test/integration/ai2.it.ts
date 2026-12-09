@@ -322,6 +322,17 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(led.leadOptions!.map((o) => o.he)).toEqual(["חתימת רבי עקיבא איגר"]); // the name repeats the title and the third is not in the text
     expect([led.leadHe, led.leadEn]).toEqual(["חתימת רבי עקיבא איגר", "Signature of Rabbi Akiva Eger"]);
     expect(await ensureLeads(done.id)).toBe("have");
+    // an editor adds a fact to the approved headline: the big words are asked for again, and the new fact leads
+    const before = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { catalogHeadline: true } });
+    await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: `${before.catalogHeadline} עותק נדיר עם השער המוזהב` } });
+    fake.leadAnswer = { leads: [{ he: "עותק נדיר עם השער המוזהב", en: "Rare copy with the gilded title page", quote: "עותק נדיר עם השער המוזהב", kind: "rarity", score: 9 }, { he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature", score: 7 }] };
+    expect(await ensureLeads(done.id)).toBe("made");
+    const renewed = (await designView(ctx.admin, item.id, null)).design!.copy;
+    expect(renewed.leadOptions!.map((o) => o.he)).toEqual(["עותק נדיר עם השער המוזהב", "חתימת רבי עקיבא איגר"]);
+    expect([renewed.leadHe, renewed.leadEn]).toEqual(["עותק נדיר עם השער המוזהב", "Rare copy with the gilded title page"]);
+    await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: before.catalogHeadline } });
+    fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature" }] };
+    expect(await ensureLeads(done.id)).toBe("made");
     const chosen = await editDesign(ctx.editor, item.id, null, { action: "copy", copy: { ...led, leadHe: "עותק מיוחד", leadEn: "A special copy" } });
     expect(chosen.design!.copy.manual).toEqual(expect.arrayContaining(["leadHe", "leadEn"]));
     expect(await ensureLeads(done.id, { force: true })).toBe("made");
