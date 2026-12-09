@@ -5,7 +5,7 @@
  * Nothing is sent to Bidspirit by this; each lot is updated by the automatic synchronization when its wide picture exists.
  *
  *   npx dotenv -e .env.local -- tsx --conditions=react-server scripts/design-wide-backfill.ts            (count only)
- *   npx dotenv -e .env.local -- tsx --conditions=react-server scripts/design-wide-backfill.ts apply
+ *   npx dotenv -e .env.local -- tsx --conditions=react-server scripts/design-wide-backfill.ts apply [how many]
  */
 import { db } from "../src/server/db";
 import { designsWithoutWide } from "../src/server/services/designs";
@@ -14,9 +14,11 @@ import { PRIORITY } from "../src/server/jobs/lanes";
 
 async function main() {
   const apply = process.argv[2] === "apply";
+  // "apply 1": only the first design (to see the server's answer before the rest)
+  const limit = Number(process.argv[3]) || Infinity;
   for (const org of await db.organization.findMany({ select: { id: true, name: true } })) {
-    const ids = await designsWithoutWide(org.id);
-    console.log(`${org.name}: ${ids.length} covers without a wide picture`);
+    const ids = (await designsWithoutWide(org.id)).slice(0, limit);
+    console.log(`${org.name}: ${ids.length} covers ${apply ? "to queue" : "without a wide picture"}`);
     if (!apply) continue;
     for (const designId of ids) {
       // the final image stays published until the new one is ready: only the fingerprint is cleared
