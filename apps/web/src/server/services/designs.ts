@@ -17,7 +17,7 @@ import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
 import { isLotTextApproved } from "./lot-approval-state";
-import { badgeSupported, contentHashOf, verifyCopy, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
+import { badgeSupported, contentHashOf, manualAfterEdit, verifyCopy, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
 import { designCopySchema, MAGNIFIER_SHAPES, type BadgeCode, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
@@ -705,7 +705,9 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
     const before = copyOf(design, subject);
     const quotes = Object.fromEntries(Object.entries(input.copy.quotes).filter(([k]) => (before as unknown as Record<string, unknown>)[k] === (input.copy as unknown as Record<string, unknown>)[k]));
     const captions = Object.fromEntries(Object.entries(input.copy.captions).map(([k, c]) => [k, before.captions[k]?.he === c.he ? c : { ...c, quote: null }]));
-    await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions }), planSource: "MANUAL", ...changed } });
+    // the fields this save changed are the person's own words: they are shown as written (the server decides, never the screen)
+    const manual = manualAfterEdit(before, input.copy);
+    await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions, manual }), planSource: "MANUAL", ...changed } });
   } else if (input.action === "reset") {
     if (!design.aiPlan) throw new AppError("CONFLICT", "אין הצעת AI לעיצוב הזה");
     const state = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { designCopy: true } });

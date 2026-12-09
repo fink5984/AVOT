@@ -482,9 +482,12 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
 
     const copy = { ...view.design!.copy, hookHe: "נדיר ביותר!", badges: ["RARE" as const] };
     const edited = await editDesign(ctx.editor, item.id, null, { action: "copy", copy });
-    expect(edited.design!.verified.hookHe).toBeNull();
-    expect(edited.design!.verified.badges).toEqual([]);
-    expect(edited.design!.issues.length).toBeGreaterThan(0);
+    // what a person writes by hand is shown as written (the person vouches for it), and remembered as theirs
+    expect(edited.design!.verified.hookHe).toBe("נדיר ביותר!");
+    expect(edited.design!.verified.badges).toEqual(["RARE"]);
+    expect(edited.design!.copy.manual).toEqual(expect.arrayContaining(["hookHe", "badges"]));
+    // a field the person did not touch is still checked against the approved text
+    expect(edited.design!.copy.manual).not.toContain("titleHe");
     const varied = await editDesign(ctx.editor, item.id, null, { action: "variation", family: "dark" });
     expect(varied.design!.plan!.family).toBe("dark");
     // another variation moves to the director's other composition: a different number of pictures

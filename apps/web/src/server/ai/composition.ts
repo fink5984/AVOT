@@ -361,7 +361,7 @@ export const compositionZ = z.object({
     reason: ns,
     mainImages: list,
     magnify: z.array(z.object({ key: z.string(), shape: z.enum(MAGNIFIER_SHAPES), captionHe: ns, captionEn: ns, quote: ns })).default([]),
-    copy: designCopySchema.omit({ captions: true, quotes: true }).extend({ quotes: z.record(z.string(), z.string().nullable()).default({}) }),
+    copy: designCopySchema.omit({ captions: true, quotes: true, manual: true }).extend({ quotes: z.record(z.string(), z.string().nullable()).default({}) }),
   }),
 });
 export type Composition = z.infer<typeof compositionZ>;

@@ -401,7 +401,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
             <details className="rounded-md border border-rule">
               <summary className="cursor-pointer px-3 py-2 text-[13px] font-medium">טקסטים</summary>
               <div className="space-y-3 border-t border-rule p-3">
-                <p className="text-[12px] text-muted">מוצג רק מה שמופיע בכותרת ובתיאור הקטלוגי. טקסט שאינו נתמך בתוכן יושמט מהתמונה.</p>
+                <p className="text-[12px] text-muted">מה שתכתבו או תשנו כאן יוצג בתמונה בדיוק כפי שנכתב. הצעות של ה-AI שאינן מופיעות בכותרת ובתיאור הקטלוגי המאושרים יושמטו. שדה שמרוקנים חוזר להיות לפי הכותרת והתיאור.</p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {TEXT_FIELDS.map(([k, v]) => (
                     <Labeled key={k} label={v}>

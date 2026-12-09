@@ -179,9 +179,39 @@ export interface CatalogText {
   bookTitle?: string | null;
 }
 
+/** the fields of a copy a person can write by hand (the rest is composed) */
+export const MANUAL_FIELDS = ["titleHe", "subtitleHe", "titleEn", "subtitleEn", "authorHe", "placeHe", "placeEn", "yearHe", "yearEn", "hookHe", "hookEn", "aboutHe", "badges", "points", "captions"] as const;
+
+/** Which fields a person changed from `before` to `after`: they become (or stop being) hand-written. */
+export function manualAfterEdit(before: DesignCopy, after: DesignCopy): string[] {
+  const manual = new Set(before.manual ?? []);
+  const record = (c: DesignCopy) => c as unknown as Record<string, unknown>;
+  for (const f of MANUAL_FIELDS) {
+    const a = JSON.stringify(record(before)[f] ?? null);
+    const b = JSON.stringify(record(after)[f] ?? null);
+    if (a === b) continue;
+    const empty = record(after)[f] == null || record(after)[f] === "" || (Array.isArray(record(after)[f]) && (record(after)[f] as unknown[]).length === 0) || (typeof record(after)[f] === "object" && !Array.isArray(record(after)[f]) && Object.keys(record(after)[f] as object).length === 0);
+    if (empty) manual.delete(f);
+    else manual.add(f);
+  }
+  return [...manual];
+}
+
+/** A copy made again by the AI keeps the fields a person wrote by hand. */
+export function keepManual(previous: DesignCopy | null, next: DesignCopy): DesignCopy {
+  const manual = previous?.manual ?? [];
+  if (!previous || !manual.length) return next;
+  const out = { ...next, manual } as unknown as Record<string, unknown>;
+  for (const f of manual) out[f] = (previous as unknown as Record<string, unknown>)[f];
+  return out as unknown as DesignCopy;
+}
+
 export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   const parsed = designCopySchema.safeParse(raw);
   const source = parsed.success ? parsed.data : emptyCopy("");
+  // what a person wrote by hand is shown as written: the person vouches for it
+  const manual = new Set(source.manual ?? []);
+  const byHand = (field: string) => manual.has(field);
   const headline = text.headline ?? "";
   const full = `${headline}\n${text.description ?? ""}`;
   const quoteOk = (field: string) => {
@@ -198,7 +228,7 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   const copy: DesignCopy = { ...source, captions: {}, badges: [], quotes: {} };
 
   // title: a phrase of the approved text; else the book's name if the text has it; else the headline's opening words
-  if (source.titleHe && (containsPhrase(full, source.titleHe) || source.titleHe === text.bookTitle && nameInText(full, text.bookTitle))) copy.titleHe = source.titleHe;
+  if (source.titleHe && (byHand("titleHe") || containsPhrase(full, source.titleHe) || source.titleHe === text.bookTitle && nameInText(full, text.bookTitle))) copy.titleHe = source.titleHe;
   else {
     const fallback = nameInText(full, text.bookTitle) ? text.bookTitle : firstWords(headline || text.description, 5);
     if (source.titleHe) {
@@ -208,11 +238,12 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     copy.titleHe = fallback;
   }
   const titleKept = copy.titleHe === source.titleHe;
-  copy.titleEn = titleKept ? source.titleEn : null;
-  if (!titleKept && source.titleEn) drop("titleEn", source.titleEn, "תעתיק של שם שהוחלף", false);
+  copy.titleEn = titleKept || byHand("titleEn") ? source.titleEn : null;
+  if (!titleKept && !byHand("titleEn") && source.titleEn) drop("titleEn", source.titleEn, "תעתיק של שם שהוחלף", false);
 
   const anchored = (field: "authorHe" | "placeHe" | "subtitleHe", value: string | null) => {
     if (!value) return null;
+    if (byHand(field)) return value;
     if (!containsPhrase(full, value)) return drop(field, value, "אינו מופיע בכותרת ובתיאור המאושרים");
     // the sentence it was read from changed and the headline does not state it: it may no longer be meant this way
     if (source.quotes[field] && !quoteOk(field) && !containsPhrase(headline, value)) return drop(field, value, "המשפט שעליו התבסס השתנה");
@@ -222,14 +253,15 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   copy.authorHe = anchored("authorHe", source.authorHe);
   copy.placeHe = anchored("placeHe", source.placeHe);
   copy.subtitleHe = anchored("subtitleHe", source.subtitleHe);
-  copy.subtitleEn = copy.subtitleHe === source.subtitleHe && source.subtitleHe ? source.subtitleEn : null;
-  copy.placeEn = copy.placeHe && copy.placeHe === source.placeHe ? source.placeEn : null;
+  copy.subtitleEn = byHand("subtitleEn") || (copy.subtitleHe === source.subtitleHe && source.subtitleHe) ? source.subtitleEn : null;
+  copy.placeEn = byHand("placeEn") || (copy.placeHe && copy.placeHe === source.placeHe) ? source.placeEn : null;
 
   // years: the same year must still be stated, unambiguously
   const conflict = yearConflict(headline, text.description ?? "");
   const stated = yearsIn(full);
   const yearValue = (field: "yearHe" | "yearEn", value: string | null) => {
     if (!value) return null;
+    if (byHand(field)) return value;
     if (conflict) return drop(field, value, "בכותרת ובתיאור מופיעות שנים סותרות");
     const mine = yearsIn(value);
     const found = mine.length ? stated.some((s) => mine.some((m) => sameYear(s, m))) : containsPhrase(full, value);
@@ -240,11 +272,11 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     return value;
   };
   // the Hebrew year alone: a civil year written beside it in brackets belongs to the English line
-  const hebrewYear = source.yearHe?.replace(/\s*[[(]\s*\d{4}\s*[\])]\s*/g, " ").trim() || null;
+  const hebrewYear = byHand("yearHe") ? source.yearHe : source.yearHe?.replace(/\s*[[(]\s*\d{4}\s*[\])]\s*/g, " ").trim() || null;
   copy.yearHe = yearValue("yearHe", hebrewYear);
   // the civil year must agree with the Hebrew one shown
   copy.yearEn = yearValue("yearEn", source.yearEn);
-  if (source.yearHe && !copy.yearHe && copy.yearEn) {
+  if (source.yearHe && !copy.yearHe && copy.yearEn && !byHand("yearEn")) {
     const he = yearsIn(source.yearHe);
     if (he.length && yearsIn(copy.yearEn).some((y) => he.some((h) => sameYear(h, y)))) copy.yearEn = drop("yearEn", copy.yearEn, "שייכת לשנה העברית שהוסרה");
   }
@@ -254,14 +286,14 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     const years = yearsIn(source.hookHe);
     const yearsFine = years.every((y) => !conflict && stated.some((s) => sameYear(s, y)));
     // the words themselves must be in the catalog text: a quote alone could be left over from an earlier line
-    if (yearsFine && wordsSupported(full, source.hookHe, KICKER_WORDS)) {
+    if (byHand("hookHe") || (yearsFine && wordsSupported(full, source.hookHe, KICKER_WORDS))) {
       copy.hookHe = source.hookHe;
       if (source.quotes.hookHe) copy.quotes.hookHe = source.quotes.hookHe;
     } else {
       copy.hookHe = drop("hookHe", source.hookHe, "אינו נתמך בתיאור המאושר");
     }
   }
-  copy.hookEn = copy.hookHe && copy.hookHe === source.hookHe ? source.hookEn : null;
+  copy.hookEn = byHand("hookEn") || (copy.hookHe && copy.hookHe === source.hookHe) ? source.hookEn : null;
   if (copy.titleHe === source.titleHe && source.quotes.titleHe) copy.quotes.titleHe = source.quotes.titleHe;
 
   // background text and facts: every word in the catalog text, every year stated (in the passage it came from, so a
@@ -271,7 +303,8 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
     return yearsIn(value).every((y) => there.some((s) => sameYear(s, y)));
   };
   copy.aboutHe = null;
-  if (source.aboutHe) {
+  if (source.aboutHe && byHand("aboutHe")) copy.aboutHe = source.aboutHe;
+  else if (source.aboutHe) {
     // sentence by sentence: one sentence that says more than the description does not take the rest with it
     const kept = source.aboutHe.split(/(?<=[.!?])\s+/).filter((sentence) => {
       const fine = wordsSupported(full, sentence, PROSE_WORDS) && yearsStated(sentence, full);
@@ -282,13 +315,17 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   }
   copy.points = [];
   for (const point of source.points) {
+    if (byHand("points")) {
+      copy.points.push(point);
+      continue;
+    }
     const passageThere = !point.quote || passageIn(full, point.quote);
     if (passageThere && wordsSupported(full, point.he) && yearsStated(point.he, point.quote ?? full)) copy.points.push(point);
     else drop("points", point.he, "הפרט אינו נתמך בתיאור המאושר");
   }
 
   for (const b of source.badges) {
-    if (badgeSupported(b, full)) copy.badges.push(b);
+    if (byHand("badges") || badgeSupported(b, full)) copy.badges.push(b);
     else drop("badge", b, "התיאור המאושר אינו קובע זאת");
   }
   // several works in one volume: said only when the text says they are bound together, and counted from the list
@@ -302,6 +339,10 @@ export function verifyCopy(raw: unknown, text: CatalogText): VerifiedCopy {
   copy.badges.sort((a, b) => BADGE_PRIORITY.indexOf(a) - BADGE_PRIORITY.indexOf(b));
 
   for (const [key, c] of Object.entries(source.captions)) {
+    if (byHand("captions")) {
+      copy.captions[key] = c;
+      continue;
+    }
     const quoteStill = !c.quote || normalizeHebrew(full).includes(normalizeHebrew(c.quote));
     if (wordsSupported(full, c.he, CAPTION_WORDS) && quoteStill) copy.captions[key] = c;
     else if (wordsSupported(headline, c.he, CAPTION_WORDS)) copy.captions[key] = { ...c, quote: null };

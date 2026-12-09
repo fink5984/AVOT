@@ -49,6 +49,8 @@ export const designCopySchema = z.object({
   badges: z.array(z.enum(BADGE_CODES)).max(4).default([]),
   /** verbatim passages of the catalog text each value was taken from */
   quotes: z.record(z.string(), z.string().max(400)).default({}),
+  /** the fields a person wrote or changed by hand: shown as written, not checked against the catalog text (it is the person who vouches for them) */
+  manual: z.array(z.string()).max(30).optional(),
   /** caption under a close-up, by crop key / crop id */
   captions: z.record(z.string(), z.object({ he: z.string().max(120), en: z.string().max(120).nullable().default(null), quote: z.string().max(400).nullable().default(null) })).default({}),
 });

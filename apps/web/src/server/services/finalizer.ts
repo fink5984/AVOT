@@ -8,7 +8,7 @@ import { JobDeferred } from "../jobs/queue";
 import { focusedCall } from "../ai/focused-call";
 import { tagApprovedBook } from "../bidspirit/tag-choice";
 import { getAiSettings, type ResolvedAiSettings } from "../ai/settings";
-import { badgeSupported, contentHashOf, verifyCopy, wordsSupported, yearsIn, sameYear, type VerifiedCopy } from "../design/content";
+import { badgeSupported, contentHashOf, keepManual, verifyCopy, wordsSupported, yearsIn, sameYear, type VerifiedCopy } from "../design/content";
 import { BADGE_CODES, designCopySchema, emptyCopy, type DesignCopy } from "../design/types";
 import { designSubject, enqueueRender, findDesign, lotDesignFromBook, renderPreview, wantsDesign } from "./designs";
 import { composeApprovedCover } from "./art-direction";
@@ -86,7 +86,7 @@ export const FINALIZE_SCHEMA = obj({
 });
 
 export const finalizeAnswerZ = z.object({
-  copy: designCopySchema.omit({ captions: true, quotes: true }).extend({ quotes: z.record(z.string(), z.string().nullable()).default({}) }),
+  copy: designCopySchema.omit({ captions: true, quotes: true, manual: true }).extend({ quotes: z.record(z.string(), z.string().nullable()).default({}) }),
   captions: z.array(z.object({ key: z.string(), he: z.string().nullable(), en: z.string().nullable(), quote: z.string().nullable() })).default([]),
   valuationAffected: z.boolean().default(false),
   notes: z.array(z.string()).default([]),
@@ -237,7 +237,9 @@ export async function finalizeItem(organizationId: string, itemId: string, userI
       // something to look at while the final picture is rendered (and if it cannot be)
       if (design) await renderPreview(design.id).catch((err) => log.warn("cover preview failed", { itemId, err }));
     } else if (design && safeCopy) {
-      await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(safeCopy), updatedAt: new Date() } });
+      // what a person wrote by hand on the cover stays, whatever the new check says
+      const kept = keepManual(designCopySchema.safeParse(design.copy).data ?? null, safeCopy);
+      await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(kept), updatedAt: new Date() } });
     }
     if (design) await enqueueRender(organizationId, design.id, userId);
     else designNote = "לא נוצר עיצוב לפי מדיניות העיצוב";
