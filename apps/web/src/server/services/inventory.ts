@@ -235,6 +235,8 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
   /** "גרסאות הספר": what the saved version says this change was (default: from `source`) */
   versionSource?: VersionSource;
   versionMeta?: Record<string, unknown>;
+  /** a consignor change for every book of a combined lot at once (the caller checked that the whole lot is in the batch) */
+  wholeLotMoves?: boolean;
 } = {}) {
   const item = await getItemOrThrow(user.organizationId, id);
   if (opts.expectedVersion !== undefined && opts.expectedVersion !== item.detailsVersion) {
@@ -305,7 +307,7 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
     const activeMember = await tx.lotMember.findFirst({ where: { inventoryItemId: id, isActive: true, removedAt: null }, include: { lot: true } });
     const active = activeMember?.lot ?? null;
     const lotBooks = active ? await tx.lotMember.count({ where: { lotId: active.id, removedAt: null } }) : 0;
-    if (input.consignorId && input.consignorId !== item.consignorId && lotBooks > 1) {
+    if (input.consignorId && input.consignorId !== item.consignorId && lotBooks > 1 && !opts.wholeLotMoves) {
       throw new AppError("CONFLICT", `הספר נמצא בלוט משולב (פריט ${active!.lotNumber}) וכל הספרים בלוט משולב חייבים להשתייך לאותו מפקיד. פרקו את הלוט או הסירו את הספר ממנו לפני שינוי המפקיד.`);
     }
     // an ordinary lot follows the book's details; a combined lot has its own shared title and text (never copied from one book)

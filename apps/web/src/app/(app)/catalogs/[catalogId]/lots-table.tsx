@@ -6,7 +6,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from "@dnd-kit/utilities";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRightLeft, Ban, GripVertical, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Ban, GripVertical, UserRound, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
 import { LOT_STATUSES, PHOTO_CATEGORIES, type CommercialStatus, type ItemReviewStatus, type LotStatus, type PhotoCategory } from "@avot/shared";
 import type { LotReview } from "@/server/services/lots";
 import { Button, ButtonLink, IconButton } from "@/components/ui/button";
@@ -24,6 +24,7 @@ import { AddFromInventoryDialog } from "@/components/inventory/add-from-inventor
 import { QuickBookDialog } from "@/components/consignors/quick-book-dialog";
 import { ConsignorPickDialog } from "@/components/consignors/consignor-pick-dialog";
 import { MergeLotsDialog } from "./merge-lots-dialog";
+import { BulkConsignorDialog } from "@/components/consignors/bulk-consignor-dialog";
 import { AiAnalyzeButton, type AiButtonState } from "@/components/ai/ai-button";
 import { fmt, t } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
@@ -151,6 +152,7 @@ export function LotsTable({
   const [removeIds, setRemoveIds] = useState<string[] | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [consignorFor, setConsignorFor] = useState<string[] | null>(null);
   const [aiLot, setAiLot] = useState<LotRow | null>(null);
   /** "נמכר": the buyer and the hammer price are recorded together with the sale */
   const [saleFor, setSaleFor] = useState<LotRow | null>(null);
@@ -641,6 +643,11 @@ export function LotsTable({
               איחוד ללוט
             </Button>
           )}
+          {perms.edit && (
+            <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<UserRound />} onClick={() => setConsignorFor(lots.filter((l) => selected.has(l.id)).flatMap((l) => l.books.map((b) => b.itemId)))} data-testid="bulk-consignor">
+              שיוך למפקיד
+            </Button>
+          )}
           {perms.edit && otherCatalogs.length > 0 && (
             <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<ArrowRightLeft />} onClick={() => setMoveIds([...selected])}>
               העברה לקטלוג אחר
@@ -705,6 +712,7 @@ export function LotsTable({
       />
       <LotFormDialog open={formOpen} onClose={() => setFormOpen(false)} catalogId={catalogId} />
       {editLot && <LotFormDialog open onClose={() => setEditLot(null)} catalogId={catalogId} initial={editLot} />}
+      <BulkConsignorDialog itemIds={consignorFor} onClose={() => setConsignorFor(null)} onDone={() => setSelected(new Set())} />
       <MoveLotsDialog ids={moveIds} onClose={() => setMoveIds(null)} catalogs={otherCatalogs} onDone={() => setSelected(new Set())} />
     </PageBody>
   );

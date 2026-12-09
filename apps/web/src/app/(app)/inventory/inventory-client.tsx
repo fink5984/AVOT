@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BookPlus, BookUp, Camera, FileUp, Gavel, Library, Loader2, MapPin, MoreHorizontal, Plus, Printer, Tag, Trash2, X } from "lucide-react";
+import { BookPlus, BookUp, Camera, FileUp, Gavel, Library, Loader2, MapPin, MoreHorizontal, Plus, Printer, Tag, Trash2, UserRound, X } from "lucide-react";
+import { BulkConsignorDialog } from "@/components/consignors/bulk-consignor-dialog";
 import type { AiAnalysisStatus, CommercialStatus, ItemReviewStatus, LotStatus, PhysicalStatus } from "@avot/shared";
 import { Button, IconButton } from "@/components/ui/button";
 import { CommercialStatusBadge, PhotoStatusBadge, PhysicalStatusBadge, ReviewStatusBadge } from "@/components/ui/badge";
@@ -250,6 +251,7 @@ export function InventoryTable({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [assignFor, setAssignFor] = useState<InventoryRowDto[] | null>(null);
   const [locationFor, setLocationFor] = useState<InventoryRowDto[] | null>(null);
+  const [consignorFor, setConsignorFor] = useState<string[] | null>(null);
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 
   // rows from the server replace the optimistic ones whenever the list is reloaded
@@ -462,6 +464,11 @@ export function InventoryTable({
               לא ניתן לשייך לקטלוג: {chosen.filter((c) => c.photoGate).length === 1 ? `${chosen.find((c) => c.photoGate)!.inventoryNumber} טרם הושלם צילומו` : `${chosen.filter((c) => c.photoGate).length} ספרים טרם הושלם צילומם`}. הסירו אותם מהבחירה.
             </span>
           )}
+          {perms.edit && perms.consignors && (
+            <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<UserRound />} onClick={() => setConsignorFor(chosen.map((c) => c.id))} data-testid="bulk-consignor">
+              שיוך למפקיד
+            </Button>
+          )}
           {perms.relocate && (
             <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<MapPin />} onClick={() => setLocationFor(chosen)}>
               שינוי מיקום
@@ -495,6 +502,7 @@ export function InventoryTable({
         />
       )}
       {locationFor && <LocationDialog open onClose={() => setLocationFor(null)} items={asItems(locationFor)} onDone={() => setSelected(new Set())} />}
+      <BulkConsignorDialog itemIds={consignorFor} onClose={() => setConsignorFor(null)} onDone={() => setSelected(new Set())} />
       {deleteIds && <DeleteDialog kind="books" open ids={deleteIds} onClose={() => setDeleteIds(null)} onDone={() => setSelected(new Set())} />}
     </>
   );
