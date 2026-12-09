@@ -11,7 +11,7 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
 import { getLotForUser } from "../services/lots";
-import { environmentOf, isVerified, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
+import { environmentOf, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
@@ -116,7 +116,7 @@ export const isPending = (row: ExternalLot | undefined, hash: string) => !row ||
  * Uploaded items whose lot was removed, moved to another catalog or merged away. A lot that ended because it was sold
  * or not sold is the result of the sale, not a removal, and stays.
  */
-export async function goneLots(saleId: string, catalogId: string, rows: ExternalLot[], canDelete = false): Promise<ExternalLot[]> {
+export async function goneLots(saleId: string, catalogId: string, rows: ExternalLot[], canDelete = true): Promise<ExternalLot[]> {
   const uploaded = rows.filter((r) => r.saleId === saleId && r.externalId);
   if (!uploaded.length) return [];
   const lots = await db.lot.findMany({ where: { id: { in: uploaded.map((r) => r.lotId) } }, select: { id: true, catalogId: true, assignmentStatus: true, commercialStatus: true, mergedIntoLotId: true } });
@@ -130,10 +130,10 @@ export async function goneLots(saleId: string, catalogId: string, rows: External
 }
 
 /**
- * The books went on to another lot - combined with others, or moved to another catalog: the item is deleted. A lot that
- * was only taken out of the catalog is hidden, and comes back as it was.
+ * What is in the catalog in AVOT is what is on the platform: a lot that left the catalog - combined, moved to another
+ * catalog, withdrawn or removed - is deleted there. Only when the platform refuses (an item with bids) is it hidden.
  */
-const leftForGood = (lot: { catalogId: string; mergedIntoLotId: string | null } | undefined, catalogId: string) => !!lot && (!!lot.mergedIntoLotId || lot.catalogId !== catalogId);
+const leftForGood = (_lot: { catalogId: string; mergedIntoLotId: string | null } | undefined, _catalogId: string) => true;
 
 /**
  * The data is read again until nothing changed while reading it, so one frozen version is never a mix of two. Only the
@@ -349,7 +349,7 @@ async function forgetItem(row: ExternalLot) {
  */
 async function removeItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
   const row = await db.externalLot.findUniqueOrThrow({ where: { id: item.externalLotId } });
-  const canDelete = isVerified(run.sale.connection, "deleteLot");
+  const canDelete = true;
   const [still] = await goneLots(run.saleId, run.sale.catalogId, [row], canDelete);
   const remote = still ? await platform.getLot(run.sale.externalId, row.externalId!, row.externalIndex ?? undefined) : null;
   const lot = still ? await db.lot.findUnique({ where: { id: row.lotId }, select: { catalogId: true, mergedIntoLotId: true } }) : null;

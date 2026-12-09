@@ -649,7 +649,9 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     expect(JSON.stringify(dto)).not.toContain("s3cret-password");
     expect(JSON.stringify(dto)).not.toContain("bsk_secret_token");
     expect(dto).toMatchObject({ hasPassword: true, hasToken: true, writesEnabled: false });
-    expect(dto.blockers.join(" ")).toContain("לא אומתו");
+    // writing is still off until a person turns it on; no live test is needed to sync once it is
+    expect(dto.blockers.join(" ")).toContain("כתיבה");
+    expect(dto.blockers.join(" ")).not.toContain("לא אומתו");
     const row = (await connectionOfHouse(s.org.house.id))!;
     expect(row.secretsEnc).not.toContain("s3cret");
     await expect(setWrites(s.org.admin, s.org.house.id, { enabled: true, confirm: "wrong" })).rejects.toMatchObject({ code: "VALIDATION" });
@@ -790,13 +792,15 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteSale(s).lots).toHaveLength(1);
   });
 
-  it("a lot that was only taken out of the catalog is hidden, not deleted", async () => {
+  it("a lot that was taken out of the catalog is deleted from the platform: what is in the catalog is what is there", async () => {
     const s = await automatic("bs-auto-out", 2);
     await auto(s.catalog.id);
     await setLotCommercialStatus(s.org.admin, s.lots[1]!.lotId, { status: "WITHDRAWN" });
     await auto(s.catalog.id);
-    expect(remoteSale(s).lots).toHaveLength(2);
+    expect(remoteSale(s).lots).toHaveLength(1);
     expect(shown(s)).toEqual([["1", "כותרת: ספר 1"]]);
+    // and nothing keeps trying: the next round has nothing to do
+    expect(await auto(s.catalog.id)).toBeNull();
   });
 
   it("the first lot dragged to the end renumbers everything with one move, and nothing is refused", async () => {

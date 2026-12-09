@@ -185,18 +185,6 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
                 </Button>
               </div>
             )}
-            <div>
-              <p className="mb-1.5 text-[12.5px] text-muted">פעולות שאומתו בניסוי חי מול השרת הזה (בלי זה אין סנכרון קטלוג):</p>
-              <ul className="flex flex-wrap gap-1.5">
-                {c.operations.map((o) => (
-                  <li key={o.op}>
-                    <Badge tone={o.verified ? "green" : "neutral"}>
-                      {o.label}: {o.verified ? "אומת" : "לא אומת"}
-                    </Badge>
-                  </li>
-                ))}
-              </ul>
-            </div>
           </div>
         )}
 
@@ -317,7 +305,7 @@ interface SmokeResult {
 
 /**
  * "ניסוי חי מבוקר": first reading only; writing creates two clearly marked test lots in an unpublished sale and records
- * which operations really worked. Without that record the catalog is never sent to a real server.
+ * which operations really worked. Optional: syncing does not depend on it.
  */
 function SmokeTest({ url, connection, onDone }: { url: string; connection: ConnectionDto; onDone: () => void }) {
   const toast = useToast();
@@ -353,7 +341,7 @@ function SmokeTest({ url, connection, onDone }: { url: string; connection: Conne
 
   return (
     <details className="rounded-lg border border-rule p-4" data-testid="smoke-test">
-      <summary className="cursor-pointer text-[13.5px] font-semibold">ניסוי חי מבוקר</summary>
+      <summary className="cursor-pointer text-[13.5px] font-semibold">ניסוי חי מבוקר (אופציונלי: לא נדרש כדי לסנכרן)</summary>
       <div className="mt-3 space-y-4 text-[13px]">
         <p className="leading-relaxed text-muted">
           {mock ? "בסימולציה זהו תרגול בלבד, והוא אינו מאמת דבר מול ביטספיריט." : "שלב 1 קורא בלבד. שלב 2 יוצר שני פריטי ניסיון מסומנים במכירה לא מפורסמת, ובסופו מוחק אותם."}

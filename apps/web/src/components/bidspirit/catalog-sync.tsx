@@ -144,7 +144,7 @@ export function CatalogSync({ initial, canManageConnection }: { initial: Catalog
               void act("auto", async () => (await api(`${base}/auto`, { method: "POST", json: { on } }), await refresh()));
             }}
           />
-          <p className="text-[12.5px] text-muted">כל פריט שאושר עולה לבד, וכל שינוי מתעדכן תוך כדקה. פריט שיצא מהקטלוג מוסתר בביטספיריט, לא נמחק.</p>
+          <p className="text-[12.5px] text-muted">כל פריט שאושר עולה לבד, וכל שינוי מתעדכן תוך כדקה. פריט שיצא מהקטלוג, או עבר לקטלוג אחר, נמחק מביטספיריט (פריט שיש עליו הצעות לא ניתן למחיקה ויוסתר).</p>
           {link.autoPaused && (
             <p className="text-[13px] text-warn" role="status">
               הסנכרון האוטומטי מושהה: {link.autoPaused}
@@ -283,7 +283,7 @@ function LastRun({ run, removed }: { run: RunSummary; removed: CatalogSyncOvervi
     s?.missingRemote?.length && `פריטים שחסרים בביטספיריט: ${s.missingRemote.join(", ")}`,
     s?.foreignRemote?.length && `פריטים במכירה שלא מאבות: ${s.foreignRemote.join(", ")}`,
     s?.duplicateNumbers?.length && `מספרים כפולים בביטספיריט: ${s.duplicateNumbers.join(", ")}`,
-    removed.length && `פריטים שהוסרו מהקטלוג באבות ועדיין נמצאים בביטספיריט (לא נמחקים אוטומטית): ${removed.map((r) => r.number).join(", ")}`,
+    removed.length && `פריטים שהוסרו מהקטלוג באבות וממתינים להימחק מביטספיריט: ${removed.map((r) => r.number).join(", ")}`,
   ].filter(Boolean) as string[];
   return (
     <div className="text-[13px] text-muted" data-testid="last-run">
