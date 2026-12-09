@@ -15,6 +15,7 @@ import { setLotApproval } from "@/server/services/lot-approval";
 import { dissolveLot, mergeLots, removeBookFromLot } from "@/server/services/lot-members";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { moveLotToCatalog, updateLot } from "@/server/services/lots";
+import { moveLotInCatalog } from "@/server/services/lot-order";
 import { setLotAssetHidden, softDeleteAssets } from "@/server/services/assets";
 import { effectiveLotGallery } from "@/server/services/gallery";
 import { renderFinal } from "@/server/services/designs";
@@ -796,6 +797,26 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     await auto(s.catalog.id);
     expect(remoteSale(s).lots).toHaveLength(2);
     expect(shown(s)).toEqual([["1", "כותרת: ספר 1"]]);
+  });
+
+  it("the first lot dragged to the end renumbers everything with one move, and nothing is refused", async () => {
+    const s = await automatic("bs-auto-drag", 6);
+    await auto(s.catalog.id);
+    const before = shown(s).map(([n]) => n);
+    expect(before).toEqual(["1", "2", "3", "4", "5", "6"]);
+    await moveLotInCatalog(s.org.admin, s.catalog.id, s.lots[0]!.lotId, 6, 1);
+    const run = (await auto(s.catalog.id))!;
+    expect(run.status).toBe("SUCCEEDED");
+    // the lot that was first is now last, and every number is held by exactly one item
+    expect(shown(s)).toEqual([
+      ["1", "כותרת: ספר 2"],
+      ["2", "כותרת: ספר 3"],
+      ["3", "כותרת: ספר 4"],
+      ["4", "כותרת: ספר 5"],
+      ["5", "כותרת: ספר 6"],
+      ["6", "כותרת: ספר 1"],
+    ]);
+    expect(remoteSale(s).lots).toHaveLength(6);
   });
 
   it("a sold or unsold lot is the result of the sale and stays as it is", async () => {

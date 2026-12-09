@@ -1,9 +1,12 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRightLeft, Ban, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Ban, GripVertical, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
 import { LOT_STATUSES, PHOTO_CATEGORIES, type CommercialStatus, type ItemReviewStatus, type LotStatus, type PhotoCategory } from "@avot/shared";
 import type { LotReview } from "@/server/services/lots";
 import { Button, ButtonLink, IconButton } from "@/components/ui/button";
@@ -26,6 +29,7 @@ import { fmt, t } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { matchesTokens } from "@/lib/search-text";
+import { applyMove } from "@/lib/lot-order";
 import { useRememberedState } from "@/lib/nav-memory";
 import { OpenNotesBadge } from "@/components/review-notes/open-notes-badge";
 import { ConsignorChangeBadge } from "@/components/consignor-changes/pending-badge";
@@ -99,7 +103,7 @@ function ReviewCell({ review }: { review: LotReview }) {
 export function LotsTable({
   catalogId,
   catalogLabel,
-  lots,
+  lots: lotsFromServer,
   initialStatus,
   otherCatalogs,
   perms,
@@ -113,6 +117,20 @@ export function LotsTable({
 }) {
   const router = useRouter();
   const toast = useToast();
+  // the lots as the screen shows them: a drag changes the numbers at once, the server follows (see commitMove)
+  const [lots, setLots] = useState(lotsFromServer);
+  const lotsRef = useRef(lots);
+  const saving = useRef(0);
+  const failed = useRef(false);
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    // fresh data from the server replaces ours only when nothing of ours is still on its way
+    if (saving.current === 0) {
+      lotsRef.current = lotsFromServer;
+      setLots(lotsFromServer);
+    }
+  }, [lotsFromServer]);
+  const [dragging, setDragging] = useState(false);
   // the screen state of this list is remembered for a return from a lot (see lib/nav-memory.ts); a new entry from the menu starts clean
   const [q, setQ] = useRememberedState("q", "");
   const [status, setStatus] = useRememberedState("status", initialStatus);
@@ -138,6 +156,39 @@ export function LotsTable({
   const [saleFor, setSaleFor] = useState<LotRow | null>(null);
   const quickRef = useRef<HTMLInputElement>(null);
 
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+
+  /**
+   * A lot dropped on another place. The numbers change on screen at once; the requests go one after the other, each one
+   * saying which number the lot had (so a stale screen is refused). The first failure stops the rest, and the screen is
+   * read again from the server when the last request ends.
+   */
+  function commitMove(lotId: string, to: number) {
+    const lot = lotsRef.current.find((l) => l.id === lotId);
+    if (!lot || lot.lotNumber === to) return;
+    const expectedNumber = lot.lotNumber;
+    lotsRef.current = applyMove(lotsRef.current, lotId, to);
+    setLots(lotsRef.current);
+    saving.current++;
+    chain.current = chain.current
+      .then(async () => {
+        if (failed.current) return;
+        try {
+          await api(`/api/catalogs/${catalogId}/lots/move`, { method: "POST", json: { lotId, toNumber: to, expectedNumber } });
+        } catch (err) {
+          failed.current = true;
+          toast.error(errorMessage(err));
+        }
+      })
+      .finally(() => {
+        saving.current--;
+        if (saving.current === 0) {
+          failed.current = false;
+          router.refresh();
+        }
+      });
+  }
+
   const visible = useMemo(() => {
     let rows = lots.filter((l) => (status === "ALL" || l.status === status) && (reviewFilter === "ALL" || l.review.status === reviewFilter) && (notesFilter === "ALL" || (notesFilter === "open" ? l.openNotes > 0 : l.openNotes === 0)) && (!missingPrice || (l.assignmentStatus === "ACTIVE" && l.startingPrice === null)));
     // every word has to match something in the lot (any order); the lot number and a book's inventory number count too
@@ -152,6 +203,17 @@ export function LotsTable({
     if (sort === "status") sorted.sort((a, b) => LOT_STATUSES.indexOf(a.status) - LOT_STATUSES.indexOf(b.status) || a.lotNumber - b.lotNumber);
     return sorted;
   }, [lots, q, status, sort, reviewFilter, notesFilter, missingPrice]);
+
+  /** dragging is on only when the list shows every lot in number order: otherwise a place on screen is not a place in the catalog */
+  const canDrag = !!perms.edit && sort === "number" && !q.trim() && status === "ALL" && reviewFilter === "ALL" && notesFilter === "ALL" && !missingPrice;
+  function onDragEnd(e: DragEndEvent) {
+    setDragging(false);
+    if (!e.over || e.active.id === e.over.id) return;
+    const target = lotsRef.current.find((l) => l.id === e.over!.id);
+    if (target) commitMove(String(e.active.id), target.lotNumber);
+  }
+  const dnd = { sensors, collisionDetection: closestCenter, onDragStart: () => setDragging(true), onDragEnd, onDragCancel: () => setDragging(false), autoScroll: { threshold: { x: 0.1, y: 0.2 }, acceleration: 18 } };
+  const sortIds = visible.map((l) => l.id);
 
   /** "200 לוטים · 180 עם מחיר · 20 ללא מחיר" (active lots only; a combined lot is one lot) */
   const priceSummary = useMemo(() => {
@@ -403,15 +465,19 @@ export function LotsTable({
         ) : (
           <>
             {/* phones: one card per lot */}
+            {perms.edit && !canDrag && <p className="px-4 pt-3 text-[12px] text-muted">לשינוי הסדר בגרירה: מיון לפי מספר ובלי סינון.</p>}
+            <DndContext {...dnd}>
+            <SortableContext items={sortIds} strategy={verticalListSortingStrategy}>
             <ul className="divide-y divide-rule md:hidden">
               {visible.map((l) => (
-                <li key={l.id} className={cn("relative flex gap-3 px-3 py-3", selected.has(l.id) && "bg-accent-soft/50")}>
+                <SortRow as="li" key={l.id} id={l.id} enabled={canDrag} className={cn("relative flex gap-3 px-3 py-3", selected.has(l.id) && "bg-accent-soft/50")}>
                   <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`בחירת פריט ${l.lotNumber}`} className="relative z-10 mt-1 size-5 shrink-0 accent-[var(--color-ink)]" />
                   <span className="block size-16 shrink-0 overflow-hidden rounded-md bg-stone ring-1 ring-rule">
                     {l.thumbAssetId && <img src={`/api/assets/${l.thumbAssetId}/thumb`} alt="" loading="lazy" decoding="async" className="size-full object-cover" />}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start gap-2">
+                      <RowHandle number={l.lotNumber} />
                       <span className="num rounded bg-stone px-1.5 text-[13px] font-semibold">{l.lotNumber}</span>
                       <Link href={`/lots/${l.id}`} className="min-w-0 flex-1 text-[14.5px] font-medium leading-snug text-ink after:absolute after:inset-0">
                         {l.title}
@@ -440,10 +506,14 @@ export function LotsTable({
                     </div>
                   </div>
                   <div className="relative z-10 flex shrink-0 flex-col items-center gap-1">{lotActions(l)}</div>
-                </li>
+                </SortRow>
               ))}
             </ul>
+            </SortableContext>
+            </DndContext>
 
+            <DndContext {...dnd}>
+            <SortableContext items={sortIds} strategy={verticalListSortingStrategy}>
             <table className="hidden w-full table-fixed text-[13.5px] md:table">
               <thead>
                 <tr className="border-b border-rule text-[12.5px] text-muted">
@@ -456,7 +526,7 @@ export function LotsTable({
                       className="size-4 accent-[var(--color-ink)]"
                     />
                   </th>
-                  <th className="w-16 px-2 py-3 text-start font-medium">פריט</th>
+                  <th className="w-24 px-2 py-3 text-start font-medium">פריט</th>
                   <th className="px-3 py-3 text-start font-medium">ספר</th>
                   <th className="w-52 px-3 py-3 text-start font-medium">בדיקת פרטים</th>
                   <th className="w-32 px-3 py-3 text-start font-medium">צילום</th>
@@ -467,10 +537,15 @@ export function LotsTable({
               </thead>
               <tbody className="divide-y divide-rule">
                 {visible.map((l) => (
-                  <tr
+                  <SortRow
+                    as="tr"
                     key={l.id}
+                    id={l.id}
+                    enabled={canDrag}
                     className={cn(
-                      "group relative align-top transition-colors hover:bg-stone-2 [content-visibility:auto] [contain-intrinsic-size:auto_72px]",
+                      "group relative align-top transition-colors hover:bg-stone-2",
+                      // rows far from the screen are not drawn until near it; while dragging they all have to be measured
+                      !dragging && "[content-visibility:auto] [contain-intrinsic-size:auto_72px]",
                       selected.has(l.id) && "bg-accent-soft/50 hover:bg-accent-soft/70",
                     )}
                   >
@@ -478,7 +553,10 @@ export function LotsTable({
                       <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggle(l.id)} aria-label={`בחירת פריט ${l.lotNumber}`} className="size-4 accent-[var(--color-ink)]" />
                     </td>
                     <td className="px-2 py-3">
-                      <span className="num text-[15px] font-semibold">{l.lotNumber}</span>
+                      <span className="flex items-center gap-1">
+                        <RowHandle number={l.lotNumber} />
+                        <span className="num text-[15px] font-semibold">{l.lotNumber}</span>
+                      </span>
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex min-w-0 gap-3">
@@ -528,10 +606,12 @@ export function LotsTable({
                     <td className="relative z-10 pe-4 ps-2 py-2.5">
                       <div className="flex items-center justify-end gap-1">{lotActions(l)}</div>
                     </td>
-                  </tr>
+                  </SortRow>
                 ))}
               </tbody>
             </table>
+            </SortableContext>
+            </DndContext>
           </>
         )}
       </div>
@@ -627,6 +707,40 @@ export function LotsTable({
       {editLot && <LotFormDialog open onClose={() => setEditLot(null)} catalogId={catalogId} initial={editLot} />}
       <MoveLotsDialog ids={moveIds} onClose={() => setMoveIds(null)} catalogs={otherCatalogs} onDone={() => setSelected(new Set())} />
     </PageBody>
+  );
+}
+
+const RowCtx = createContext<{ s: ReturnType<typeof useSortable>; enabled: boolean } | null>(null);
+
+/** a row (table row or phone card) that can be dragged to another place when `enabled` */
+function SortRow({ as, id, enabled, className, children }: { as: "li" | "tr"; id: string; enabled: boolean; className?: string; children: React.ReactNode }) {
+  const s = useSortable({ id, disabled: !enabled });
+  const Tag = as as "li";
+  return (
+    <RowCtx.Provider value={{ s, enabled }}>
+      <Tag ref={s.setNodeRef as never} style={{ transform: CSS.Transform.toString(s.transform), transition: s.transition }} className={cn(className, s.isDragging && "z-20 bg-paper opacity-90 shadow-pop ring-1 ring-rule-strong")}>
+        {children}
+      </Tag>
+    </RowCtx.Provider>
+  );
+}
+
+/** the grip of a row: only this part starts a drag, so clicking the row still opens the book */
+function RowHandle({ number }: { number: number }) {
+  const c = useContext(RowCtx);
+  if (!c?.enabled) return null;
+  return (
+    <button
+      type="button"
+      ref={c.s.setActivatorNodeRef}
+      {...c.s.attributes}
+      {...c.s.listeners}
+      aria-label={`גרירת פריט ${number} למקום אחר`}
+      title="גררו למקום אחר בקטלוג"
+      className="relative z-10 -ms-1 flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted hover:bg-stone hover:text-ink active:cursor-grabbing"
+    >
+      <GripVertical className="size-4" aria-hidden />
+    </button>
   );
 }
 

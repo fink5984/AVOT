@@ -563,7 +563,7 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
  */
 async function renumber(run: RunWithSale, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
   try {
-    const items = await db.syncRunItem.findMany({ where: { runId: run.id, status: "PENDING", action: { not: "HIDE" } }, select: { externalLotId: true, payload: true } });
+    const items = await db.syncRunItem.findMany({ where: { runId: run.id, status: "PENDING", OR: [{ action: null }, { action: { not: "HIDE" } }] }, select: { externalLotId: true, payload: true } });
     if (!items.length) return;
     const rows = await db.externalLot.findMany({ where: { id: { in: items.map((i) => i.externalLotId) }, externalId: { not: null }, hiddenAt: null }, select: { id: true, externalId: true } });
     const idOf = new Map(rows.map((r) => [r.id, r.externalId!]));
