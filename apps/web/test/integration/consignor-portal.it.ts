@@ -365,19 +365,17 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).shortDescription).toBe("כותרת מתוקנת לקטלוג");
   });
 
-  it("a lot text dedicated to the catalog is never overwritten, unless the reviewer explicitly asks (and the old text stays in the versions)", async () => {
+  it("a lot of one book is the book: a text written in the catalog is the book's, and the consignor's approved correction is in both", async () => {
     const { item, lot } = await inCatalog(mine);
-    await updateLot(ctx.editor, lot.id, { shortDescription: "כותרת ייעודית לקטלוג" });
+    await updateLot(ctx.editor, lot.id, { shortDescription: "כותרת שנכתבה בקטלוג" });
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).catalogHeadline).toBe("כותרת שנכתבה בקטלוג");
     const r1 = await draftAndSubmit(portal, item.id, { headline: "תיקון ראשון" });
-    expect((await itemConsignorChanges(ctx.editor, item.id))!.target).toMatchObject({ kind: "single", synced: false, headlineSynced: false });
+    expect((await itemConsignorChanges(ctx.editor, item.id))!.target).toMatchObject({ kind: "single", synced: true });
     await decide(ctx.editor, r1.requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } });
-    expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).shortDescription).toBe("כותרת ייעודית לקטלוג");
+    expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).shortDescription).toBe("תיקון ראשון");
     const r2 = await draftAndSubmit(portal, item.id, { headline: "תיקון שני" });
-    const versions = await db.lotDescriptionVersion.count({ where: { lotId: lot.id } });
-    await decide(ctx.editor, r2.requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" }, updateLotText: true });
+    await decide(ctx.editor, r2.requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } });
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).shortDescription).toBe("תיקון שני");
-    expect(await db.lotDescriptionVersion.count({ where: { lotId: lot.id } })).toBe(versions + 1);
-    expect((await db.consignorChangeRequest.findUniqueOrThrow({ where: { id: r2.requestId } })).decision).toMatchObject({ lotUpdated: true });
   });
 
   it("a sold lot is never changed after the fact: only the book's own text is corrected", async () => {

@@ -37,10 +37,10 @@ describe.skipIf(!hasDb)("a lot that is the book itself has no cover of its own (
     expect(await publishableCover(lot.id)).toBeNull();
   });
 
-  it("a lot whose text was written for the lot, a lot of another house, and a combined lot keep their own", async () => {
-    const edited = await createLotReady(ctx.editor, catalogId, { title: "ספר עם טקסט משלו" });
-    await updateLot(ctx.editor, edited.id, { shortDescription: "כותרת שנכתבה ללוט בלבד" });
-    expect((await coverOwner(ctx.org.id, edited.inventoryItemId, edited.id)).shared).toBe(false);
+  it("a lot whose text was written in the catalog is still the book (the text went to the book too); a lot of another house and a combined lot keep their own", async () => {
+    const edited = await createLotReady(ctx.editor, catalogId, { title: "ספר שערכו בקטלוג" });
+    await updateLot(ctx.editor, edited.id, { shortDescription: "כותרת שנכתבה בקטלוג" });
+    expect((await coverOwner(ctx.org.id, edited.inventoryItemId, edited.id)).shared).toBe(true);
 
     const tavin = await createLotReady(ctx.editor, tavinCatalogId, { title: "ספר בטבין" });
     expect((await coverOwner(ctx.org.id, tavin.inventoryItemId, tavin.id)).shared).toBe(false);

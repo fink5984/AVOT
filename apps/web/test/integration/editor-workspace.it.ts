@@ -327,16 +327,16 @@ describe.skipIf(!hasDb)("editor workspace: AI photography gate, review notes, bo
     expect((await lotNow(lot.id)).textFormat).toMatchObject({ description: [{ t: "תיאור ", b: true }, { t: "חדש עם הדגשה" }] });
   });
 
-  it("a text written on purpose for the catalog is never overwritten by the book (dedicated); the difference is reported; an AI-sourced edit follows the same rule", async () => {
-    const { item, lot } = await lotOf("תיאור ייעודי", { headline: "כותרת ספר", description: "תיאור ספר" });
-    await updateLot(ctx.editor, lot.id, { description: "תיאור שנכתב במיוחד לקטלוג" });
-    expect((await lotNow(lot.id)).description).toBe("תיאור שנכתב במיוחד לקטלוג");
+  it("a lot of one book is the book: a text written in the catalog is the book's too, and the book's edit (an AI one as well) reaches the lot", async () => {
+    const { item, lot } = await lotOf("תיאור אחד", { headline: "כותרת ספר", description: "תיאור ספר" });
+    await updateLot(ctx.editor, lot.id, { description: "תיאור שנכתב בקטלוג" });
+    expect((await lotNow(lot.id)).description).toBe("תיאור שנכתב בקטלוג");
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).catalogDescription).toBe("תיאור שנכתב בקטלוג"); // written to the book too
     await updateItem(ctx.editor, item.id, { catalogDescription: "תיאור ספר מעודכן", catalogHeadline: "כותרת ספר מעודכנת" }, { source: "ai" });
     const l = await lotNow(lot.id);
-    expect(l.description).toBe("תיאור שנכתב במיוחד לקטלוג"); // untouched
-    expect(l.shortDescription).toBe("כותרת ספר מעודכנת"); // the headline had not been customised: it follows
-    const cmp = draftComparison({ catalogHeadline: "כותרת ספר מעודכנת", catalogDescription: "תיאור ספר מעודכן" }, l);
-    expect(cmp).toMatchObject({ headline: true, description: false, synced: false });
+    expect(l.description).toBe("תיאור ספר מעודכן");
+    expect(l.shortDescription).toBe("כותרת ספר מעודכנת");
+    expect(draftComparison({ catalogHeadline: "כותרת ספר מעודכנת", catalogDescription: "תיאור ספר מעודכן" }, l)).toMatchObject({ headline: true, description: true, synced: true });
   });
 
   it("an offered lot is public material: the book's edits never change it", async () => {
@@ -346,30 +346,24 @@ describe.skipIf(!hasDb)("editor workspace: AI photography gate, review notes, bo
     expect((await lotNow(lot.id)).description).toBe("תיאור");
   });
 
-  it("explicit resolution, both ways: versioned, audited, refused when either side changed meanwhile", async () => {
+  it("the two never differ: an edit in either place is in both, with a version on each side, and the explicit actions have nothing left to resolve", async () => {
     const { item, lot } = await lotOf("הכרעה", { headline: "כותרת ספר", description: "תיאור ספר" });
     await updateLot(ctx.editor, lot.id, { description: "נוסח הקטלוג" });
     let l = await lotNow(lot.id);
-    const itemVersion = (await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).detailsVersion;
+    let it1 = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(it1.catalogDescription).toBe("נוסח הקטלוג");
+    expect(draftComparison(it1, l).synced).toBe(true);
     const lotVersion = l.descriptionVersions.at(-1)!.version;
-
-    await expect(resolveCatalogDraft(ctx.editor, lot.id, { direction: "book_to_lot", expectedItemVersion: itemVersion + 1, expectedLotVersion: lotVersion })).rejects.toThrow(/עודכנו בינתיים/);
-    await resolveCatalogDraft(ctx.editor, lot.id, { direction: "book_to_lot", expectedItemVersion: itemVersion, expectedLotVersion: lotVersion });
+    // the explicit action is still there, and finds both sides the same
+    await resolveCatalogDraft(ctx.editor, lot.id, { direction: "book_to_lot", expectedItemVersion: it1.detailsVersion, expectedLotVersion: lotVersion });
     l = await lotNow(lot.id);
-    expect(l.description).toBe("תיאור ספר");
-    expect(l.descriptionVersions.at(-1)).toMatchObject({ description: "תיאור ספר", version: lotVersion + 1 });
-    expect(l.descriptionVersions.some((v) => v.description === "נוסח הקטלוג")).toBe(true); // the dedicated text stays in the lot's versions
-
-    await updateLot(ctx.editor, lot.id, { description: "נוסח שני לקטלוג" });
-    const l2 = await lotNow(lot.id);
-    const it2 = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    await resolveCatalogDraft(ctx.editor, lot.id, { direction: "lot_to_book", expectedItemVersion: it2.detailsVersion, expectedLotVersion: l2.descriptionVersions.at(-1)!.version });
-    const it3 = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    expect(it3.catalogDescription).toBe("נוסח שני לקטלוג");
-    expect(it3.detailsVersion).toBeGreaterThan(it2.detailsVersion);
-    expect(draftComparison(it3, await lotNow(lot.id)).synced).toBe(true);
-    const actions = (await db.auditLog.findMany({ where: { lotId: lot.id, action: { startsWith: "lot.draft_" } } })).map((a) => a.action).sort();
-    expect(actions).toEqual(["lot.draft_to_book", "lot.draft_to_lot"]);
+    expect(l.description).toBe("נוסח הקטלוג");
+    await updateItem(ctx.editor, item.id, { catalogDescription: "נוסח מהמלאי" });
+    l = await lotNow(lot.id);
+    it1 = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(l.description).toBe("נוסח מהמלאי");
+    expect(draftComparison(it1, l).synced).toBe(true);
+    expect(l.descriptionVersions.some((v) => v.description === "נוסח הקטלוג")).toBe(true); // the earlier text stays in the lot's versions
   });
 
   it("a combined lot keeps its shared description: one book's edit never writes into it, and the books keep their own notes", async () => {

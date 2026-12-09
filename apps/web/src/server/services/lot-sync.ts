@@ -56,12 +56,12 @@ export async function followBookDraft(tx: Tx, itemId: string, before: DraftValue
 
   const data: Prisma.LotUncheckedUpdateInput = {};
   const fields: string[] = [];
-  if (hChanged && (!lot.shortDescription?.trim() || sameText(lot.shortDescription, before.catalogHeadline))) {
+  // a lot of one book IS the book: whatever the lot held, it now shows the book's text
+  if (hChanged && !sameText(lot.shortDescription, after.catalogHeadline)) {
     data.shortDescription = after.catalogHeadline ?? null;
     fields.push("shortDescription");
   }
-  // the lot's description follows when it was empty or held the book's previous text (also for a formatting-only change)
-  const descFollows = dChanged ? !lot.description?.trim() || sameText(lot.description, before.catalogDescription) : fChanged && sameText(lot.description, after.catalogDescription);
+  const descFollows = dChanged ? !sameText(lot.description, after.catalogDescription) : fChanged;
   if (descFollows) {
     const text = dChanged ? (after.catalogDescription ?? null) : lot.description;
     if (dChanged) {

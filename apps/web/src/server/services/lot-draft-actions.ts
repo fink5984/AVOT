@@ -28,6 +28,24 @@ export const draftActionSchema = z.object({
   expectedLotVersion: z.number().int().min(0),
 });
 
+/**
+ * A lot of one book is the book: a text written on the lot is written to the book too, as any edit of the book (its version,
+ * its review status, its history), so both show the same and whoever approves last approves both. Only what the lot has
+ * written is sent (a lot text that was emptied goes back to following the book).
+ */
+export async function pushLotTextToBook(user: UserPrincipal, lot: { id: string; inventoryItemId: string; shortDescription: string | null; description: string | null; textFormat: unknown }) {
+  const headline = lot.shortDescription?.trim() ? lot.shortDescription : null;
+  const description = lot.description?.trim() ? lot.description : null;
+  if (!headline && !description) return;
+  const stored = description ? formatToStore(readTextFormat(lot.textFormat).description, description) : null;
+  await updateItem(
+    user,
+    lot.inventoryItemId,
+    { ...(headline ? { catalogHeadline: headline } : {}), ...(description ? { catalogDescription: description, textFormat: stored ? { catalogDescription: stored } : null } : {}) },
+    { source: "manual", auditData: { fromLot: lot.id } },
+  );
+}
+
 export async function resolveCatalogDraft(user: UserPrincipal, lotId: string, input: z.infer<typeof draftActionSchema>) {
   const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId }, include: { catalog: { select: { status: true, auctionHouseId: true } }, item: true } });
   if (!lot) throw notFound("הפריט");

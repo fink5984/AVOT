@@ -22,6 +22,7 @@ import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
 import { LOT_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type TextFormat } from "@/lib/rich-text";
 import { requestLotFinalize } from "./finalize-request";
+import { pushLotTextToBook } from "./lot-draft-actions";
 
 /*
  * A Lot is a catalog lot: one inventory book's participation in a catalog.
@@ -160,6 +161,8 @@ export async function updateLot(user: UserPrincipal, lotId: string, input: z.inf
     }
     return u;
   });
+  // the lot of one book is the book itself: its text is written to the book too (and comes back as one text in both)
+  if (lotTextTouched && itemIds.length <= 1 && lot.assignmentStatus === "ACTIVE" && lot.commercialStatus === "ASSIGNED" && lot.catalog.status !== "ARCHIVED") await pushLotTextToBook(user, updated);
   if (lotTextTouched || input.lotNumber) await requestLotFinalize(user.organizationId, itemIds, "lot-updated", user.userId);
   await audit(user, {
     action: status && status !== previousStatus ? "lot.status_changed" : "lot.updated",
