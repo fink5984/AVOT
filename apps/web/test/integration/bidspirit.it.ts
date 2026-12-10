@@ -18,7 +18,7 @@ import { moveLotToCatalog, updateLot } from "@/server/services/lots";
 import { moveLotInCatalog } from "@/server/services/lot-order";
 import { setLotAssetHidden, softDeleteAssets } from "@/server/services/assets";
 import { effectiveLotGallery } from "@/server/services/gallery";
-import { renderFinal, wideCoverOf } from "@/server/services/designs";
+import { renderFinal, wideCoverOf, widePreviewKey } from "@/server/services/designs";
 import { loadCatalogLots } from "@/server/bidspirit/source";
 import { connectionOfHouse, mockAction, mockStoreOf, saveConnection, setWrites, submitMfa } from "@/server/bidspirit/connection";
 import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
@@ -931,7 +931,13 @@ describe.skipIf(!hasDb)("bidspirit: a cover that waits for a fix", () => {
       await storage().putBuffer(k, await sharp({ create: { width: 300, height: 400, channels: 3, background: { r: shade, g: 40, b: 40 } } }).jpeg().toBuffer(), "image/jpeg");
       return k;
     };
-    const first = await picture(`preview-${Date.now()}`, 10);
+    // a preview is drawn with its wide twin (the large display of every lot shows that one)
+    const withWide = async (name: string, shade: number) => {
+      const k = await picture(name, shade);
+      await storage().putBuffer(widePreviewKey(k), await sharp({ create: { width: 300, height: 110, channels: 3, background: { r: shade, g: 90, b: 40 } } }).jpeg().toBuffer(), "image/jpeg");
+      return k;
+    };
+    const first = await withWide(`preview-${Date.now()}`, 10);
     // an ordinary lot is the book itself: its cover is the book's design
     await db.itemDesign.deleteMany({ where: { inventoryItemId: lot.itemId } });
     const design = await db.itemDesign.create({
@@ -946,11 +952,19 @@ describe.skipIf(!hasDb)("bidspirit: a cover that waits for a fix", () => {
     expect(names).toHaveLength(3);
 
     // the design is changed: its new picture replaces the one on the platform
-    await db.itemDesign.update({ where: { id: design.id }, data: { previewKey: await picture(`preview-${Date.now() + 1}`, 200) } });
+    await db.itemDesign.update({ where: { id: design.id }, data: { previewKey: await withWide(`preview-${Date.now() + 1}`, 200) } });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(remoteLot(s, 1).imageNames).toHaveLength(3);
     expect(remoteLot(s, 1).imageNames[0]).not.toBe(names[0]);
     expect(remoteLot(s, 1).imageNames.slice(1)).toEqual(names.slice(1));
+
+    // on a large display (every lot) the ordinary picture of an edited design is never sent: the wide one of that state, or nothing new
+    const now = await db.itemDesign.findUniqueOrThrow({ where: { id: design.id } });
+    const firstCover = async (largeDisplay: boolean) => (await loadCatalogLots(s.org.org.id, s.catalog.id, { pictures: "catalog", includeCover: true, largeDisplay }, [lot.lotId]))[0]!.source.images.find((i) => i.kind === "cover")?.storageKey ?? null;
+    expect(await firstCover(false)).toBe(now.previewKey);
+    expect(await firstCover(true)).toBe(widePreviewKey(now.previewKey!));
+    await storage().delete(widePreviewKey(now.previewKey!));
+    expect(await firstCover(true)).toBeNull(); // no wide picture of this state: nothing new is sent, never the ordinary one
   });
 });
 

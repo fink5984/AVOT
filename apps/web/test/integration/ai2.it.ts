@@ -549,6 +549,12 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     // no model call for any of this
     expect(directorCalls()).toHaveLength(2);
 
+    // saving each of those edits queued the final pictures (the ordinary and the wide one) at once: no separate production step
+    expect(next.design!.status).toBe("PENDING");
+    expect(await db.job.count({ where: { type: "DESIGN_RENDER", payload: { path: ["designId"], equals: next.design!.id } } })).toBeGreaterThan(0);
+    // (the queued picture is not drawn in this test: the design is put back to the state of a finished one)
+    await db.itemDesign.update({ where: { id: next.design!.id }, data: { status: "STALE" } });
+
     // "choose the pictures again": in the background, one call, back to the recommended composition
     const queued = await editDesign(ctx.editor, item.id, null, { action: "direct" });
     expect(queued.design!.status).toBe("PENDING");

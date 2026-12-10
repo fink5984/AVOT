@@ -536,7 +536,7 @@ ${subject.description}`;
 }
 
 /** where the wide preview lies beside a preview */
-export const widePreviewKey = (previewKey: string) => previewKey.replace(/\.png$/, "-wide.png");
+export const widePreviewKey = (previewKey: string) => (/\.png$/.test(previewKey) ? previewKey.replace(/\.png$/, "-wide.png") : `${previewKey}-wide`);
 
 /** A screen-size preview of the design as it would be now. */
 export async function renderPreview(designId: string): Promise<RenderOutcome> {
@@ -898,14 +898,10 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
       if (regular && wide) adopted = { regular: await sharp(regular).png().toBuffer(), wide: await sharp(wide).png().toBuffer() };
     }
     await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions, manual }), planSource: "MANUAL", ...changed } });
-    // an approved book: the chosen words go to the final picture (and to Bidspirit) without another step
-    if (subject.approved && design.finalKey) await enqueueRender(user.organizationId, id, user.userId);
   } else if (input.action === "reset") {
     if (!design.aiPlan) throw new AppError("CONFLICT", "אין הצעת AI לעיצוב הזה");
     const state = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { designCopy: true } });
     await db.itemDesign.update({ where: { id }, data: { plan: design.aiPlan as Prisma.InputJsonValue, planSource: "AI", copy: state?.designCopy ?? undefined, plainChosen: false, ...changed } });
-    // the AI's own copy has no big words: the final picture is made again in the background, and makes them first
-    if (subject.approved && design.finalKey) await enqueueRender(user.organizationId, id, user.userId);
   } else if (input.action === "plain") {
     await db.itemDesign.update({ where: { id }, data: { plainChosen: input.plain, ...changed } });
   } else if (input.action === "render") {
@@ -914,6 +910,9 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
     await audit(user, { action: "design.render_requested", entityType: lotId ? "lot" : "inventory", entityId: lotId ?? itemId, inventoryItemId: itemId, lotId, data: { designId: id } });
     return designView(user, itemId, lotId);
   }
+  // saving an edit IS the production: the final pictures (the ordinary and the wide one for Bidspirit) are made in the
+  // background at once, and what is on Bidspirit stays until they are ready
+  if (["plan", "variation", "copy", "reset", "plain"].includes(input.action) && subject.approved) await enqueueRender(user.organizationId, id, user.userId);
   if (input.action !== "create") await audit(user, { action: `design.${input.action}`, entityType: lotId ? "lot" : "inventory", entityId: lotId ?? itemId, inventoryItemId: itemId, lotId, data: { designId: id } });
   // the change is shown at once (a screen-size render, about a second)
   try {

@@ -214,12 +214,17 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
               הורדת התמונה
             </ButtonLink>
           ) : (
-            canEdit &&
-            !d.plainChosen && (
-              <Button size="sm" icon={<Download />} loading={busy === "render" || pending} onClick={() => send("render", { action: "render" }, "התמונה בהכנה, כפתור ההורדה יופיע כשתהיה מוכנה")}>
-                הפקת תמונה להורדה
-              </Button>
-            )
+            !d.plainChosen &&
+            (pending ? (
+              <span className="text-[12.5px] text-muted" data-testid="design-updating">התמונה מתעדכנת, ותישלח לבידספיריט מעצמה…</span>
+            ) : (
+              // saving an edit already makes the pictures; this is only for the rare case that one failed
+              canEdit && (
+                <Button size="sm" icon={<Download />} loading={busy === "render"} onClick={() => send("render", { action: "render" }, "התמונה בהכנה")}>
+                  ניסיון נוסף לעדכן את התמונה
+                </Button>
+              )
+            ))
           )}
           {canEdit && (
             <Button size="sm" variant="ghost" aria-expanded={editing} onClick={() => setEditing((x) => !x)}>
@@ -235,7 +240,7 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
             ? "עיצוב מחדש עם AI: כותב מחדש את הטקסטים בעברית ובאנגלית ומציג את התמונות הראשיות של הספרים (כדקה, בתשלום)."
             : view.isLot
               ? waiting ? "" : "עיצוב מחדש עם AI נעשה בדף הספר."
-              : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות.
+              : "עיצוב מחדש עם AI: עובר שוב על כל התמונות והתקריבים ובוחר מחדש (כדקה-שתיים, בתשלום)."} וריאציה חדשה: אותו חומר בסידור וצבעים אחרים, מיד ובלי עלות. כל שמירה מפיקה מעצמה את התמונות (גם הרחבה לבידספיריט), ואין צורך בצעד נוסף.
         </p>
       )}
 

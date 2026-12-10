@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { db } from "../db";
 import { money } from "../services/lot-pricing";
 import { effectiveLotGallery } from "../services/gallery";
-import { designOfLot, publishableCover, wideCoverOf } from "../services/designs";
+import { designOfLot, publishableCover, wideCoverOf, widePreviewKey } from "../services/designs";
+import { storage } from "../storage";
 import { defaultSourceKind, sourceFileOf, sourceFingerprint } from "../services/crops";
 import { photoReadinessMany, type PhotoReadiness } from "../services/photo-readiness";
 import { isLotTextApproved } from "../services/lot-approval-state";
@@ -175,9 +176,11 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
           // the newest picture of the design: an edit makes a preview, newer than the last final one
           const previewAt = Number(/preview-(\d+)/.exec(design.previewKey ?? "")?.[1] ?? 0);
           const picture = design.previewKey && (!design.finalKey || previewAt > (design.renderedAt?.getTime() ?? 0)) ? design.previewKey : design.finalKey;
-          if (picture) {
+          // never the ordinary picture on a large display: the wide one of the same state, or nothing new (what is up stays)
+          const sent = options.largeDisplay && picture ? (picture === design.previewKey ? widePreviewKey(picture) : ((await wideCoverOf(design))?.key ?? null)) : picture;
+          if (sent && (!options.largeDisplay || (await storage().exists(sent)))) {
             cover = "flagged";
-            add(picture, null);
+            add(sent, null);
           } else cover = "outdated";
         }
       }
