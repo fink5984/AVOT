@@ -30,5 +30,5 @@ export const GET = route<Ctx>(async (req, { params }) => {
     const light = await designCopyKey(key, "screen").catch((err) => void log.warn("design screen copy not made", { key, err }));
     if (light) return serveKey(light, "image/webp");
   }
-  return serveKey(key, "image/png", url.searchParams.get("download") === "1" ? `cover-${design.id.slice(0, 8)}.png` : undefined);
+  return serveKey(key, kind === "try" ? "image/webp" : "image/png", url.searchParams.get("download") === "1" ? `cover-${design.id.slice(0, 8)}.png` : undefined);
 });

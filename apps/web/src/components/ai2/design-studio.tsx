@@ -48,6 +48,8 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
   // the variation being fetched after a click ("" is the one without big words)
   const [looking, setLooking] = useState<string | null>(null);
   const wanted = useRef<string | null>(null);
+  // the picture on show has really arrived (a new one is dimmed with a note until it has)
+  const [shownSrc, setShownSrc] = useState("");
   // every look is asked for once and kept: the page asks for all of them in the background when it opens, a click takes what is there
   type Look = { url: string; wideUrl: string; hash: string };
   const looks = useRef(new Map<string, Promise<Look>>());
@@ -280,7 +282,18 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
       )}
       {image && !d.plainChosen ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={trying ? image : `${image}&size=screen`} alt={variant === "bidspirit" && wideImage ? "תמונת השער לבידספיריט" : "תצוגה מקדימה של תמונת השער"} fetchPriority="high" className="mx-auto w-full max-w-[640px] rounded-md border border-rule" data-testid="design-image" />
+        <div className="relative mx-auto w-full max-w-[640px]">
+          <img
+            src={trying ? image : `${image}&size=screen`}
+            alt={variant === "bidspirit" && wideImage ? "תמונת השער לבידספיריט" : "תצוגה מקדימה של תמונת השער"}
+            fetchPriority="high"
+            onLoad={(e) => setShownSrc(e.currentTarget.getAttribute("src") ?? "")}
+            onError={(e) => setShownSrc(e.currentTarget.getAttribute("src") ?? "")}
+            className={`w-full rounded-md border border-rule ${trying && shownSrc !== image ? "opacity-50" : ""}`}
+            data-testid="design-image"
+          />
+          {trying && shownSrc !== image && <span className="absolute inset-0 flex items-center justify-center text-[13px] font-medium text-ink" aria-live="polite">טוען את התצוגה…</span>}
+        </div>
       ) : (
         <div className="mx-auto flex aspect-[5/3] w-full max-w-[640px] items-center justify-center rounded-md border border-dashed border-rule-strong text-[13px] text-muted">
           <ImageOff className="me-2 size-4" aria-hidden />

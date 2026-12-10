@@ -828,8 +828,10 @@ export async function tryLead(user: UserPrincipal, itemId: string, lotId: string
   const branding = await brandingFor(parts.subject);
   const regular = await renderCover({ plan: parts.plan, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 });
   const wide = await renderCover({ plan: { ...parts.plan, profile: WIDE_PROFILE }, copy: parts.verified.copy, pictures: parts.pictures, branding }, { scale: 1.5 });
-  await storage().putBuffer(regularKey, regular.png, "image/png");
-  await storage().putBuffer(wideKey, wide.png, "image/png");
+  // a look is only for the screen: a light picture arrives in a moment even on a phone (the full one is a few megabytes)
+  const light = (png: Buffer) => sharp(png).webp({ quality: 88 }).toBuffer();
+  await storage().putBuffer(regularKey, await light(regular.png), "image/webp");
+  await storage().putBuffer(wideKey, await light(wide.png), "image/webp");
   return { tried: urls };
 }
 
@@ -893,7 +895,7 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
     // the person has just looked at exactly this cover: that picture becomes the preview at once (the final one is drawn in the background)
     if (input.lookHash && design.status !== "BLOCKED" && input.lookHash === lookHash(design, input.copy.leadHe ?? null, input.copy.leadEn ?? null) && sameBesidesLead(before, input.copy)) {
       const [regular, wide] = await Promise.all([storage().getBuffer(tryKey(design.organizationId, id, input.lookHash, false)), storage().getBuffer(tryKey(design.organizationId, id, input.lookHash, true))]).catch(() => [null, null] as const);
-      if (regular && wide) adopted = { regular, wide };
+      if (regular && wide) adopted = { regular: await sharp(regular).png().toBuffer(), wide: await sharp(wide).png().toBuffer() };
     }
     await db.itemDesign.update({ where: { id }, data: { copy: asJson({ ...input.copy, quotes, captions, manual }), planSource: "MANUAL", ...changed } });
     // an approved book: the chosen words go to the final picture (and to Bidspirit) without another step

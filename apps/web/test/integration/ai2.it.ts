@@ -345,6 +345,12 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(await storage().exists(tryKey(ctx.org.id, done.id, looked.tried.hash, true))).toBe(true);
     expect((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).copy).toEqual(savedCopy);
     expect(await db.job.count({ where: { type: "DESIGN_RENDER" } })).toBe(queued);
+    // different big words are different pictures (the look really draws the words asked for)
+    const other = await tryLead(ctx.editor, item.id, null, { leadHe: "עותק נדיר עם השער המוזהב", leadEn: "A rare copy" });
+    expect(other.tried.hash).not.toBe(looked.tried.hash);
+    const a = await storage().getBuffer(tryKey(ctx.org.id, done.id, looked.tried.hash, false));
+    const b = await storage().getBuffer(tryKey(ctx.org.id, done.id, other.tried.hash, false));
+    expect(a.equals(b)).toBe(false);
     // the same look again is there at once (nothing is drawn: the stored picture is untouched)
     const stamp = (await storage().getBuffer(tryKey(ctx.org.id, done.id, looked.tried.hash, false))).toString("base64");
     expect((await tryLead(ctx.editor, item.id, null, { leadHe: "חתימת רבי עקיבא איגר", leadEn: "Signature of Rabbi Akiva Eger" })).tried.hash).toBe(looked.tried.hash);
