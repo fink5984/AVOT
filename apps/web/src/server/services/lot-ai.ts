@@ -314,7 +314,15 @@ export async function generateLotDescription(user: UserPrincipal, lotId: string)
       },
     });
     await audit(user, { action: "lot.ai_generated", entityType: "lot", entityId: lotId, lotId, data: asJson({ runId: run.id, provider: provider.provider, model: provider.model, books: snapshot.length, costUsd: saved.costUsd === null ? null : Number(saved.costUsd) }) });
-    return saved;
+    // the text goes straight into "פרטי הלוט" (no separate preview): the lot waits there for a person's review and approval
+    const applyError = await applyLotAiRun(user, saved.id).then(
+      () => null as string | null,
+      (e: unknown) => {
+        log.warn("lot ai apply failed", { runId: saved.id, lotId, err: e });
+        return e instanceof AppError ? e.message : "שגיאה בהחלת התיאור על הלוט";
+      },
+    );
+    return { run: saved, applyError };
   } catch (err) {
     const message = err instanceof AppError || err instanceof ProviderError || err instanceof InvalidAnswerError ? err.message : "שגיאה פנימית ביצירת התיאור";
     log.warn("lot ai failed", { runId: run.id, lotId, err });
@@ -354,7 +362,8 @@ export async function applyLotAiRun(user: UserPrincipal, runId: string, raw: z.i
     const title = input.title ? cleanAiText(input.title, LOT_AI_MAX_LENGTH.title)! : (r.proposedTitle ?? lot.title);
     const shortDescription = input.shortDescription === undefined ? r.proposedShortDescription : cleanAiText(input.shortDescription, LOT_AI_MAX_LENGTH.shortDescription);
     const description = input.description ? cleanAiText(input.description, LOT_AI_MAX_LENGTH.description)! : r.proposedDescription;
-    const u = await tx.lot.update({ where: { id: lot.id }, data: { title, shortDescription, description, descriptionNeedsUpdate: false, aiDescriptionRunId: r.id } });
+    // the new text replaces the old one, so the old text's bold / underline / colour goes with it
+    const u = await tx.lot.update({ where: { id: lot.id }, data: { title, shortDescription, description, textFormat: Prisma.DbNull, descriptionNeedsUpdate: false, aiDescriptionRunId: r.id } });
     const last = await tx.lotDescriptionVersion.aggregate({ where: { lotId: lot.id }, _max: { version: true } });
     const version = (last._max.version ?? 0) + 1;
     const edited = (input.title && input.title !== r.proposedTitle) || (input.description && input.description !== r.proposedDescription);

@@ -599,7 +599,13 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
   /* ─────────────────────────── shared AI description ─────────────────────────── */
 
   describe("shared AI description", () => {
-    it("is generated from the books, with separate ids and a verified flag, by the model of the AI settings; the preview changes nothing until applied", async () => {
+    /** the AI text goes straight into the lot's details (no preview): the run that was written and applied */
+    const gen = async (lotId: string) => {
+      const r = await generateLotDescription(ctx.editor, lotId);
+      expect(r.applyError).toBeNull();
+      return r.run;
+    };
+    it("is generated from the books, with separate ids and a verified flag, by the model of the AI settings; the text goes straight into the lot and waits for approval", async () => {
       const { catalog, lots } = await setup(3);
       await db.inventoryItem.update({ where: { id: lots[0]!.item.id }, data: { reviewStatus: "APPROVED", author: "מחבר מאושר", conditionNotes: "מצב טוב", catalogDescription: "תיאור של ספר 1" } });
       await merge(catalog.id, lots);
@@ -612,7 +618,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       expect((await getLotAiState(ctx.editor, lots[0]!.lot.id)).unapproved).toHaveLength(2);
       await approveAll(lots);
       expect((await getLotAiState(ctx.editor, lots[0]!.lot.id)).unapproved).toHaveLength(0);
-      const run = await generateLotDescription(ctx.editor, lots[0]!.lot.id);
+      const run = await gen(lots[0]!.lot.id);
       expect(run.status).toBe("COMPLETED");
       expect(fake.requests).toHaveLength(1);
       const req = fake.requests[0]!;
@@ -634,25 +640,22 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       expect(hasForbiddenDash(run.proposedTitle!)).toBe(false); // the em dash of the answer was normalised
       expect(run.proposedTitle).toContain("-");
 
-      // preview only: the lot is exactly as before
-      const lotMid = await db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } });
-      expect({ t: lotMid.title, d: lotMid.description, s: lotMid.shortDescription }).toEqual({ t: lotBefore.title, d: lotBefore.description, s: lotBefore.shortDescription });
-      const state = await getLotAiState(ctx.editor, lots[0]!.lot.id);
-      expect(state.runs[0]!.id).toBe(run.id);
-      expect(state.runs[0]!.stale).toBe(false);
-
-      // applying: lot fields + a new description version (source AI), the older versions stay
-      const versionsBefore = await db.lotDescriptionVersion.count({ where: { lotId: lotBefore.id } });
-      const applied = await applyLotAiRun(ctx.editor, run.id, {});
-      expect(applied.version).toBe(versionsBefore + 1);
+      // the text went straight into the lot: new title and description, a new description version (source AI), the older versions stay
       const lotAfter = await db.lot.findUniqueOrThrow({ where: { id: lotBefore.id } });
       expect(lotAfter.title).toBe(run.proposedTitle);
       expect(lotAfter.description).toBe(run.proposedDescription);
       expect(lotAfter.aiDescriptionRunId).toBe(run.id);
       expect(lotAfter.descriptionNeedsUpdate).toBe(false);
-      const v = await db.lotDescriptionVersion.findFirstOrThrow({ where: { lotId: lotBefore.id, version: applied.version } });
-      expect(v.source).toBe("AI");
-      expect(await db.lotDescriptionVersion.count({ where: { lotId: lotBefore.id } })).toBe(versionsBefore + 1);
+      expect(lotAfter.title).not.toBe(lotBefore.title);
+      const versions = await db.lotDescriptionVersion.findMany({ where: { lotId: lotBefore.id }, orderBy: { version: "asc" } });
+      expect(versions.at(-1)!.source).toBe("AI");
+      expect(versions.length).toBeGreaterThan(0);
+      // ... and it waits for approval: the approval hash no longer matches
+      expect(isLotTextApproved(lotAfter)).toBe(false);
+      const state = await getLotAiState(ctx.editor, lots[0]!.lot.id);
+      expect(state.runs[0]!.id).toBe(run.id);
+      expect(state.runs[0]!.stale).toBe(false);
+      expect(state.runs[0]!.appliedAt).not.toBeNull();
       await expect(applyLotAiRun(ctx.editor, run.id, {})).rejects.toThrow(/כבר הוחל/);
     });
 
@@ -665,12 +668,12 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       const snap = async () => ser({ items: (await db.inventoryItem.findMany({ where: { id: { in: lots.map((l) => l.item.id) } }, orderBy: { id: "asc" } })).map(({ updatedAt: _u, ...x }) => x), analyses: await db.inventoryAnalysis.findMany({ where: { inventoryItemId: { in: lots.map((l) => l.item.id) } }, orderBy: { id: "asc" } }), status: await db.inventoryStatusEvent.count({ where: { inventoryItemId: { in: lots.map((l) => l.item.id) } } }) });
       const before = await snap();
       fake.requests = [];
-      const run = await generateLotDescription(ctx.editor, lots[0]!.lot.id);
+      const run = await gen(lots[0]!.lot.id);
       expect(fake.requests[0]!.userText).toContain("חתימה"); // the findings reach the model
-      await applyLotAiRun(ctx.editor, run.id, { title: "כותרת ערוכה בידי אדם" });
+      await updateLot(ctx.editor, lots[0]!.lot.id, { title: "כותרת ערוכה בידי אדם" });
       expect(await snap()).toBe(before);
       expect((await db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } })).title).toBe("כותרת ערוכה בידי אדם");
-      // an edited preview is recorded as written by a person
+      // a text edited by a person is recorded as written by a person
       expect((await db.lotDescriptionVersion.findFirstOrThrow({ where: { lotId: lots[0]!.lot.id }, orderBy: { version: "desc" } })).source).toBe("MANUAL");
       // the books' own analysis rows were not added to
       expect(await db.inventoryAnalysis.count({ where: { inventoryItemId: { in: lots.map((l) => l.item.id) } } })).toBe(1);
@@ -685,7 +688,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       await updateReviewNote(ctx.editor, v.id, { status: "VERIFIED", conclusion: "SENTINEL-NOTE-LOT-CONCLUSION", expectedStatus: "OPEN" });
       fake.requests = [];
       fake.answer = () => lotAnswer();
-      const run = await generateLotDescription(ctx.editor, lots[0]!.lot.id);
+      const run = await gen(lots[0]!.lot.id);
       expect(fake.requests).toHaveLength(1);
       expect(JSON.stringify([fake.requests[0]!.instructions, fake.requests[0]!.userText, run.input, run.result])).not.toContain("SENTINEL-NOTE");
     });
@@ -694,34 +697,32 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       const { catalog, lots } = await setup(3);
       await merge(catalog.id, lots);
       await approveAll(lots);
-      const run1 = await generateLotDescription(ctx.editor, lots[0]!.lot.id);
-      await applyLotAiRun(ctx.editor, run1.id, {});
+      await gen(lots[0]!.lot.id);
+      const run2 = await gen(lots[0]!.lot.id); // the second text replaces the first one in the lot (the first stays in the history)
       const text = (await db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } })).description;
-      const run2 = await generateLotDescription(ctx.editor, lots[0]!.lot.id); // a fresh, not yet applied proposal
 
       await removeBookFromLot(ctx.editor, lots[0]!.lot.id, lots[2]!.item.id);
       const lot = await db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } });
       expect(lot.descriptionNeedsUpdate).toBe(true);
       expect(lot.description).toBe(text); // not deleted
-      expect(lot.aiDescriptionRunId).toBe(run1.id);
+      expect(lot.aiDescriptionRunId).toBe(run2.id);
       const state = await getLotAiState(ctx.editor, lot.id);
       expect(state.descriptionNeedsUpdate).toBe(true);
       expect(state.appliedBasedOnOlderComposition).toBe(true);
       expect(state.runs.find((r) => r.id === run2.id)!.stale).toBe(true);
-      await expect(applyLotAiRun(ctx.editor, run2.id, {})).rejects.toThrow(/הרכב הלוט השתנה/);
+      await expect(applyLotAiRun(ctx.editor, run2.id, {})).rejects.toThrow(/כבר הוחל/);
       expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).description).toBe(text); // nothing published automatically
 
       // a new run for the new composition can be applied; the flag clears
-      const run3 = await generateLotDescription(ctx.editor, lot.id);
+      const run3 = await gen(lot.id);
       expect((run3.members as unknown[]).length).toBe(2);
-      await applyLotAiRun(ctx.editor, run3.id, {});
       expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).descriptionNeedsUpdate).toBe(false);
 
-      // adding a book flags it again; discarding a proposal leaves the lot alone
+      // adding a book flags it again
       await addBooksToLot(ctx.editor, lot.id, { lotIds: [lots[2]!.lot.id] }).catch(() => undefined);
-      const run4 = await generateLotDescription(ctx.editor, lot.id);
-      await discardLotAiRun(ctx.editor, run4.id);
-      await expect(applyLotAiRun(ctx.editor, run4.id, {})).rejects.toThrow(/נדחתה/);
+      const run4 = await gen(lot.id);
+      // the text is already in the lot: a run that was applied cannot be rejected afterwards
+      await expect(discardLotAiRun(ctx.editor, run4.id)).rejects.toThrow(/כבר הוחל/);
     });
 
     it("refuses an ordinary single-book lot, an English-only answer is repeated once, an invalid answer fails the run without touching the lot", async () => {
@@ -733,7 +734,7 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       let n = 0;
       fake.requests = [];
       fake.answer = () => (++n === 1 ? lotAnswer({ description: "This is a very long English description of the books in the lot that should be rejected for the language", title: "A lot of books in English language" }) : lotAnswer());
-      const run = await generateLotDescription(ctx.editor, lots[0]!.lot.id);
+      const run = await gen(lots[0]!.lot.id);
       expect(fake.requests).toHaveLength(2);
       expect(fake.requests[1]!.userText).toContain("באנגלית");
       expect(run.requestCount).toBe(2);

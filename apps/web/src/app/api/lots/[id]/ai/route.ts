@@ -10,11 +10,13 @@ export const GET = route<Ctx>(async (req, { params }) => {
   return json(await getLotAiState(user, (await params).id));
 });
 
-/** "יצירת תיאור משותף ב-AI": no model or provider in the request - the organization's AI settings decide. */
+/** "יצירת תיאור משותף ב-AI": no model or provider in the request - the organization's AI settings decide. The result is written into the lot's details (unapproved). */
 export const POST = route<Ctx>(async (req, { params }) => {
   const user = await authenticateUser(req, "ai.analyze");
-  const run = await generateLotDescription(user, (await params).id);
-  return json({ runId: run.id });
+  // the text is written into the lot's details at once, so the permission to apply AI text is needed too
+  await authenticateUser(req, "ai.apply");
+  const { run, applyError } = await generateLotDescription(user, (await params).id);
+  return json({ runId: run.id, applied: !applyError, applyError });
 });
 
 /** The person confirms the current text still fits (clears "needs an update"). */

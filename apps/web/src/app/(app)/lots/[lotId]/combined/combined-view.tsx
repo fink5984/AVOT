@@ -26,7 +26,7 @@ import { cn } from "@/lib/cn";
 import { LotMenu, LotNotes } from "../lot-client";
 import { BooksPanel, type LotBook } from "./books-panel";
 import { CombinedGallery, type GalleryAsset } from "./combined-gallery";
-import { LotAiPanel } from "./lot-ai-panel";
+import { readTextFormat } from "@/lib/rich-text";
 import { LotTextPanel } from "./lot-text";
 import { LotMedia } from "./lot-media";
 import { lotApprovalBlock } from "@/server/services/lot-approval";
@@ -297,6 +297,10 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
               lotId={lot.id}
               title={lot.title}
               description={lot.description}
+              descriptionFormat={readTextFormat(lot.textFormat).description ?? null}
+              canGenerate={can(user.role, "ai.analyze") && can(user.role, "ai.apply") && open && !textLock}
+              initialNeedsUpdate={lot.descriptionNeedsUpdate}
+              fromAi={!!lot.aiDescriptionRunId}
               canEdit={canEdit && !textLock}
               lockNote={textLock}
               canApprove={canUser(user, "item.review.approve") && !textLock && lot.assignmentStatus === "ACTIVE"}
@@ -305,9 +309,6 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
               hash={approvalHash}
               block={approvalBlock}
             />
-            <LotAiPanel
-              key={`ai-${lot.compositionVersion}-${lot.descriptionNeedsUpdate}-${lot.aiDescriptionRunId ?? ""}`}
-              lotId={lot.id} canGenerate={can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && !textLock} canApply={can(user.role, "ai.apply") && open && !textLock} initialNeedsUpdate={lot.descriptionNeedsUpdate} />
             <BooksPanel lotId={lot.id} lotNumber={lot.lotNumber} books={books} canChange={open && canAssign} blockedReason={blockedReason} canCapture={canCapture} canAi={can(user.role, "ai.analyze")} />
           </div>
           <div className="space-y-4">
