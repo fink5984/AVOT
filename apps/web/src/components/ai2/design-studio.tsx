@@ -88,6 +88,19 @@ export function DesignStudio({ url, initial, canEdit, onChanged, label, preparin
     const timer = setInterval(() => void api<DesignView>(url).then((v) => load(v)).catch(() => undefined), 3000);
     return () => clearInterval(timer);
   }, [pending, url]);
+  // an approved cover whose final picture is not there yet (made by the background work, a backfill or an automatic fix) is
+  // looked at again for a couple of minutes, so the screen shows the finished cover and not the state it was opened in
+  const waitingFinal = !!view.approved && !!view.design && !view.design.fresh && !view.design.plainChosen && !pending;
+  useEffect(() => {
+    if (!waitingFinal) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (++tries > 40) return clearInterval(timer);
+      void api<DesignView>(url).then((v) => load(v)).catch(() => undefined);
+    }, 4000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingFinal, url]);
 
   const send = async (name: string, body: unknown, done?: string) => {
     setBusy(name);
