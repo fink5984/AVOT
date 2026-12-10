@@ -37,6 +37,12 @@ describe("bidspirit mapping and diff", () => {
     expect(map({ ...source, members: [...source.members, { itemId: "i2", inventoryNumber: "10000002", title: "ב" }] }).fields.internalCatalogNumber).toBe("10000001, 10000002");
   });
 
+  it("the author is never sent: the field goes empty, which clears one that was sent before", () => {
+    const withAuthor = { ...source, author: "רבי יואל טייטלבוים" };
+    expect(map(withAuthor).fields.mainLangAuthor).toBe("");
+    expect(payloadHash(map(withAuthor))).toBe(payloadHash(map(source)));
+  });
+
   it("a double space in a title is not a difference (the platform keeps one)", () => {
     expect(map({ ...source, title: 'אב"ד בערגסזז  מונקאטש' }).fields.mainLangName).toBe('אב"ד בערגסזז מונקאטש');
     expect(sameValue("mainLangName", "בערגסזז  מונקאטש", "בערגסזז מונקאטש")).toBe(true);

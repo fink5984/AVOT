@@ -96,7 +96,9 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
     itemIndex: String(s.lotNumber),
     mainLangName: plain(s.title),
     mainLangDesc: toHtml(trimSegments(segmentsFor(s.description, s.descriptionFormat))),
-    mainLangAuthor: plain(s.author),
+    // the house decided: the author is not sent (the platform shows it before the title). It goes EMPTY, so an author that
+    // was sent before is cleared from the lot the next time it is updated.
+    mainLangAuthor: "",
     startPrice: priceValue(s.price),
     currency: AVOT_CURRENCY,
     // every book of a combined lot: it says which books to pull from the warehouse

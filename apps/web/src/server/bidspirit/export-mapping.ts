@@ -51,7 +51,7 @@ export const PUBLIC_LEGACY_PROFILE: ExportProfile = {
     { header: "startPrice", value: (r) => r.startingPrice, type: "money" },
     { header: "mainLangName", value: (r) => r.title },
     { header: "mainLangDesc", value: (r) => r.description },
-    { header: "mainLangAuthor", value: (r) => r.author },
+    { header: "mainLangAuthor", value: () => "" },
   ],
 };
 
