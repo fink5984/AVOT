@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, CheckCircle2, CloudOff, Eye, EyeOff, Loader2, RotateCcw, Save, Send, Undo2 } from "lucide-react";
+import { Check, CheckCircle2, CloudOff, Loader2, Send, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RichTextEditor } from "@/components/ui/rich-text";
 import { useToast } from "@/components/ui/toast";
@@ -38,54 +38,63 @@ function GrowTextarea({ value, onChange, maxLength, label, className }: { value:
 }
 
 /*
- * The consignor's editing area. Every change is autosaved into the consignor's DRAFT (never the official text, never a
- * request). "שליחת השינויים לאישור" first saves what is on screen, then freezes it into a request; from then on the text
- * is locked until an editor decides, or until the consignor withdraws it (possible only before handling started).
+ * The consignor's editing area. Every change is saved straight into the BOOK (autosave): the book itself changes, so every
+ * screen shows the same text at once, an approved book returns to "בבדיקה", and the editors see who changed what. Approval:
+ * the consignor may approve ("אישור") - or an editor does. Staff changes (text, approval, photos) arrive here by themselves
+ * (PortalLive): while something is unsaved the incoming text waits, and then replaces the screen's text.
  */
 export function PortalBookEditor({ data }: { data: PortalBook }) {
   const router = useRouter();
   const toast = useToast();
-  const start = data.draft ?? data.official;
-  const [headline, setHeadline] = useState(start.headline ?? "");
-  const [desc, setDesc] = useState<Segment[]>(() => segmentsFor(start.description, start.format));
-  const [revision, setRevision] = useState<number | null>(data.draft?.revision ?? null);
-  const [save, setSave] = useState<SaveState>(data.draft ? { kind: "saved", at: data.draft.updatedAt } : { kind: "idle" });
-  const [busy, setBusy] = useState<"submit" | "discard" | "cancel" | "draft" | "approve" | null>(null);
-  const [override, setOverride] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [headline, setHeadline] = useState(data.official.headline ?? "");
+  const [desc, setDesc] = useState<Segment[]>(() => segmentsFor(data.official.description, data.official.format));
+  const [version, setVersion] = useState(data.officialVersion);
+  const [save, setSave] = useState<SaveState>({ kind: "idle" });
+  const [busy, setBusy] = useState<"approve" | "cancel" | null>(null);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inflight = useRef<Promise<number | null> | null>(null);
-  const latest = useRef({ headline, desc, revision });
-  latest.current = { headline, desc, revision };
+  const inflight = useRef<Promise<void> | null>(null);
+  const latest = useRef({ headline, desc, version });
+  latest.current = { headline, desc, version };
   // the live refresh (PortalLive) waits while something is unsaved or being saved
   useEffect(() => {
     portalBusy.current = save.kind === "saving" || dirty.current;
   });
   useEffect(() => () => void (portalBusy.current = false), []);
-  const base = data.draft?.base ?? data.official;
 
-  /** Saves what is on screen (one save at a time; a change made during a save is saved right after). */
-  const flush = useCallback(async (): Promise<number | null> => {
-    if (inflight.current) await inflight.current.catch(() => null);
-    if (!dirty.current) return latest.current.revision;
+  // new data from the server (an editor changed the text / the approval): adopt it unless something here is unsaved
+  useEffect(() => {
+    if (dirty.current || inflight.current) return;
+    const mine = latest.current;
+    const same = (data.official.headline ?? "") === mine.headline.trim() && JSON.stringify(mergeSegments(segmentsFor(data.official.description, data.official.format))) === JSON.stringify(mergeSegments(mine.desc).filter((s) => s.t));
+    latest.current.version = data.officialVersion;
+    setVersion(data.officialVersion);
+    if (!same) {
+      setHeadline(data.official.headline ?? "");
+      setDesc(segmentsFor(data.official.description, data.official.format));
+    }
+  }, [data.officialVersion, data.official.headline, data.official.description, data.official.format]);
+
+  /** Saves what is on screen into the book (one save at a time; a change made during a save is saved right after). */
+  const flush = useCallback(async (): Promise<void> => {
+    if (inflight.current) await inflight.current.catch(() => undefined);
+    if (!dirty.current) return;
     dirty.current = false;
-    const { headline: h, desc: d, revision: rev } = latest.current;
+    const { headline: h, desc: d, version: v } = latest.current;
     const segs = mergeSegments(d);
     setSave({ kind: "saving" });
     const run = (async () => {
       try {
-        const r = await api<{ revision: number; updatedAt: string }>(`/api/portal/books/${data.book.id}/draft`, {
+        const r = await api<{ detailsVersion: number; savedAt: string }>(`/api/portal/books/${data.book.id}/text`, {
           method: "PUT",
-          json: { headline: h, description: plainText(segs), format: segs, revision: rev, ...(rev === null ? { seen: data.official } : {}) },
+          json: { headline: h, description: plainText(segs), format: segs, expectedVersion: v },
         });
-        latest.current.revision = r.revision;
-        setRevision(r.revision);
-        setSave({ kind: "saved", at: r.updatedAt });
-        return r.revision;
+        latest.current.version = r.detailsVersion;
+        setVersion(r.detailsVersion);
+        setSave({ kind: "saved", at: r.savedAt });
       } catch (e) {
         const code = e instanceof ApiError ? ((e.details as { code?: string } | undefined)?.code ?? e.code) : "";
-        const fatal = ["STALE_DRAFT", "OFFICIAL_CHANGED", "LOCKED", "NOT_FOUND"].includes(code) || (e instanceof ApiError && (e.status === 404 || e.status === 409));
+        const fatal = ["STALE_DETAILS", "AI_ACTIVE", "NOT_FOUND"].includes(code) || (e instanceof ApiError && (e.status === 404 || e.status === 409));
         if (!fatal) dirty.current = true;
         setSave({ kind: "error", message: errorMessage(e), fatal });
         throw e;
@@ -95,7 +104,7 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
     })();
     inflight.current = run;
     return run;
-  }, [data.book.id, data.official]);
+  }, [data.book.id]);
 
   const schedule = useCallback(() => {
     dirty.current = true;
@@ -115,94 +124,30 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
     return () => window.removeEventListener("beforeunload", onLeave);
   }, []);
 
-  const current = { headline: headline.trim() || null, description: plainText(desc).trim() || null, format: mergeSegments(desc) };
-  const changed = headline.trim() !== (base.headline ?? "") || plainText(desc).trim() !== (base.description ?? "") || JSON.stringify(mergeSegments(segmentsFor(base.description, base.format))) !== JSON.stringify(mergeSegments(desc).filter((s) => s.t));
-
-  async function submit() {
-    if (timer.current) clearTimeout(timer.current);
-    setBusy("submit");
-    try {
-      const rev = await flush();
-      if (rev === null) {
-        toast.error("לא בוצעו שינויים לעומת הנוסח הרשמי, ולכן אין מה לשלוח.");
-        return;
-      }
-      await api(`/api/portal/books/${data.book.id}/submit`, { method: "POST", json: { revision: rev } });
-      toast.success("השינויים נשלחו לאישור");
-      router.refresh();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  /** "שמירה כטיוטה": saves what is on screen into the separate draft; the official text and an existing approval stay as they are */
-  async function saveDraftNow() {
-    if (timer.current) clearTimeout(timer.current);
-    setBusy("draft");
-    try {
-      await flush();
-      toast.success("הטיוטה נשמרה. הנוסח הרשמי לא השתנה.");
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  /** "אישור סופי" (ניהול עצמאי): the latest text becomes the official text and the details are approved - no request to the staff */
+  /** "אישור": approves the book exactly as it is now (what is on screen is saved first) */
   async function approveNow() {
-    if (!window.confirm("לאשר סופית את הכותרת והתיאור?\nהנוסח יתעדכן מיד בקטלוג, והפרטים יסומנו כמאושרים על ידיכם, ללא אישור נוסף של צוות אבות.")) return;
+    if (!window.confirm("לאשר את הכותרת והתיאור כפי שהם עכשיו?\nהספר יסומן כמאושר על ידיכם, וצוות אבות יראה זאת.")) return;
     if (timer.current) clearTimeout(timer.current);
     setBusy("approve");
     try {
-      const rev = await flush().catch(() => latest.current.revision);
-      const segs = mergeSegments(latest.current.desc);
-      await api(`/api/portal/books/${data.book.id}/approve`, {
-        method: "POST",
-        json: { headline: latest.current.headline, description: plainText(segs), format: segs, revision: rev, seen: data.official, overrideOfficial: override },
-      });
-      dirty.current = false;
-      toast.success("הנוסח אושר סופית ועודכן בקטלוג");
+      await flush();
+      await api(`/api/portal/books/${data.book.id}/approve`, { method: "POST", json: { expectedVersion: latest.current.version } });
+      toast.success("הספר אושר");
       router.refresh();
     } catch (e) {
       toast.error(errorMessage(e));
-      const code = e instanceof ApiError ? ((e.details as { code?: string } | undefined)?.code ?? e.code) : "";
-      if (["OFFICIAL_CHANGED", "STALE_DRAFT", "STALE_DETAILS", "OFFICIAL_CHANGED_SINCE_DRAFT"].includes(code)) router.refresh();
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function discard() {
-    if (!window.confirm("לבטל את כל השינויים בטיוטה ולחזור לנוסח הרשמי?")) return;
-    if (timer.current) clearTimeout(timer.current);
-    dirty.current = false;
-    setBusy("discard");
-    try {
-      await inflight.current?.catch(() => null);
-      await api(`/api/portal/books/${data.book.id}/draft`, { method: "DELETE" });
-      setHeadline(data.official.headline ?? "");
-      setDesc(segmentsFor(data.official.description, data.official.format));
-      setRevision(null);
-      latest.current.revision = null;
-      setSave({ kind: "idle" });
-      toast.success("חזרתם לנוסח הרשמי");
       router.refresh();
-    } catch (e) {
-      toast.error(errorMessage(e));
     } finally {
       setBusy(null);
     }
   }
 
   async function cancelRequest(id: string) {
-    if (!window.confirm("לבטל את השליחה? השינויים יחזרו לטיוטה שלכם ותוכלו להמשיך לערוך ולשלוח שוב.")) return;
+    if (!window.confirm("לבטל את הבקשה? אפשר יהיה להמשיך לערוך את הספר.")) return;
     setBusy("cancel");
     try {
       await api(`/api/portal/books/${data.book.id}/requests/${id}/cancel`, { method: "POST" });
-      toast.success("השליחה בוטלה. אפשר להמשיך לערוך.");
+      toast.success("הבקשה בוטלה. אפשר להמשיך לערוך.");
       router.refresh();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -212,7 +157,7 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
     }
   }
 
-  /* ───────── a request is waiting: read-only ───────── */
+  /* ───────── an older request is still waiting (sent before direct editing): read-only until it is handled ───────── */
   if (data.open) {
     const o = data.open;
     return (
@@ -226,9 +171,7 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
         </div>
         <div className="space-y-4 px-5 py-4">
           <p className="text-[13.5px] text-ink-2">
-            {o.status === "SUBMITTED"
-              ? "השינויים ממתינים לבדיקה של צוות אבות. עד ההחלטה הנוסח הרשמי נשאר כפי שהיה. אפשר לבטל את השליחה ולהמשיך לערוך, כל עוד הבדיקה לא התחילה."
-              : "צוות אבות כבר בודק את השינויים, ולכן אי אפשר לשנות אותם כעת. תוכלו לראות כאן את ההחלטה כשתתקבל."}
+            {o.status === "SUBMITTED" ? "בקשה שנשלחה בעבר ממתינה לבדיקה של צוות אבות. אפשר לבטל אותה ולהמשיך לערוך ישירות." : "צוות אבות בודק כעת את הבקשה שנשלחה. תוכלו לראות כאן את ההחלטה כשתתקבל."}
           </p>
           <DiffLegend />
           {(["headline", "description"] as const).map((f) =>
@@ -243,7 +186,7 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
           )}
           {o.status === "SUBMITTED" && (
             <Button icon={<Undo2 />} loading={busy === "cancel"} onClick={() => void cancelRequest(o.id)}>
-              ביטול השליחה והמשך עריכה
+              ביטול הבקשה והמשך עריכה
             </Button>
           )}
         </div>
@@ -252,6 +195,7 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
   }
 
   /* ───────── editing ───────── */
+  const approved = data.approval.approved;
   return (
     <section className="card overflow-hidden" data-testid="portal-editor">
       <div className="flex flex-wrap items-center gap-2 border-b border-rule px-5 py-3">
@@ -259,35 +203,6 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
         <SaveIndicator state={save} />
       </div>
       <div className="space-y-5 px-5 py-4">
-        {data.draft?.officialChanged && !data.selfManaged && (
-          <div className="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-[#6b4105]">
-            <AlertCircle className="mt-0.5 size-4 shrink-0" />
-            צוות אבות עדכן את הנוסח הרשמי מאז שהתחלתם לערוך. הטיוטה שלכם נשמרה כפי שהיא; בעת הבדיקה ישוו אותה גם לנוסח העדכני.
-          </div>
-        )}
-        {data.draft?.officialChanged && data.selfManaged && (
-          <div className="space-y-3 rounded-md border border-warn/40 bg-warn-soft px-4 py-3 text-[13px] text-[#6b4105]" role="alert" data-testid="portal-conflict">
-            <div className="flex gap-2 font-medium">
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              הנוסח הרשמי של הספר עודכן מאז שהתחלתם לערוך (על ידי צוות אבות). בדקו מה השתנה לפני שתאשרו, כדי לא לדרוס את העדכון בטעות.
-            </div>
-            <DiffLegend />
-            {data.draft.base.headline !== data.official.headline && (
-              <div>
-                <div className="mb-1 text-[12px] font-semibold">כותרת: מהנוסח שהתחלתם ממנו אל הנוסח הרשמי העדכני</div>
-                <DiffView before={{ text: data.draft.base.headline }} after={{ text: data.official.headline }} single />
-              </div>
-            )}
-            <div>
-              <div className="mb-1 text-[12px] font-semibold">תיאור: מהנוסח שהתחלתם ממנו אל הנוסח הרשמי העדכני</div>
-              <DiffView before={{ text: data.draft.base.description, segs: data.draft.base.format }} after={{ text: data.official.description, segs: data.official.format }} />
-            </div>
-            <label className="flex cursor-pointer items-start gap-2 font-medium text-ink">
-              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--color-ink)]" checked={override} onChange={(e) => setOverride(e.target.checked)} data-testid="portal-override" />
-              בדקתי את הנוסח הרשמי העדכני, ואני מאשר/ת שהנוסח שלי יחליף אותו
-            </label>
-          </div>
-        )}
         <label className="block">
           <span className="mb-1.5 block text-[13px] font-semibold text-ink-2">כותרת קטלוגית</span>
           <GrowTextarea
@@ -315,81 +230,37 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
             aria-label="תיאור קטלוגי"
             placeholder="תיאור הספר בקטלוג"
           />
-          <p className="mt-1 text-[12px] text-muted">אפשר לסמן מילים ולהדגיש אותן (Ctrl+B). השינויים נשמרים אוטומטית כטיוטה נפרדת.</p>
+          <p className="mt-1 text-[12px] text-muted">אפשר לסמן מילים ולהדגיש אותן (Ctrl+B). כל שינוי נשמר מיד בספר עצמו ומופיע אצל כולם. ספר מאושר חוזר למצב בבדיקה עד לאישור מחדש.</p>
         </div>
 
-        {changed && (
-          <div className="rounded-md border border-rule">
-            <button type="button" onClick={() => setPreview((v) => !v)} className="flex w-full items-center gap-2 px-4 py-2.5 text-[13px] font-medium text-ink-2 hover:bg-stone-2">
-              {preview ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-              {preview ? "הסתרת ההשוואה" : "מה שיניתי לעומת הנוסח הרשמי"}
-            </button>
-            {preview && (
-              <div className="space-y-3 border-t border-rule px-4 py-3">
-                <DiffLegend />
-                <div>
-                  <div className="mb-1 text-[12px] font-semibold text-muted">כותרת</div>
-                  <DiffView before={{ text: base.headline }} after={{ text: current.headline }} single />
-                </div>
-                <div>
-                  <div className="mb-1 text-[12px] font-semibold text-muted">תיאור</div>
-                  <DiffView before={{ text: base.description, segs: base.format }} after={{ text: current.description, segs: current.format }} />
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {data.selfManaged ? (
-          <div className="space-y-3 border-t border-rule pt-4" data-testid="portal-actions-self">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button size="lg" icon={<Save />} loading={busy === "draft"} disabled={!!busy || (save.kind === "error" && save.fatal)} onClick={() => void saveDraftNow()} data-testid="portal-save-draft">
-                שמירה כטיוטה
-              </Button>
-              <Button
-                variant="primary"
-                size="lg"
-                icon={<CheckCircle2 />}
-                loading={busy === "approve"}
-                disabled={!!busy || !!data.approveBlock || data.aiBusy || (!!data.draft?.officialChanged && !override) || (save.kind === "error" && save.fatal)}
-                onClick={() => void approveNow()}
-                data-testid="portal-approve"
-              >
-                אישור סופי
-              </Button>
-              {(revision !== null || changed) && (
-                <Button icon={<RotateCcw />} loading={busy === "discard"} disabled={!!busy} onClick={() => void discard()}>
-                  חזרה לנוסח הרשמי
-                </Button>
-              )}
-            </div>
-            <p className="text-[12.5px] text-muted">
-              <b>שמירה כטיוטה</b> שומרת את השינויים בנפרד, בלי לשנות את הנוסח הרשמי או אישור קיים. <b>אישור סופי</b> מעדכן את הנוסח הרשמי בקטלוג ומסמן את הפרטים כמאושרים על ידיכם, ללא אישור נוסף של צוות אבות. אפשר לאשר גם בלי לשנות דבר.
-            </p>
-            {data.approveBlock && (
-              <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-[#6b4105]" role="status" data-testid="portal-approve-block">
-                {data.approveBlock}
-              </p>
-            )}
-            {data.aiBusy && (
-              <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-[#6b4105]" role="status">
-                מתבצעת כעת פעולת AI על הספר. אפשר לאשר סופית אחרי שתסתיים.
-              </p>
-            )}
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-3 border-t border-rule pt-4">
-            <Button variant="primary" size="lg" icon={<Send />} loading={busy === "submit"} disabled={!!busy || !changed || (save.kind === "error" && save.fatal)} onClick={() => void submit()} data-testid="portal-submit">
-              שליחת השינויים לאישור
+        <div className="space-y-3 border-t border-rule pt-4" data-testid="portal-actions-self">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="primary"
+              size="lg"
+              icon={<CheckCircle2 />}
+              loading={busy === "approve"}
+              disabled={!!busy || approved || !!data.approveBlock || data.aiBusy || save.kind === "saving" || (save.kind === "error" && save.fatal)}
+              onClick={() => void approveNow()}
+              data-testid="portal-approve"
+            >
+              {approved ? "מאושר" : "אישור"}
             </Button>
-            {(revision !== null || changed) && (
-              <Button icon={<RotateCcw />} loading={busy === "discard"} disabled={!!busy} onClick={() => void discard()}>
-                חזרה לנוסח הרשמי
-              </Button>
-            )}
-            <span className="text-[12.5px] text-muted">{changed ? "עד השליחה והאישור, הנוסח הרשמי בקטלוג לא משתנה." : "עדיין לא בוצעו שינויים."}</span>
           </div>
-        )}
+          <p className="text-[12.5px] text-muted">
+            <b>אישור</b> מסמן שהכותרת והתיאור, כפי שהם עכשיו, מאושרים על ידיכם. גם צוות אבות יכול לאשר אותם.
+          </p>
+          {data.approveBlock && (
+            <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-[#6b4105]" role="status" data-testid="portal-approve-block">
+              {data.approveBlock}
+            </p>
+          )}
+          {data.aiBusy && (
+            <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-[#6b4105]" role="status">
+              מתבצעת כעת פעולת AI על הספר. אפשר לערוך ולאשר אחרי שתסתיים.
+            </p>
+          )}
+        </div>
       </div>
     </section>
   );
@@ -407,7 +278,7 @@ function SaveIndicator({ state }: { state: SaveState }) {
   if (state.kind === "saved")
     return (
       <span className="ms-auto inline-flex items-center gap-1 text-[12.5px] text-green-2" role="status" data-testid="portal-saved">
-        <Check className="size-3.5" /> נשמר בטיוטה · <span className="num">{fmt.dateTime(new Date(state.at))}</span>
+        <Check className="size-3.5" /> נשמר בספר · <span className="num">{fmt.dateTime(new Date(state.at))}</span>
       </span>
     );
   return (
@@ -472,36 +343,22 @@ export function OfficialText({ text }: { text: PortalBook["official"] }) {
 }
 
 
-/** "מצב עריכת התוכן והאישור": one quiet line under the book's title - how the text is managed and where the approval stands. */
+/** "מצב התוכן הקטלוגי": one quiet line under the book's title - where the approval stands (the same state the staff see). */
 export function PortalStatusBar({ data }: { data: PortalBook }) {
   const a = data.approval;
   return (
-    <section className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-rule bg-paper px-4 py-3 text-[13px]" data-testid="portal-status" aria-label="מצב עריכת התוכן והאישור">
+    <section className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-rule bg-paper px-4 py-3 text-[13px]" data-testid="portal-status" aria-label="מצב התוכן הקטלוגי">
       <span className="font-semibold text-ink">מצב התוכן הקטלוגי</span>
-      {data.selfManaged ? (
-        <span className="rounded bg-info-soft px-2 py-0.5 text-[12px] font-medium text-info" data-testid="portal-mode">
-          ניהול עצמאי: אתם עורכים ומאשרים
-        </span>
-      ) : (
-        <span className="rounded bg-stone px-2 py-0.5 text-[12px] font-medium text-ink-2" data-testid="portal-mode">
-          שינויים נשלחים לאישור צוות אבות
-        </span>
-      )}
       {a.approved ? (
         <span className="inline-flex items-center gap-1 rounded bg-green-soft px-2 py-0.5 text-[12px] font-medium text-green-2" data-testid="portal-approval">
           <CheckCircle2 className="size-3.5" /> מאושר{a.approvedAt ? ` · ${fmt.dateTime(new Date(a.approvedAt))}` : ""}
         </span>
       ) : (
         <span className="rounded bg-warn-soft px-2 py-0.5 text-[12px] font-medium text-warn" data-testid="portal-approval">
-          {data.selfManaged ? "ממתין לאישור שלכם" : "טרם אושר"}
+          ממתין לבדיקה ולאישור
         </span>
       )}
-      {a.approved && a.draftPending && (
-        <span className="text-warn" data-testid="portal-draft-pending">
-          הספר מאושר, אך קיימת טיוטה שטרם אושרה. הנוסח המאושר הוא הנוסח הרשמי עד שתאשרו את הטיוטה.
-        </span>
-      )}
-      {!a.approved && a.draftPending && !data.selfManaged && <span className="text-muted">יש טיוטה שטרם נשלחה לאישור.</span>}
+      <span className="text-muted">השינויים נשמרים בספר עצמו, ונראים אצל כולם מיד.</span>
     </section>
   );
 }

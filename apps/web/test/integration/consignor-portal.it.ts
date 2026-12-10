@@ -12,7 +12,7 @@ import { updateLot } from "@/server/services/lots";
 import { approveReview } from "@/server/services/item-review";
 import { acceptInvite, updateUser } from "@/server/services/users";
 import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive } from "@/server/services/consignor-access";
-import { cancelRequest, changeOwnPassword, discardDraft, getMyBook, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
+import { approveBook, cancelRequest, changeOwnPassword, discardDraft, getMyBook, saveBookText, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
 import { consignorStamp, decide, itemConsignorChanges, listConsignorChanges, openChangeRequests, startHandling } from "@/server/services/consignor-changes";
 import { createReadyItem, hasDb, makeOrg } from "./helpers";
 
@@ -333,6 +333,40 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
     expect(after).toMatchObject({ reviewStatus: "IN_REVIEW", catalogHeadline: "תיקון לספר מאושר" });
     expect(after.detailsVersion).toBe(mid.detailsVersion + 1);
+  });
+
+  it("direct editing: the consignor's text goes straight into the book, an approved book returns to review, an editor sees who changed it, both can approve", async () => {
+    const item = await book(mine);
+    await approveReview(ctx.admin, item.id, { detailsVersion: await version(item.id) });
+    const v0 = await version(item.id);
+    // a bold-only change: no new text, but the approval is withdrawn all the same
+    const bold = await saveBookText(portal, item.id, { headline: "ספר נועם אלימלך - דפוס ישן", description: "עותק של הספר, דפוס לבוב. בעמוד השער מופיע רישום בעלות.", format: [{ t: "עותק של הספר, דפוס לבוב. " }, { t: "בעמוד השער מופיע רישום בעלות.", b: true }], expectedVersion: v0 });
+    expect(bold.reviewStatus).toBe("IN_REVIEW");
+    expect(bold.returnedToReview).toBe(true);
+    // a text change: the BOOK itself changes (not a draft), at a new version
+    const s1 = await saveBookText(portal, item.id, { headline: "כותרת חדשה של המפקיד", description: "תיאור חדש של המפקיד", format: null, expectedVersion: bold.detailsVersion });
+    expect(s1.detailsVersion).toBe(bold.detailsVersion + 1);
+    const row = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(row).toMatchObject({ catalogHeadline: "כותרת חדשה של המפקיד", catalogDescription: "תיאור חדש של המפקיד", reviewStatus: "IN_REVIEW" });
+    // everybody reads the same text: the portal, and the staff's own view with the consignor named as the editor
+    expect((await getMyBook(portal2, item.id)).official.headline).toBe("כותרת חדשה של המפקיד");
+    const last = await db.auditLog.findFirstOrThrow({ where: { inventoryItemId: item.id, action: "inventory.updated" }, orderBy: { createdAt: "desc" } });
+    expect(last.data).toMatchObject({ via: "portal" });
+    // a save over a version the consignor never saw is refused
+    await expect(saveBookText(portal, item.id, { headline: "ישן", expectedVersion: s1.detailsVersion - 1 })).rejects.toThrow(/עודכנו בינתיים/);
+    // another consignor's account can never write it
+    await expect(saveBookText(otherPortal, item.id, { headline: "זר", expectedVersion: s1.detailsVersion })).rejects.toThrow(/לא נמצא/);
+    // the consignor approves (any consignor, not only a self-managed one); the approval is theirs
+    await approveBook(portal, item.id, { expectedVersion: s1.detailsVersion });
+    const done = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(done).toMatchObject({ reviewStatus: "APPROVED", approvedVersion: s1.detailsVersion, approvedById: portal.userId });
+    // a new change returns it to review again, and an editor can approve it back
+    const s2 = await saveBookText(portal, item.id, { headline: "כותרת שנייה", description: "תיאור חדש של המפקיד", format: null, expectedVersion: s1.detailsVersion });
+    expect(s2.reviewStatus).toBe("IN_REVIEW");
+    await approveReview(ctx.admin, item.id, { detailsVersion: s2.detailsVersion });
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).reviewStatus).toBe("APPROVED");
+    // approving a version that is no longer current is refused
+    await expect(approveBook(portal, item.id, { expectedVersion: s1.detailsVersion })).rejects.toThrow(/עודכן בינתיים/);
   });
 
   it("an approved book decided by an editor WITHOUT final approval: the text changes and the book stays in review (it was already returned to review by the draft; no bypass)", async () => {

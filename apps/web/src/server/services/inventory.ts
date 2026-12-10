@@ -230,6 +230,8 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
    * and the same transaction approves the details at the new version, in the consignor's name (item-review.ts approveByConsignor).
    */
   selfApprove?: { reason: string; refId?: string };
+  /** the consignor's own edit of the catalog text in the portal (it goes straight into the book; the book returns to review) */
+  consignorEdit?: boolean;
   /** added to the "inventory.updated" audit entry (e.g. the consignor request id) */
   auditData?: Record<string, unknown>;
   /** "גרסאות הספר": what the saved version says this change was (default: from `source`) */
@@ -272,7 +274,7 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
   const descAfter = format === undefined ? descBefore : format === Prisma.DbNull ? null : ((format as TextFormat).catalogDescription ?? null);
   const descFormatChanged = !(!descBefore?.length && !descAfter?.length) && !(descBefore?.length && descAfter?.length && sameSegments(descBefore, descAfter));
   const touchesCatalog = material.some((f) => f === "catalogHeadline" || f === "catalogDescription") || descFormatChanged;
-  if (touchesCatalog && !opts.selfApprove) await assertBookCatalogEditable(user, id);
+  if (touchesCatalog && !opts.selfApprove && !opts.consignorEdit) await assertBookCatalogEditable(user, id);
   const updated = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${id}::uuid FOR UPDATE`;
     if (opts.expectedVersion !== undefined) {

@@ -19,6 +19,7 @@ export async function buildReviewSummary({ item, events, audit }: Pick<Detail, "
     startedAt: startEvent?.createdAt.toISOString() ?? null,
     lastEditBy: lastEdit?.user?.name ?? null,
     lastEditAt: lastEdit?.createdAt.toISOString() ?? null,
+    lastEditByConsignor: (lastEdit?.data as { via?: string } | null)?.via === "portal",
     aiAdditionBy: aiEdit?.user?.name ?? null,
     aiAdditionAt: aiEdit?.createdAt.toISOString() ?? null,
     previousApprovedBy: prevName,

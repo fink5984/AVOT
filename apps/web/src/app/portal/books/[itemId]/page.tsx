@@ -44,7 +44,7 @@ export default async function PortalBookPage({ params }: { params: Promise<{ ite
       <PortalGallery photos={data.photos} title={data.book.title} />
 
       <div className="mx-auto w-full max-w-[1100px] space-y-6 lg:max-w-none">
-        <PortalBookEditor key={`${data.open?.id ?? "edit"}-${data.draft?.revision ?? 0}-${data.officialVersion}`} data={data} />
+        <PortalBookEditor key={data.open?.id ?? "edit"} data={data} />
         {data.open && <OfficialText text={data.official} />}
         <PortalHistory history={data.history} />
       </div>

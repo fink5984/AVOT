@@ -11,7 +11,6 @@ import { normalizeQuery } from "@/lib/search-text";
 import type { Segment } from "@/lib/rich-text";
 import { photoReadiness } from "./photo-readiness";
 import { isConsignorManaged } from "./catalog-ownership";
-import { changeStatus } from "./item-status";
 import { OPEN, bookWhere, ownBook } from "./consignor-scope";
 import { changedFields, formatJson, lotTargetOf, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, textInputSchema, type CatalogText } from "./consignor-text";
 
@@ -35,7 +34,8 @@ const photoUrl = (id: string, kind: "thumb" | "preview", v: string) => `/api/por
  * The ONE write of the book itself that the portal reaches is the consignor's own final approval (self-managed catalog
  * content); it lives in its own narrow module and returns only a version and a date, never a book row.
  */
-export { finalizeBook, finalizeSchema } from "./consignor-self-approval";
+export { approveBook, approveBookSchema, finalizeBook, finalizeSchema, saveBookText, saveTextSchema } from "./consignor-self-approval";
+import { returnToReview } from "./consignor-self-approval";
 
 export type PortalBookState = "none" | "draft" | "submitted" | "in_review" | "approved" | "partially_approved" | "rejected";
 
@@ -221,19 +221,6 @@ export const saveDraftSchema = textInputSchema.extend({
   /** first save only: the official text the page was showing, so a draft is never based on text the consignor did not see */
   seen: z.object({ headline: z.string().nullable(), description: z.string().nullable(), format: z.array(z.any()).nullable() }).optional(),
 });
-
-/**
- * "כל שינוי של המפקיד מחזיר את הספר לבדיקה": the moment a saved draft really differs from the official text, an APPROVED book
- * goes back to "בבדיקה" (the approval is withdrawn, the official text itself stays as it is). Everybody who has the book open
- * learns it through the shared poll (reviewStatus + consignorStamp). Returns whether the approval was withdrawn.
- */
-async function returnToReview(tx: Tx, p: PortalPrincipal, item: { id: string; reviewStatus: string; approvedAt: Date | null; approvedById: string | null; approvedVersion: number | null }, official: CatalogText, text: CatalogText) {
-  const fields = changedFields(official, text);
-  if (!fields.length || item.reviewStatus !== "APPROVED") return false;
-  await changeStatus(tx, p, item.id, "REVIEW", "IN_REVIEW", { reason: "המפקיד שינה את הכותרת או התיאור: האישור בוטל עד לאישור מחדש", refType: "consignor_draft" });
-  await audit(p, { action: "item_review.invalidated", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { fields, via: "portal_draft", previousApprovedById: item.approvedById, previousApprovedAt: item.approvedAt?.toISOString() ?? null, previousApprovedVersion: item.approvedVersion } }, tx);
-  return true;
-}
 
 /** Autosave of the draft. Never touches the official text, never creates a request (but an approved book returns to review). */
 export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.infer<typeof saveDraftSchema>) {

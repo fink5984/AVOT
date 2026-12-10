@@ -53,6 +53,8 @@ export interface ReviewSummary {
   startedBy: string | null;
   startedAt: string | null;
   lastEditBy: string | null;
+  /** the last edit was made by the consignor in the portal */
+  lastEditByConsignor?: boolean;
   lastEditAt: string | null;
   aiAdditionBy: string | null;
   aiAdditionAt: string | null;
@@ -661,7 +663,7 @@ export function ItemReviewPanel({
       <ul className="mt-1 space-y-0.5 text-[12.5px] text-ink-2">
         {summary.lastEditBy && (
           <li>
-            נערך לאחרונה על ידי {summary.lastEditBy} · {when(summary.lastEditAt)}
+            נערך לאחרונה על ידי {summary.lastEditBy}{summary.lastEditByConsignor ? " (המפקיד, מהאזור האישי)" : ""} · {when(summary.lastEditAt)}
           </li>
         )}
         {summary.aiAdditionAt && (
