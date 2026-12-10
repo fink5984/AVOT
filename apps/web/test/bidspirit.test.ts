@@ -43,6 +43,11 @@ describe("bidspirit mapping and diff", () => {
     expect(payloadHash(map(withAuthor))).toBe(payloadHash(map(source)));
   });
 
+  it("commas that follow each other come back from the platform with spaces between them: the same text", () => {
+    expect(sameValue("mainLangDesc", "בני משפחת , ,, ,מקהילת פאפא", "בני משפחת ,,,,מקהילת פאפא")).toBe(true);
+    expect(sameValue("mainLangDesc", "אחד, שניים", "אחד שניים")).toBe(false);
+  });
+
   it("a double space in a title is not a difference (the platform keeps one)", () => {
     expect(map({ ...source, title: 'אב"ד בערגסזז  מונקאטש' }).fields.mainLangName).toBe('אב"ד בערגסזז מונקאטש');
     expect(sameValue("mainLangName", "בערגסזז  מונקאטש", "בערגסזז מונקאטש")).toBe(true);

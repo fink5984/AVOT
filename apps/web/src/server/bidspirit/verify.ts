@@ -32,11 +32,13 @@ const NUMERIC = new Set(["startPrice", "categoryId"]);
 export function normalizeValue(field: string, v: unknown): string {
   if (v === null || v === undefined) return "";
   let s = String(v);
-  if (RICH_FIELDS.has(field)) return htmlToText(s, true);
+  // the platform puts a space between commas that follow each other (",,,," comes back as ", ,, ,"): the same text
+  const commas = (t: string) => t.replace(/,[ \t]+(?=,)/g, ",");
+  if (RICH_FIELDS.has(field)) return commas(htmlToText(s, true));
   if (NUMERIC.has(field) && s.trim() !== "" && Number.isFinite(Number(s))) return String(Number(s));
   if (field === "currency") return currencyCode(s);
   s = decodeEntities(s.replace(/<br\s*\/?>/gi, "\n"));
-  return s.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ").replace(/ $/gm, "").trim();
+  return commas(s.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[ \t ]+/g, " ").replace(/ $/gm, "").trim());
 }
 
 export const sameValue = (field: string, a: unknown, b: unknown) => normalizeValue(field, a) === normalizeValue(field, b);
