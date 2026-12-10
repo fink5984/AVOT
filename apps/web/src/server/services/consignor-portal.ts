@@ -11,6 +11,7 @@ import { normalizeQuery } from "@/lib/search-text";
 import type { Segment } from "@/lib/rich-text";
 import { photoReadiness } from "./photo-readiness";
 import { isConsignorManaged } from "./catalog-ownership";
+import { changeStatus } from "./item-status";
 import { OPEN, bookWhere, ownBook } from "./consignor-scope";
 import { changedFields, formatJson, lotTargetOf, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, textInputSchema, type CatalogText } from "./consignor-text";
 
@@ -195,6 +196,25 @@ export async function getMyBook(p: PortalPrincipal, itemId: string) {
 }
 export type PortalBook = Awaited<ReturnType<typeof getMyBook>>;
 
+/**
+ * The cheap value the portal polls (see PortalLive): everything an editor can change about the consignor's book - the
+ * official text (version), the approval, the request and its status, the photos, an AI run. The consignor's OWN draft is not
+ * in it (their own autosave must never reload their page). One book, or (no itemId) all of the consignor's books.
+ */
+export async function portalStamp(p: PortalPrincipal, itemId?: string) {
+  if (itemId) await ownBook(p, itemId);
+  const items = bookWhere(p, itemId ? { id: itemId } : {});
+  const [it, ph, rq, dr] = await Promise.all([
+    db.inventoryItem.aggregate({ where: items, _count: { _all: true }, _max: { updatedAt: true, detailsVersion: true } }),
+    db.photoAsset.aggregate({ where: { organizationId: p.organizationId, deletedAt: null, item: items }, _count: { _all: true }, _max: { updatedAt: true } }),
+    db.consignorChangeRequest.aggregate({ where: { organizationId: p.organizationId, consignorId: p.consignorId, ...(itemId ? { inventoryItemId: itemId } : {}) }, _count: { _all: true }, _max: { updatedAt: true } }),
+    // the list shows "טיוטה": a draft that appears / disappears counts, its text does not
+    itemId ? Promise.resolve(0) : db.consignorEditDraft.count({ where: { organizationId: p.organizationId, consignorId: p.consignorId } }),
+  ]);
+  const reviews = await db.inventoryItem.groupBy({ by: ["reviewStatus"], where: items, _count: { _all: true } });
+  return [it._count._all, it._max.updatedAt?.getTime(), it._max.detailsVersion, reviews.map((r) => `${r.reviewStatus}${r._count._all}`).sort().join(","), ph._count._all, ph._max.updatedAt?.getTime(), rq._count._all, rq._max.updatedAt?.getTime(), dr].join("|");
+}
+
 export const saveDraftSchema = textInputSchema.extend({
   /** the draft revision this save is based on; null = the first save (no draft yet) */
   revision: z.number().int().min(1).nullable(),
@@ -202,7 +222,20 @@ export const saveDraftSchema = textInputSchema.extend({
   seen: z.object({ headline: z.string().nullable(), description: z.string().nullable(), format: z.array(z.any()).nullable() }).optional(),
 });
 
-/** Autosave of the draft. Never touches the official text, never creates a request. */
+/**
+ * "כל שינוי של המפקיד מחזיר את הספר לבדיקה": the moment a saved draft really differs from the official text, an APPROVED book
+ * goes back to "בבדיקה" (the approval is withdrawn, the official text itself stays as it is). Everybody who has the book open
+ * learns it through the shared poll (reviewStatus + consignorStamp). Returns whether the approval was withdrawn.
+ */
+async function returnToReview(tx: Tx, p: PortalPrincipal, item: { id: string; reviewStatus: string; approvedAt: Date | null; approvedById: string | null; approvedVersion: number | null }, official: CatalogText, text: CatalogText) {
+  const fields = changedFields(official, text);
+  if (!fields.length || item.reviewStatus !== "APPROVED") return false;
+  await changeStatus(tx, p, item.id, "REVIEW", "IN_REVIEW", { reason: "המפקיד שינה את הכותרת או התיאור: האישור בוטל עד לאישור מחדש", refType: "consignor_draft" });
+  await audit(p, { action: "item_review.invalidated", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { fields, via: "portal_draft", previousApprovedById: item.approvedById, previousApprovedAt: item.approvedAt?.toISOString() ?? null, previousApprovedVersion: item.approvedVersion } }, tx);
+  return true;
+}
+
+/** Autosave of the draft. Never touches the official text, never creates a request (but an approved book returns to review). */
 export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.infer<typeof saveDraftSchema>) {
   const text = normalizeText(input);
   return db.$transaction(async (tx) => {
@@ -216,7 +249,8 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
         where: { id: draft.id },
         data: { headline: text.headline, description: text.description, format: formatJson(text.format) ?? Prisma.DbNull, revision: { increment: 1 }, updatedById: p.userId },
       });
-      return { revision: u.revision, updatedAt: u.updatedAt.toISOString() };
+      const returned = await returnToReview(tx, p, item, officialOf(item), text);
+      return { revision: u.revision, updatedAt: u.updatedAt.toISOString(), returnedToReview: returned };
     }
     if (input.revision !== null) throw new AppError("CONFLICT", "הטיוטה כבר נשלחה או בוטלה בינתיים. רעננו את הדף.", { code: "STALE_DRAFT" });
     // the first save starts the draft from the CURRENT official text, which must be the text the page showed
@@ -241,7 +275,8 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
         updatedById: p.userId,
       },
     });
-    return { revision: created.revision, updatedAt: created.updatedAt.toISOString() };
+    const returned = await returnToReview(tx, p, item, official, text);
+    return { revision: created.revision, updatedAt: created.updatedAt.toISOString(), returnedToReview: returned };
   });
 }
 

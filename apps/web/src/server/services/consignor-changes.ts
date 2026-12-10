@@ -383,3 +383,16 @@ export async function listConsignorChanges(user: UserPrincipal, o: z.infer<typeo
 export async function waitingCount(orgId: string) {
   return db.consignorChangeRequest.count({ where: { organizationId: orgId, status: "SUBMITTED" } });
 }
+
+/**
+ * One cheap value for the shared poll of an open book (see AiActivity): the consignor's draft (last save) and the newest
+ * request (id + status). When either differs from what a page holds, the page refreshes - so a consignor's edit, a
+ * submission or a withdrawal appears for the editors without a manual reload.
+ */
+export async function consignorStamp(orgId: string, itemId: string) {
+  const [draft, req] = await Promise.all([
+    db.consignorEditDraft.aggregate({ where: { organizationId: orgId, inventoryItemId: itemId }, _max: { updatedAt: true }, _count: { _all: true } }),
+    db.consignorChangeRequest.findFirst({ where: { organizationId: orgId, inventoryItemId: itemId }, orderBy: { updatedAt: "desc" }, select: { id: true, status: true, updatedAt: true } }),
+  ]);
+  return { draft: draft._count._all ? (draft._max.updatedAt?.getTime() ?? 0) : 0, req: req ? `${req.id}:${req.status}:${req.updatedAt.getTime()}` : "" };
+}

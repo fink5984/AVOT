@@ -2,6 +2,7 @@ import Link from "next/link";
 import { BookOpen, ImageOff, Search } from "lucide-react";
 import { requirePortalPage } from "@/server/auth/principal";
 import { listMyBooks } from "@/server/services/consignor-portal";
+import { PortalLive } from "@/components/portal/portal-live";
 import { BookStateChip } from "@/components/portal/book-state";
 import { fmt } from "@/i18n";
 
@@ -17,6 +18,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
 
   return (
     <div className="space-y-6">
+      <PortalLive />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[24px] font-semibold tracking-[-0.02em]">הספרים שלי</h1>

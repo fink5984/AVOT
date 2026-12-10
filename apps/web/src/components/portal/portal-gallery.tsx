@@ -3,12 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ImageOff, Maximize2 } from "lucide-react";
 import { ImageViewer, type ViewerItem } from "@/components/image-viewer";
-import { cn } from "@/lib/cn";
 
 type Photo = { id: string; rotation: number; thumbUrl: string; previewUrl: string };
 
 /*
- * The book's photos in the consignor portal: ALL of them, large, in the order and rotation set in the system, each at its
+ * The book's photos in the consignor portal: ALL of them, as small thumbnails like the studio's gallery (the full size opens on click), in the order and rotation set in the system, each at its
  * own proportions (nothing is cropped - a tall page stays tall, a wide spread stays wide). View only: no upload, delete,
  * reorder, rotate or download, and nothing of the internal gallery's management or API (the images come from the portal's
  * own photo route). A click opens the same full-screen viewer the studio uses: zoom, pan, previous / next, Esc.
@@ -33,13 +32,13 @@ function Tile({ photo, index, title, eager, onOpen }: { photo: Photo; index: num
       onClick={onOpen}
       aria-label={`הגדלת תמונה ${index + 1}`}
       data-testid="portal-photo"
-      className="group relative block w-full overflow-hidden rounded-lg border border-rule bg-stone-2 shadow-card transition-shadow hover:shadow-pop focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+      className="group relative block w-full overflow-hidden rounded-md border border-rule bg-stone-2 shadow-card transition-shadow hover:shadow-pop focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
       style={{ aspectRatio: String(ratio) }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         ref={img}
-        src={photo.previewUrl}
+        src={photo.thumbUrl}
         alt={`${title} - תמונה ${index + 1}`}
         loading={eager ? "eager" : "lazy"}
         decoding="async"
@@ -53,9 +52,9 @@ function Tile({ photo, index, title, eager, onOpen }: { photo: Photo; index: num
               : undefined
         }
       />
-      <span className="num absolute bottom-2 end-2 rounded-full bg-ink/70 px-2 py-0.5 text-[11.5px] text-white">{index + 1}</span>
-      <span className="absolute start-2 top-2 flex size-8 items-center justify-center rounded-full bg-paper/90 opacity-0 shadow-card transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden>
-        <Maximize2 className="size-4" />
+      <span className="num absolute bottom-1 end-1 rounded-full bg-ink/70 px-1.5 py-px text-[10.5px] text-white">{index + 1}</span>
+      <span className="absolute start-1 top-1 flex size-6 items-center justify-center rounded-full bg-paper/90 opacity-0 shadow-card transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden>
+        <Maximize2 className="size-3.5" />
       </span>
     </button>
   );
@@ -84,9 +83,9 @@ export function PortalGallery({ photos, title }: { photos: Photo[]; title: strin
           <span className="num">{photos.length}</span> {photos.length === 1 ? "תמונה" : "תמונות"} · לחיצה על תמונה מגדילה אותה
         </span>
       </div>
-      <ul className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+      <ul className="grid grid-cols-3 items-start gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8">
         {photos.map((p, i) => (
-          <li key={p.id} className={cn(i === 0 && photos.length > 2 && "sm:col-span-2")}>
+          <li key={p.id}>
             <Tile photo={p} index={i} title={title} eager={i < 3} onOpen={() => setViewer(i)} />
           </li>
         ))}

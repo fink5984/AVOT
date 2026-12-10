@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { requirePortalPage } from "@/server/auth/principal";
 import { AppError } from "@/server/errors";
 import { getMyBook } from "@/server/services/consignor-portal";
+import { PortalLive } from "@/components/portal/portal-live";
 import { PortalGallery } from "@/components/portal/portal-gallery";
 import { OfficialText, PortalBookEditor, PortalHistory, PortalStatusBar } from "@/components/portal/portal-book-editor";
 
@@ -23,6 +24,7 @@ export default async function PortalBookPage({ params }: { params: Promise<{ ite
   if (!data) notFound();
   return (
     <div className="space-y-6">
+      <PortalLive book={data.book.id} />
       <div>
         <Link href="/portal" className="inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink">
           <ChevronRight className="size-4" /> הספרים שלי

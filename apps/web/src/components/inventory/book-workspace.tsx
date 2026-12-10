@@ -11,7 +11,7 @@ import { ItemReviewPanel } from "@/components/ai/item-review-panel";
 import { ItemVersionsPanel } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { serializeItemFormat } from "@/lib/rich-text";
-import { itemConsignorChanges } from "@/server/services/consignor-changes";
+import { consignorStamp, itemConsignorChanges } from "@/server/services/consignor-changes";
 import { photoReadiness } from "@/server/services/photo-readiness";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { db } from "@/server/db";
@@ -50,7 +50,7 @@ export async function BookWorkspace({
   bookLabel?: string;
 }) {
   const { item } = detail;
-  const [notes, stamp, summary, consignorChanges, approveGate, managed, approver, consignorDraft] = await Promise.all([
+  const [notes, stamp, summary, consignorChanges, approveGate, managed, approver, consignorDraft, consignorLive] = await Promise.all([
     listReviewNotes(user.organizationId, [item.id]),
     noteStamp(user.organizationId, item.id),
     buildReviewSummary(detail),
@@ -61,6 +61,7 @@ export async function BookWorkspace({
     isConsignorManaged(user.organizationId, item.consignorId),
     item.approvedById && item.reviewStatus === "APPROVED" ? db.user.findUnique({ where: { id: item.approvedById }, select: { role: true } }) : Promise.resolve(null),
     item.consignorId ? db.consignorEditDraft.count({ where: { inventoryItemId: item.id, consignorId: item.consignorId } }) : Promise.resolve(0),
+    consignorStamp(user.organizationId, item.id),
   ]);
   const canEdit = can(user.role, "inventory.edit");
   const openNotes = (notes.get(item.id) ?? []).filter((n) => n.status === "OPEN").length;
@@ -69,7 +70,7 @@ export async function BookWorkspace({
     <>
       {/* "המפקיד הציע שינויים": at the top of the page, linking to the panel (open and prominent below the photos) */}
       {pendingChange && <ConsignorChangesBanner status={pendingChange.status} consignor={pendingChange.consignor.name} bookLabel={bookLabel} />}
-      <AiActivity bookLabel={bookLabel} itemId={item.id} initial={{ aiStatus: ai.aiStatus, aiError: ai.aiError, detailsVersion: item.detailsVersion, photoStatus: item.photoStatus, notes: stamp, activity: ai.activity }} currentUserId={user.userId} />
+      <AiActivity bookLabel={bookLabel} itemId={item.id} initial={{ aiStatus: ai.aiStatus, aiError: ai.aiError, detailsVersion: item.detailsVersion, photoStatus: item.photoStatus, reviewStatus: item.reviewStatus, consignor: consignorLive, notes: stamp, activity: ai.activity }} currentUserId={user.userId} />
       {/* source photos, close-ups, catalog pictures and the cover - one place */}
       <BookMedia key={`media-${item.id}`} itemId={item.id} source={gallery} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} />
       {pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}

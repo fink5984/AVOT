@@ -11,6 +11,7 @@ import { cn } from "@/lib/cn";
 import { FIELD_DECISION_LABEL, FIELD_LABEL, PORTAL_STATUS_LABEL, type ChangeStatus } from "@/lib/consignor-change-labels";
 import { mergeSegments, plainText, segmentsFor, type Segment } from "@/lib/rich-text";
 import { fmt } from "@/i18n";
+import { portalBusy } from "@/components/portal/portal-live";
 import { DiffLegend, DiffView } from "@/components/consignor-changes/diff-view";
 import { FormattedText } from "@/components/ui/rich-text";
 import type { PortalBook } from "@/server/services/consignor-portal";
@@ -57,6 +58,11 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
   const inflight = useRef<Promise<number | null> | null>(null);
   const latest = useRef({ headline, desc, revision });
   latest.current = { headline, desc, revision };
+  // the live refresh (PortalLive) waits while something is unsaved or being saved
+  useEffect(() => {
+    portalBusy.current = save.kind === "saving" || dirty.current;
+  });
+  useEffect(() => () => void (portalBusy.current = false), []);
   const base = data.draft?.base ?? data.official;
 
   /** Saves what is on screen (one save at a time; a change made during a save is saved right after). */

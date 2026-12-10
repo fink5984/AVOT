@@ -1,6 +1,7 @@
 import { authenticateUser } from "@/server/auth/principal";
 import { json, parseJson, route } from "@/server/http";
 import { noteStamp } from "@/server/services/review-notes";
+import { consignorStamp } from "@/server/services/consignor-changes";
 import { getAiLite, getAiState, requestAnalysis, requestSchema } from "@/server/services/ai-analysis";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -12,8 +13,8 @@ export const GET = route<Ctx>(async (req, { params }) => {
   // ?lite=1: the small state the open pages poll (see getAiLite)
   if (new URL(req.url).searchParams.get("lite") === "1") {
     // ONE poll for everything shared on an open book: the AI state, plus the stamp of its review notes (the notes module is not an AI module: it is joined here, never inside the AI code)
-    const [lite, notes] = await Promise.all([getAiLite(user, id), noteStamp(user.organizationId, id)]);
-    return json({ ...lite, notes });
+    const [lite, notes, consignor] = await Promise.all([getAiLite(user, id), noteStamp(user.organizationId, id), consignorStamp(user.organizationId, id)]);
+    return json({ ...lite, notes, consignor });
   }
   return json(await getAiState(user, id));
 });
