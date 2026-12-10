@@ -18,7 +18,7 @@ import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
 import { isLotTextApproved } from "./lot-approval-state";
 import { badgeSupported, contentHashOf, keepManual, manualAfterEdit, PROSE_WORDS, repeatsLine, verifyCopy, wordsSupported, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
-import { rankLeads, suggestLeads } from "../ai/cover-lead";
+import { LEADS_VERSION, rankLeads, suggestLeads } from "../ai/cover-lead";
 import { designCopySchema, MAGNIFIER_SHAPES, type BadgeCode, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
 import { straightenPage, trimToItem, validQuad } from "../design/mask";
@@ -482,7 +482,7 @@ export async function designsWithoutWide(organizationId: string): Promise<string
 export async function designsWithoutLeads(organizationId: string): Promise<string[]> {
   const ids = await publishedDesigns(organizationId, {});
   const rows = await db.itemDesign.findMany({ where: { id: { in: ids } }, select: { id: true, copy: true } });
-  return rows.filter((r) => !(r.copy as { leadOptions?: unknown[]; leadsHash?: string } | null)?.leadsHash).map((r) => r.id);
+  return rows.filter((r) => !(r.copy as { leadsHash?: string } | null)?.leadsHash?.endsWith(`:v${LEADS_VERSION}`)).map((r) => r.id);
 }
 
 /** The final designs something publishes: a book's own, or the lot's own where it differs (combined, another house). */
@@ -517,7 +517,8 @@ export async function ensureLeads(designId: string, opts: { force?: boolean } = 
   const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId);
   if (!subject.approved || !subject.headline.trim()) return "skipped";
   const copy = copyOf(design, subject);
-  const hash = subjectHash(subject);
+  // the words are made for this text by these rules: new text, or new rules, make them again
+  const hash = `${subjectHash(subject)}:v${LEADS_VERSION}`;
   if (!opts.force && copy.leadsHash === hash && copy.leadOptions) return "have";
   const settings = await getAiSettings(design.organizationId);
   if (!settings.pipeline.enabled || !settings.pipeline.design.enabled) return "skipped";
@@ -527,7 +528,7 @@ export async function ensureLeads(designId: string, opts: { force?: boolean } = 
   const full = `${subject.headline}
 ${subject.description}`;
   const options = rankLeads(answer.leads.filter((l) => wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe])))
-    .slice(0, 4)
+    .slice(0, 7)
     .map((l) => ({ he: l.he, en: l.en, quote: l.quote }));
   const next = keepManual(copy, { ...copy, leadOptions: options, leadsHash: hash, leadHe: options[0]?.he ?? null, leadEn: options[0]?.en ?? null });
   await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(next), updatedAt: new Date() } });
