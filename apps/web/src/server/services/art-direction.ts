@@ -13,7 +13,7 @@ import { designCopySchema } from "../design/types";
 import { defaultBrief, makePlan, planSchema, type DesignPlan } from "../design/plan";
 import { RendererUnavailable } from "../design/render";
 import { writeAiGallery, type AiGalleryItem, type EvidenceRef } from "./gallery";
-import { designPictures, designSubject, renderFinal, renderPreview, upsertDesign } from "./designs";
+import { designPictures, designSubject, ensureLeads, renderFinal, renderPreview, upsertDesign } from "./designs";
 import { JobDeferred } from "../jobs/queue";
 import type { DesignCopy } from "../design/types";
 import type { PlanBrief } from "../design/plan";
@@ -145,6 +145,8 @@ export async function runDirectionJob(job: Job) {
     await db.itemDesign.update({ where: { id: designId }, data: { plan: asJson(plan), aiPlan: asJson(plan), planSource: "AI", copy: asJson(copy), plainChosen: false, updatedAt: new Date() } });
     await writeDirectedGallery(organizationId, itemId, direction.gallery).catch((err) => log.warn("directed gallery not saved", { itemId, err }));
     await settle(null);
+    // a new design brings new variations of the big words too, and the best of them leads (a word a person chose stays)
+    await ensureLeads(designId, { force: true }).catch((err) => log.warn("big words not remade after the new design", { designId, err }));
     await renderPreview(designId);
     await renderFinal(designId, job.createdById);
     await followInSingleBookLots(organizationId, itemId, plan, copy, job.createdById).catch((err) => log.warn("lot cover not updated after the new design", { itemId, err }));

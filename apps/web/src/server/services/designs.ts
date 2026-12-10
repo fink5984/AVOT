@@ -901,6 +901,8 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
     if (!design.aiPlan) throw new AppError("CONFLICT", "אין הצעת AI לעיצוב הזה");
     const state = await db.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { designCopy: true } });
     await db.itemDesign.update({ where: { id }, data: { plan: design.aiPlan as Prisma.InputJsonValue, planSource: "AI", copy: state?.designCopy ?? undefined, plainChosen: false, ...changed } });
+    // the AI's own copy has no big words: the final picture is made again in the background, and makes them first
+    if (subject.approved && design.finalKey) await enqueueRender(user.organizationId, id, user.userId);
   } else if (input.action === "plain") {
     await db.itemDesign.update({ where: { id }, data: { plainChosen: input.plain, ...changed } });
   } else if (input.action === "render") {
