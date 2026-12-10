@@ -380,6 +380,8 @@ export interface GuardedGallery {
 }
 
 const MUST_ROLES: ImageRole[] = ["cover", "title_page"];
+/** The most pictures a book's catalog gallery may hold (the target is 7 to 12; findings may add a few, never more than this). */
+export const GALLERY_HARD_MAX = 15;
 
 /**
  * The gallery as the server accepts it: only existing pictures and close-ups, no duplicates, the cover and title page
@@ -421,8 +423,18 @@ export function guardGallery(answer: Composition["gallery"], facts: ReturnType<t
     if (id) picked.set(id, { ref: id, reason: `נוספה כראיה לממצא ${f.key}`, evidenceFor: [f.key] });
     else missing.push(`אין תמונה שמוכיחה את הממצא ${f.key}${f.transcription ? ` (${f.transcription.slice(0, 60)})` : ""}`);
   }
-  const items = [...picked.values()];
+  let items = [...picked.values()];
   const mainOk = answer.main && picked.has(answer.main) && images.has(answer.main) ? answer.main : null;
+  // never more than GALLERY_HARD_MAX in a book's gallery, whatever the target says and however many findings there are: the
+  // cover, the title page and the main picture stay, then the pictures that prove a finding, then the model's own order
+  if (items.length > GALLERY_HARD_MAX) {
+    const priority = (p: GalleryPick, order: number) => {
+      const role = images.get(p.ref)?.role;
+      return (role === "cover" || role === "title_page" || p.ref === mainOk ? 0 : p.evidenceFor.length ? 1_000 : 2_000) + order;
+    };
+    const keep = new Set(items.map((p, i) => ({ p, k: priority(p, i) })).sort((a, b) => a.k - b.k).slice(0, GALLERY_HARD_MAX).map((x) => x.p.ref));
+    items = items.filter((p) => keep.has(p.ref));
+  }
   const fallback = items.find((p) => images.get(p.ref)?.role === "title_page")?.ref ?? items.find((p) => images.has(p.ref))?.ref ?? null;
   return { items, main: mainOk ?? fallback, missingEvidence: [...new Set(missing)].slice(0, 12) };
 }

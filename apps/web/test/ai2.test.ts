@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { effectivePriority, laneOf, PRIORITY, concurrencyFromEnv } from "@/server/jobs/lanes";
 import { budgetsFor, capabilitiesFor, imageTokens } from "@/server/ai/capabilities";
-import { guardCategories, guardGallery, iou, unzoom, validBox, visualFacts } from "@/server/ai/composition";
+import { GALLERY_HARD_MAX, guardCategories, guardGallery, iou, unzoom, validBox, visualFacts } from "@/server/ai/composition";
 import { guardEstimate, marketAnswerZ, priceOnPage, vetComparables, type Comparable } from "@/server/ai/valuation";
 import { autoCopy, badgeSupported, containsPhrase, contentHashOf, lotCopy, verifyCopy, yearConflict, withGlossBadge, yearsIn } from "@/server/design/content";
 import { ARRANGEMENTS, PAGE_ARRANGEMENTS, arrangementFits, makePlan, planSchema, variationBrief, type PlanPicture } from "@/server/design/plan";
@@ -107,6 +107,17 @@ describe("boxes and the gallery guard", () => {
     expect(g.items.find((i) => i.ref === "img-03")!.evidenceFor).toEqual(["f1"]);
     expect(g.missingEvidence.join(" ")).toContain("f2");
     expect(g.main).toBe("img-02");
+  });
+  it("a book's gallery never holds more than 15 pictures: the cover, the title page and the main one stay, then the proofs, then the model's order", () => {
+    const images = Array.from({ length: 40 }, (_, i) => ({ id: `img-${String(i + 1).padStart(2, "0")}`, role: i === 0 ? "cover" : i === 1 ? "title_page" : "inner_page", quality: "good", duplicateOf: null }));
+    const facts = { images, crops: [], findings: [{ key: "f1", importance: "main", imageIds: ["img-40"], transcription: "הגהה" }] } as unknown as ReturnType<typeof visualFacts>;
+    const g = guardGallery({ images: images.map((i) => ({ id: i.id, reason: "x", evidenceFor: i.id === "img-40" ? ["f1"] : [] })), main: "img-02", missingEvidence: [] }, facts, new Set());
+    expect(g.items).toHaveLength(GALLERY_HARD_MAX);
+    const refs = g.items.map((i) => i.ref);
+    expect(refs).toEqual(expect.arrayContaining(["img-01", "img-02", "img-40"]));
+    expect(refs.slice(0, 3)).toEqual(["img-01", "img-02", "img-03"]); // the model's order is kept
+    // under the limit nothing is dropped
+    expect(guardGallery({ images: images.slice(0, 12).map((i) => ({ id: i.id, reason: "x", evidenceFor: [] })), main: "img-02", missingEvidence: [] }, { ...facts, findings: [] }, new Set()).items).toHaveLength(12);
   });
   it("categories only from the lists; the primary is never repeated", () => {
     expect(guardCategories({ primary: "המצאה", secondary: ["קבלה", "קבלה", "מוסר"], attributes: ["חתימה", "x"], confidence: "high" }, { categories: ["קבלה", "מוסר"], attributes: ["חתימה"] })).toMatchObject({ primary: "קבלה", secondary: ["מוסר"], attributes: ["חתימה"] });
