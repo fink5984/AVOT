@@ -725,7 +725,7 @@ export async function markDesignsStale(itemId: string, reason: string) {
 
 /** A close-up changed: the previews that show it are made again (queued), so nobody looks at an old picture. */
 export async function refreshPreviewsOfCrop(organizationId: string, itemId: string, cropId: string, userId: string | null) {
-  const designs = await db.itemDesign.findMany({ where: { organizationId, OR: [{ inventoryItemId: itemId }, { lot: { members: { some: { inventoryItemId: itemId, removedAt: null } } } }] }, select: { id: true, plan: true } });
+  const designs = await db.itemDesign.findMany({ where: { organizationId, OR: [{ inventoryItemId: itemId }, { lot: { members: { some: { inventoryItemId: itemId, removedAt: null } } } }] }, select: { id: true, plan: true, finalKey: true, lotId: true, inventoryItemId: true } });
   for (const d of designs) {
     if (!JSON.stringify(d.plan).includes(`c:${cropId}`)) continue;
     try {
@@ -734,6 +734,9 @@ export async function refreshPreviewsOfCrop(organizationId: string, itemId: stri
       log.warn("preview refresh failed", { designId: d.id, err });
       await enqueueJob({ organizationId, type: "DESIGN_RENDER", payload: { designId: d.id, mode: "preview" }, createdById: userId });
     }
+    // the change IS the production: the final pictures (the ordinary and the wide one for Bidspirit) are made again at once,
+    // so the published cover never waits for a person to ask for it
+    if (d.finalKey && (await designSubject(organizationId, d.inventoryItemId, d.lotId).then((x) => x.approved).catch(() => false))) await enqueueRender(organizationId, d.id, userId);
   }
 }
 
