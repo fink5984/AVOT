@@ -17,7 +17,7 @@ import { PRIORITY } from "../jobs/lanes";
 import { getAiSettings } from "../ai/settings";
 import { DESIGN_FAMILIES, type PipelineSettings } from "../ai/pipeline-settings";
 import { isLotTextApproved } from "./lot-approval-state";
-import { badgeSupported, contentHashOf, keepManual, manualAfterEdit, PROSE_WORDS, repeatsLine, verifyCopy, wordsSupported, autoCopy, lotCopy, yearConflict, type CopyIssue } from "../design/content";
+import { badgeSupported, contentHashOf, keepManual, manualAfterEdit, PROSE_WORDS, repeatsLine, verifyCopy, wordsSupported, autoCopy, lotCopy, yearConflict, yearsIn, type CopyIssue } from "../design/content";
 import { LEADS_VERSION, rankLeads, suggestLeads } from "../ai/cover-lead";
 import { designCopySchema, MAGNIFIER_SHAPES, type BadgeCode, type DesignCopy } from "../design/types";
 import { cutoutOf } from "../design/cutout";
@@ -480,15 +480,15 @@ export async function designsWithoutWide(organizationId: string): Promise<string
 
 /** The designs whose big words were not made for the approved text they now show (to be remade as background jobs). */
 export async function designsWithoutLeads(organizationId: string): Promise<string[]> {
-  const ids = await publishedDesigns(organizationId, {});
+  const ids = await publishedDesigns(organizationId, {}, true);
   const rows = await db.itemDesign.findMany({ where: { id: { in: ids } }, select: { id: true, copy: true } });
   return rows.filter((r) => !(r.copy as { leadsHash?: string } | null)?.leadsHash?.endsWith(`:v${LEADS_VERSION}`)).map((r) => r.id);
 }
 
 /** The final designs something publishes: a book's own, or the lot's own where it differs (combined, another house). */
-async function publishedDesigns(organizationId: string, extra: Prisma.ItemDesignWhereInput): Promise<string[]> {
+async function publishedDesigns(organizationId: string, extra: Prisma.ItemDesignWhereInput, withBlocked = false): Promise<string[]> {
   const rows = await db.itemDesign.findMany({
-    where: { organizationId, status: "READY", finalKey: { not: null }, plainChosen: false, ...extra },
+    where: { organizationId, plainChosen: false, ...(withBlocked ? { OR: [{ status: "READY", finalKey: { not: null } }, { status: "BLOCKED" }] } : { status: "READY", finalKey: { not: null } }), ...extra },
     select: { id: true, plan: true },
   });
   const wanted = rows.filter((r) => (r.plan as { family?: string; profile?: string } | null)?.family !== "plain" && (r.plan as { profile?: string } | null)?.profile !== WIDE_PROFILE);
@@ -527,7 +527,8 @@ export async function ensureLeads(designId: string, opts: { force?: boolean } = 
   const shown = verifyCopy(copy, text).copy;
   const full = `${subject.headline}
 ${subject.description}`;
-  const options = rankLeads(answer.leads.filter((l) => wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe])))
+  const years = yearConflict(subject.headline, subject.description);
+  const options = rankLeads(answer.leads.filter((l) => wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe]) && !(years && yearsIn(l.he).length)))
     .slice(0, 7)
     .map((l) => ({ he: l.he, en: l.en, quote: l.quote }));
   const next = keepManual(copy, { ...copy, leadOptions: options, leadsHash: hash, leadHe: options[0]?.he ?? null, leadEn: options[0]?.en ?? null });
@@ -613,13 +614,9 @@ export async function renderFinal(designId: string, userId: string | null = null
     await set(design.finalKey ? "STALE" : "PREVIEW", null);
     return { status: design.finalKey ? "STALE" : "PREVIEW", warnings: ["הפרטים עדיין לא אושרו: תמונה סופית נוצרת רק לאחר אישור"], issues: [] };
   }
-  if (yearConflict(subject.headline, subject.description)) {
-    const error = "בכותרת ובתיאור המאושרים מופיעות שנים סותרות: העיצוב ממתין לתיקון ובינתיים תוצג תמונה רגילה";
-    // there is still a picture of it to look at (and, on the auction site, to show as the house decided)
-    await renderPreview(design.id).catch((err) => log.warn("preview of a blocked cover failed", { designId: design.id, err }));
-    await set("BLOCKED", error);
-    return { status: "BLOCKED", warnings: [error], issues: [] };
-  }
+  // years that contradict each other do not stop the cover: it is made from what is written, without any year (the check
+  // of the text is the editors' work, not a condition for a picture); a note says so
+  const yearNote = yearConflict(subject.headline, subject.description) ? "בכותרת ובתיאור מופיעות שנים סותרות: השנה אינה מוצגת בשער" : null;
   try {
     const { plan, pictures, versions, verified } = await renderParts(design);
     if (!verified.copy.titleHe.trim()) {
@@ -650,7 +647,7 @@ export async function renderFinal(designId: string, userId: string | null = null
       await set("STALE", "התוכן השתנה בזמן הרינדור");
       return { status: "STALE", warnings: [], issues: verified.issues };
     }
-    const warnings = [...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
+    const warnings = [...(yearNote ? [yearNote] : []), ...r.warnings, ...verified.issues.map((i) => `${i.reason}: "${i.value}"`)];
     await db.$transaction(async (tx) => {
       await tx.itemDesign.update({
         where: { id: design.id },

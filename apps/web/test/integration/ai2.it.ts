@@ -333,6 +333,20 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: before.catalogHeadline } });
     fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature" }] };
     expect(await ensureLeads(done.id)).toBe("made");
+    // years that contradict each other do not stop the cover or the big words: nothing is checked for a person, the cover is made
+    // from what is written, without any year
+    const contradictory = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { catalogHeadline: true, catalogDescription: true } });
+    await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: `${contradictory.catalogHeadline} זולקווא תר"ח`, catalogDescription: `${contradictory.catalogDescription} נדפס בזולקווא, תקצ"ב.` } });
+    fake.leadAnswer = { leads: [{ he: "נדפס בזולקווא תקצ״ב", en: "Printed in Zolkva 1832", quote: "תקצ\"ב", kind: "first_edition", score: 9 }, { he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature", score: 8 }] };
+    expect(await ensureLeads(done.id)).toBe("made");
+    expect((await designView(ctx.admin, item.id, null)).design!.copy.leadOptions!.map((o) => o.he)).toEqual(["חתימת רבי עקיבא איגר"]);
+    const made = await renderFinal(done.id);
+    expect(made.status).toBe("READY");
+    expect(made.warnings.join(" ")).toContain("שנים סותרות");
+    expect((await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).status).toBe("READY");
+    await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: contradictory.catalogHeadline, catalogDescription: contradictory.catalogDescription } });
+    fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature" }] };
+    expect(await ensureLeads(done.id)).toBe("made");
     const chosen = await editDesign(ctx.editor, item.id, null, { action: "copy", copy: { ...led, leadHe: "עותק מיוחד", leadEn: "A special copy" } });
     expect(chosen.design!.copy.manual).toEqual(expect.arrayContaining(["leadHe", "leadEn"]));
     expect(await ensureLeads(done.id, { force: true })).toBe("made");

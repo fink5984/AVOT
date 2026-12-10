@@ -7,7 +7,7 @@ import { getAiSettings } from "../ai/settings";
 import { verifyCopy } from "../design/content";
 import { emptyCopy, type DesignCopy } from "../design/types";
 import { RendererUnavailable } from "../design/render";
-import { designSubject, renderFinal, renderPreview, upsertDesign } from "./designs";
+import { designSubject, ensureLeads, renderFinal, renderPreview, upsertDesign } from "./designs";
 import { copyFromAnswer, focusedCheck } from "./finalizer";
 
 /*
@@ -54,6 +54,8 @@ export async function runLotCoverJob(job: Job) {
       // still being made: the old picture is not published in the meantime
       await settle({ status: "PENDING" });
     }
+    // the big words of the lot's cover too (a failure of the AI never stops the cover)
+    await ensureLeads(designId).catch((err) => log.warn("cover lead of the lot not made", { designId, err }));
     await renderPreview(designId);
     await renderFinal(designId, job.createdById);
   } catch (err) {
