@@ -129,6 +129,25 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   const light = await page.request.get((await image.getAttribute("src"))!);
   expect(light.headers()["content-type"]).toBe("image/webp");
   await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBe(1600);
+  // the big words: looking at another one shows another picture at once (nothing saved); choosing it saves
+  const leads = studio.getByTestId("design-leads");
+  await expect(leads).toBeVisible({ timeout: 60_000 });
+  const chips = leads.locator("button");
+  expect(await chips.count()).toBeGreaterThanOrEqual(3);
+  const shown = await image.getAttribute("src");
+  await leads.getByTestId("design-lead-2").click();
+  await expect(studio.getByTestId("design-trying")).toBeVisible({ timeout: 60_000 });
+  await expect(image).not.toHaveAttribute("src", shown!);
+  await expect(image).toHaveAttribute("src", /kind=try/);
+  await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBeGreaterThan(0);
+  await shot(page, "06b-looking-at-a-lead", "[data-testid=book-media]");
+  await studio.getByTestId("design-trying").getByRole("button", { name: "ביטול" }).click();
+  await expect(studio.getByTestId("design-trying")).toHaveCount(0);
+  await leads.getByTestId("design-lead-3").click();
+  await expect(studio.getByTestId("design-trying")).toBeVisible({ timeout: 60_000 });
+  await studio.getByTestId("design-trying").getByRole("button", { name: "בחירה" }).click();
+  await expect(studio.getByTestId("design-trying")).toHaveCount(0, { timeout: 30_000 });
+  await expect(leads.getByTestId("design-lead-3")).toContainText("נבחר");
   const before = await image.getAttribute("src");
   // both ways of getting another design are on the toolbar, each said in words
   await expect(studio.getByRole("button", { name: "עיצוב מחדש עם AI" })).toBeVisible();

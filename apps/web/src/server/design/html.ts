@@ -153,10 +153,11 @@ const PANEL_DEFAULT = 410;
 const SHADOW = "drop-shadow(0 20px 22px rgba(40,22,8,0.42)) drop-shadow(0 3px 5px rgba(40,22,8,0.35))";
 
 /** A title set on one, two or three lines of about the same length. */
-export function titleLines(title: string): string[] {
+export function titleLines(title: string, roomy = false): string[] {
   const words = title.trim().split(/\s+/);
   const length = title.trim().length;
-  const want = Math.min(words.length, length <= 9 ? 1 : length <= 26 ? 2 : 3);
+  // a wide panel carries more letters on a line: the big words are set on fewer lines, and so as large as can be
+  const want = Math.min(words.length, roomy ? (length <= 13 ? 1 : length <= 36 ? 2 : 3) : length <= 9 ? 1 : length <= 26 ? 2 : 3);
   const lines: string[] = [];
   let rest = words;
   for (let left = want; left > 1; left--) {
@@ -284,6 +285,7 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
 
   /* the text panel */
   let panel = "";
+  const wideLead = !plain && !!copy.leadHe?.trim() && plan.profile === "bidspirit_large";
   if (!plain) {
     const he = HE[plan.heFont];
     const en = EN[plan.enFont];
@@ -294,17 +296,18 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const english = both && !!copy.titleEn;
     const enKicker = english && plan.hook !== "none" ? copy.hookEn : null;
     const { sub: enSub, year: enYear } = englishLines(english && plan.show.subtitle ? copy.subtitleEn : null, copy.placeEn, both && plan.show.placeYear ? [copy.placeEn, copy.yearEn].filter(Boolean).join(" ") : "");
-    const lines = (text: string) => titleLines(text).map((x) => `<span>${esc(x)}</span>`).join("");
+    const lines = (text: string, roomy = false) => titleLines(text, roomy).map((x) => `<span>${esc(x)}</span>`).join("");
     // the big words are what draws the eye; the name of the book is then the line under them
     const lead = copy.leadHe?.trim() ? copy.leadHe : null;
+    // on the wide picture the words get the room: larger type, fewer lines, no ornament between them and the name
     const top = lead
-      ? `<div class="half upper"><div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : 1))}px">${lines(lead)}</div><div class="fit nm">${esc(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}<div class="orn"><i></i><b></b><i></i></div></div>`
+      ? `<div class="half upper"><div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : wideLead ? 1.12 : 1))}px">${lines(lead, wideLead)}</div><div class="fit nm">${esc(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}${wideLead ? "" : `<div class="orn"><i></i><b></b><i></i></div>`}</div>`
       : `<div class="half upper">${kicker ? `<div class="fit kh">${esc(kicker)}</div>` : ""}<div class="th" data-fit style="font-size:${Math.round((he.size ?? 80) * (square ? 0.78 : 1))}px">${lines(copy.titleHe)}</div>${sub ? `<div class="fit sh">${esc(sub)}</div>` : ""}<div class="orn"><i></i><b></b><i></i></div></div>`;
     // without an English title the lower half still carries the place and year, in Hebrew
     const leadEn = lead && copy.leadEn?.trim() ? copy.leadEn : null;
     const lower = english
       ? leadEn
-        ? `<div class="te" data-fit style="font-size:${square ? 46 : 62}px">${lines(leadEn)}</div><div class="fit se nmE">${esc(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
+        ? `<div class="te" data-fit style="font-size:${square ? 46 : wideLead ? 70 : 62}px">${lines(leadEn, wideLead)}</div><div class="fit se nmE">${esc(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
         : `${enKicker ? `<div class="fit ke">${esc(enKicker)}</div>` : ""}<div class="te" data-fit style="font-size:${square ? 46 : 62}px">${lines(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
       : `${detail && place ? `<div class="fit hy" dir="rtl">${esc(place)}</div>` : ""}${enYear ? `<div class="fit sc" dir="ltr">${esc(enYear)}</div>` : ""}`;
     const style = square ? `left:0;top:${H - panelH}px;width:${panelW}px;height:${panelH}px;flex-direction:row-reverse` : `left:${panelX}px;top:0;width:${panelW}px;height:${H}px`;
@@ -350,6 +353,7 @@ body{width:${W}px;height:${H}px;overflow:hidden;font-family:'Noto Serif Hebrew',
 .nm{font-family:${small.fam};font-weight:700;font-size:${px(34, small.k)};line-height:1.15;color:${t.accent};margin-top:4px}
 .nmE{font-weight:700;font-size:${px(26, smallEn.k)};color:${t.cream}}
 .sh{font-family:${small.fam};font-weight:${small.w};font-size:${px(25, small.k)};line-height:1.2}
+${wideLead ? `.nm{font-size:${px(44, small.k)};margin-top:2px}.sh{font-size:${px(30, small.k)}}.nmE{font-size:${px(33, smallEn.k)}}.se{font-size:${px(26, smallEn.k)}}` : ""}
 .ke{font-family:${smallEn.fam};font-weight:${smallEn.w};font-style:${smallEn.italic ? "italic" : "normal"};font-size:${px(20, smallEn.k)};line-height:1.2}
 .te{font-family:${en.fam};font-weight:${en.w};color:${t.gold};line-height:1;margin:8px 0;display:flex;flex-direction:column;align-items:center;max-width:100%;flex-shrink:0}
 .se{font-family:${smallEn.fam};font-weight:${smallEn.w};font-style:${smallEn.italic ? "italic" : "normal"};font-size:${px(21, smallEn.k)};line-height:1.2}

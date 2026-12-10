@@ -152,6 +152,13 @@ http
         await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ANALYSIS_DELAY_MS ?? 1500)));
         return reply(res, [message(analysisFor(body))]);
       }
+      if (name === "cover_lead") {
+        return reply(res, [message({ leads: [
+          { he: "הקדשה בכתב ידו", en: "Dedication in his hand", quote: "הקדשה בכתב ידו של המחבר", kind: "dedication", score: 9 },
+          { he: "נדפס פעמים רבות", en: "Printed many times", quote: "נדפס פעמים רבות", kind: "content", score: 6 },
+          { he: "מהדורה מאוחרת", en: "A later edition", quote: "מהדורה מאוחרת", kind: "first_edition", score: 5 },
+        ] })]);
+      }
       if (name === "catalog_composition") return reply(res, [message(compositionFor(body))]);
       if (name === "catalog_after_research") return reply(res, [message(written)]);
       if (name === "catalog_patch") {

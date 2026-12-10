@@ -68,7 +68,7 @@ export const PROFILE_SIZE: Record<Profile, { w: number; h: number }> = { bidspir
  * be wrong after every move of a lot (and make every move a new picture to send).
  */
 export const profileShowsLotNumber = (profile: Profile) => profile !== "bidspirit" && profile !== "bidspirit_large";
-export const PROFILE_PANEL: Partial<Record<Profile, number>> = { bidspirit_large: 474 };
+export const PROFILE_PANEL: Partial<Record<Profile, number>> = { bidspirit_large: 540 };
 
 /** a picture of the plan: a photo ("a:<assetId>") or a close-up ("c:<cropId>") of the same book(s) */
 export const pictureRef = z.string().regex(/^[ac]:[0-9a-f-]{36}$/i);
