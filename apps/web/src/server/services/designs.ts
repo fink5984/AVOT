@@ -528,9 +528,17 @@ export async function ensureLeads(designId: string, opts: { force?: boolean } = 
   const full = `${subject.headline}
 ${subject.description}`;
   const years = yearConflict(subject.headline, subject.description);
-  const options = rankLeads(answer.leads.filter((l) => wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe]) && !(years && yearsIn(l.he).length)))
+  // what the cover's data allows: a longer Hebrew phrase is not a big word; a longer English line is cut at a word (a copy that
+  // does not fit its schema is thrown away whole when read)
+  const fitEn = (en: string | null) => {
+    if (!en) return null;
+    if (en.length <= 80) return en;
+    const cut = en.slice(0, 80).replace(/\s+\S*$/, "").replace(/[\s,;:–-]+$/, "");
+    return cut.length >= 20 ? cut : null;
+  };
+  const options = rankLeads(answer.leads.filter((l) => l.he.length <= 60 && wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe]) && !(years && yearsIn(l.he).length)))
     .slice(0, 7)
-    .map((l) => ({ he: l.he, en: l.en, quote: l.quote }));
+    .map((l) => ({ he: l.he, en: fitEn(l.en), quote: l.quote ? l.quote.slice(0, 400) : null }));
   const next = keepManual(copy, { ...copy, leadOptions: options, leadsHash: hash, leadHe: options[0]?.he ?? null, leadEn: options[0]?.en ?? null });
   await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(next), updatedAt: new Date() } });
   return "made";

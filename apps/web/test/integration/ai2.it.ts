@@ -21,6 +21,7 @@ import { setLinkProbeOverride } from "@/server/ai/research-links";
 import { ProviderError, type AiProvider, type ProviderRequest, type ProviderResponse } from "@/server/ai/providers/types";
 import { AI_FIELD_NAMES, type AnalysisResult } from "@/server/ai/schema";
 import { finalizeItem } from "@/server/services/finalizer";
+import { designCopySchema } from "@/server/design/types";
 import { ensureLeads, tryLead, tryKey, widePreviewKey, freshFinal, renderFinal, renderWide, wideCoverOf, designsWithoutWide, findDesign, designView, editDesign } from "@/server/services/designs";
 import { closeRenderer } from "@/server/design/render";
 import { runDirectionJob } from "@/server/services/art-direction";
@@ -333,6 +334,14 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: before.catalogHeadline } });
     fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature" }] };
     expect(await ensureLeads(done.id)).toBe("made");
+    // an English line longer than the data allows is cut, never stored: a copy that does not fit its schema is thrown away whole
+    fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger, the great authority of his generation, written in his own hand on the title page", quote: "עקיבא איגר", kind: "signature", score: 9 }] };
+    expect(await ensureLeads(done.id, { force: true })).toBe("made");
+    const stored = (await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).copy;
+    expect(designCopySchema.safeParse(stored).success).toBe(true);
+    expect((stored as { leadOptions: { en: string }[] }).leadOptions[0]!.en.length).toBeLessThanOrEqual(80);
+    fake.leadAnswer = { leads: [{ he: "חתימת רבי עקיבא איגר", en: "Signature of Rabbi Akiva Eger", quote: "עקיבא איגר", kind: "signature" }] };
+    expect(await ensureLeads(done.id, { force: true })).toBe("made");
     // years that contradict each other do not stop the cover or the big words: nothing is checked for a person, the cover is made
     // from what is written, without any year
     const contradictory = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { catalogHeadline: true, catalogDescription: true } });
