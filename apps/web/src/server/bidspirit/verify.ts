@@ -32,8 +32,9 @@ const NUMERIC = new Set(["startPrice", "categoryId"]);
 export function normalizeValue(field: string, v: unknown): string {
   if (v === null || v === undefined) return "";
   let s = String(v);
-  // the platform puts a space between commas that follow each other (",,,," comes back as ", ,, ,"): the same text
-  const commas = (t: string) => t.replace(/,[ \t]+(?=,)/g, ",");
+  // the platform spaces commas its own way: a space between commas that follow each other (",,,," comes back as ", ,, ,") and
+  // one after a comma that had none ("שלפנינו,לא" comes back as "שלפנינו, לא"): the same text
+  const commas = (t: string) => t.replace(/,[ \t]+(?=,)/g, ",").replace(/,(?=[^\s,])/g, ", ");
   if (RICH_FIELDS.has(field)) return commas(htmlToText(s, true));
   if (NUMERIC.has(field) && s.trim() !== "" && Number.isFinite(Number(s))) return String(Number(s));
   if (field === "currency") return currencyCode(s);

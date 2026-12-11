@@ -46,6 +46,8 @@ describe("bidspirit mapping and diff", () => {
   it("commas that follow each other come back from the platform with spaces between them: the same text", () => {
     expect(sameValue("mainLangDesc", "בני משפחת , ,, ,מקהילת פאפא", "בני משפחת ,,,,מקהילת פאפא")).toBe(true);
     expect(sameValue("mainLangDesc", "אחד, שניים", "אחד שניים")).toBe(false);
+    // a comma with no space after it comes back with one
+    expect(sameValue("mainLangDesc", "מהדורה זו שלפנינו, לא מציין שנת ומקום דפוס , רק מעתיקה", "מהדורה זו שלפנינו,לא מציין שנת ומקום דפוס ,רק מעתיקה")).toBe(true);
   });
 
   it("a double space in a title is not a difference (the platform keeps one)", () => {
