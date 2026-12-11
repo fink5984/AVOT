@@ -44,6 +44,25 @@ export function normalizeValue(field: string, v: unknown): string {
 
 export const sameValue = (field: string, a: unknown, b: unknown) => normalizeValue(field, a) === normalizeValue(field, b);
 
+/**
+ * What a value IS once spacing and the look of punctuation mean nothing: no white space of any kind (spaces, tabs, line breaks,
+ * no-break and zero-width spaces, direction marks), one form of quotation marks, apostrophes, dashes and ellipsis. The platform
+ * sets spaces around punctuation its own way and may replace such marks; whatever it does to them, the letters, digits and the
+ * order of the marks must be ours. This is what the check AFTER an upload compares (a difference of spacing is not a failure of
+ * the upload); deciding whether something has to be sent still looks at the text as it is written.
+ */
+export function looseKey(field: string, v: unknown): string {
+  return normalizeValue(field, v)
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]/g, "")
+    .replace(/[\s\u00a0\u2000-\u200a\u202f\u205f\u3000]+/g, "")
+    .replace(/[׳’‘`´ʼ]/g, "'")
+    .replace(/[״“”„«»]/g, '"')
+    .replace(/[‐‑‒–—―־]/g, "-")
+    .replace(/…/g, "...");
+}
+
+export const looselySame = (field: string, a: unknown, b: unknown) => looseKey(field, a) === looseKey(field, b);
+
 export function checkFields(payload: LotPayload, remote: RemoteLot): Check[] {
   return Object.entries(payload.fields).map(([field, expected]) => {
     const label = fieldLabel(field);
@@ -52,7 +71,7 @@ export function checkFields(payload: LotPayload, remote: RemoteLot): Check[] {
       return expected === "" ? { field, label, result: "ok" } : { field, label, result: "unverifiable", expected };
     }
     const actual = remote.fields[field];
-    return sameValue(field, expected, actual) ? { field, label, result: "ok" } : { field, label, result: "mismatch", expected, actual: String(actual ?? "") };
+    return looselySame(field, expected, actual) ? { field, label, result: "ok" } : { field, label, result: "mismatch", expected, actual: String(actual ?? "") };
   });
 }
 

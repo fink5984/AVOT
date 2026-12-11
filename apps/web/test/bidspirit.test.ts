@@ -8,7 +8,7 @@ import { toUploadJpeg } from "@/server/bidspirit/images";
 import { mapLot, payloadHash, type SourceLot } from "@/server/bidspirit/mapper";
 import { memoryStore, MOCK_MFA_CODE, mockTransport } from "@/server/bidspirit/mock";
 import { htmlToText } from "@/server/bidspirit/html";
-import { remoteChanges, sameValue, verifyLot } from "@/server/bidspirit/verify";
+import { looselySame, remoteChanges, sameValue, verifyLot } from "@/server/bidspirit/verify";
 
 const source: SourceLot = {
   lotId: "l1",
@@ -48,6 +48,21 @@ describe("bidspirit mapping and diff", () => {
     expect(sameValue("mainLangDesc", "אחד, שניים", "אחד שניים")).toBe(false);
     // a comma with no space after it comes back with one
     expect(sameValue("mainLangDesc", "מהדורה זו שלפנינו, לא מציין שנת ומקום דפוס , רק מעתיקה", "מהדורה זו שלפנינו,לא מציין שנת ומקום דפוס ,רק מעתיקה")).toBe(true);
+  });
+
+  it("the check after an upload ignores every difference of spacing and of the look of punctuation, never of the letters", () => {
+    const sent = 'ספר "נדיר" (תר"ט), מהדורה ראשונה...\nפסקה שנייה - עם מקף,ללא רווח ,ועם רווח לפני.';
+    for (const there of [
+      'ספר   "נדיר"  ( תר"ט ) ,  מהדורה ראשונה…\n\nפסקה שנייה – עם מקף, ללא רווח , ועם רווח לפני.',
+      'ספר&nbsp;&quot;נדיר&quot; (תר&quot;ט),מהדורה ראשונה...<br />פסקה שנייה \u2014 עם מקף ,ללא רווח,ועם רווח לפני .',
+      'ספר “נדיר” (תר״ט), מהדורה ראשונה... פסקה שנייה ־ עם מקף,ללא רווח,ועם רווח לפני.',
+      'ספר \u200f"נדיר"\u200f\t(תר"ט),\u00a0מהדורה ראשונה...\r\nפסקה שנייה - עם מקף , ללא רווח , ועם\u202fרווח לפני.',
+    ]) expect(looselySame("mainLangDesc", sent, there)).toBe(true);
+    // a letter, a digit or a mark that is not ours is still a difference
+    expect(looselySame("mainLangDesc", sent, sent.replace("נדיר", "נדירה"))).toBe(false);
+    expect(looselySame("mainLangDesc", sent, sent.replace("תר\"ט", "תר\"י"))).toBe(false);
+    expect(looselySame("mainLangDesc", "אחד, שניים", "אחד שניים")).toBe(false);
+    expect(looselySame("mainLangName", "ספר א", "ספר ב")).toBe(false);
   });
 
   it("a double space in a title is not a difference (the platform keeps one)", () => {
