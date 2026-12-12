@@ -4,6 +4,7 @@ import { useState } from "react";
 import { History } from "lucide-react";
 import { Panel } from "@/components/ui/misc";
 import { LotPriceCell } from "@/components/lot-price";
+import { PriceSuggestion } from "@/components/price-suggestion";
 import { api, errorMessage } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
 import { formatUsd } from "@/lib/money";
@@ -14,6 +15,8 @@ interface HistoryRow {
   kind: string;
   previous: string | null;
   next: string | null;
+  fromSuggestion: string | null;
+  changedAfterSuggestion: string | null;
   note: string | null;
   by: string | null;
   at: string;
@@ -31,7 +34,7 @@ const KIND: Record<string, string> = {
 };
 
 /** The lot page's price area: the starting price (USD) with quick edit and the history of every change. */
-export function LotPricePanel({ lotId, price, version, canEdit, ended }: { lotId: string; price: string | null; version: number; canEdit: boolean; ended: boolean }) {
+export function LotPricePanel({ lotId, price, version, canEdit, ended, canSuggest }: { lotId: string; price: string | null; version: number; canEdit: boolean; ended: boolean; canSuggest?: boolean }) {
   const toast = useToast();
   const [history, setHistory] = useState<HistoryRow[] | null>(null);
 
@@ -55,6 +58,7 @@ export function LotPricePanel({ lotId, price, version, canEdit, ended }: { lotId
         </button>
       </div>
       <p className="mt-1 text-[12px] text-muted">בדולרים (USD). ללא מחיר = טרם נקבע.{ended ? " השיוך הסתיים, המחיר נשמר כהיסטוריה." : ""}</p>
+      {canSuggest && !ended && <PriceSuggestion lotId={lotId} canChoose={canEdit} onChanged={() => setHistory(null)} />}
       {history && (
         <ul className="mt-3 divide-y divide-rule text-[12.5px]">
           {history.length === 0 && <li className="py-2 text-muted">אין שינויים רשומים</li>}
@@ -67,6 +71,7 @@ export function LotPricePanel({ lotId, price, version, canEdit, ended }: { lotId
               <div className="text-muted">
                 {h.by ?? "—"} · {fmt.date(h.at)}
                 {h.note ? ` · ${h.note}` : ""}
+                {h.changedAfterSuggestion ? ` · שונה אחרי שנבחרה הצעת המערכת (${formatUsd(h.changedAfterSuggestion)})` : ""}
               </div>
             </li>
           ))}

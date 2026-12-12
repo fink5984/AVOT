@@ -7,6 +7,7 @@ import { connectionOfHouse } from "@/server/bidspirit/connection";
 import { createSaleBlockers } from "@/server/bidspirit/sales";
 import { db } from "@/server/db";
 import { listLots } from "@/server/services/lots";
+import { latestSuggestions } from "@/server/services/price-suggestions";
 import { listTemplates } from "@/server/services/sale-import";
 import { healLotNumbers } from "@/server/services/lot-members";
 import { canSeeHouse, catalogScope } from "@/server/auth/houses";
@@ -42,7 +43,9 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
     }),
   ]);
 
+  const suggestions = canUser(user, "valuation.view") ? await latestSuggestions(lots.map((l) => l.id)) : null;
   const rows: LotRow[] = lots.map((l) => ({
+    suggestion: suggestions?.get(l.id) ?? null,
     id: l.id,
     lotNumber: l.lotNumber,
     sortOrder: l.sortOrder,

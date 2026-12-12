@@ -15,7 +15,7 @@ export type Lane = (typeof LANES)[number];
 export const LANE_TYPES: Record<Lane, JobType[]> = {
   /** a person is waiting for the answer: targeted fixes, the check of an approved text */
   interactive: ["AI_REWRITE", "CATALOG_FINALIZE"],
-  analysis: ["AI_ANALYZE"],
+  analysis: ["AI_ANALYZE", "PRICE_SUGGEST"],
   image: ["PROCESS_ASSET", "PROCESS_FINAL"],
   render: ["DESIGN_RENDER"],
   /** synchronization to an outside platform: one at a time, so it is never flooded */
@@ -47,6 +47,8 @@ export const TYPE_PRIORITY: Record<JobType, number> = {
   PROCESS_FINAL: 55,
   DESIGN_RENDER: 60,
   EXTERNAL_SYNC: 65,
+  // never before a book's analysis
+  PRICE_SUGGEST: 30,
   EXPORT_ZIP: 70,
   DELETE_ITEMS: 40,
   DELETE_CATALOGS: 40,

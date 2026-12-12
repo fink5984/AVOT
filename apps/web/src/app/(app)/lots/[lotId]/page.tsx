@@ -225,7 +225,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
 
         <div className="space-y-4">
           {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}-${lot.item.updatedAt.getTime()}`} />}
-          <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} />
+          <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} canSuggest={canUser(user, "valuation.view")} />
           {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
           <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
           <LotDetails lot={formValue} catalogId={lot.catalogId} canEdit={canEdit} hideCatalogText />

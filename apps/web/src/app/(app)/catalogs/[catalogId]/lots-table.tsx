@@ -35,6 +35,7 @@ import { useRememberedState } from "@/lib/nav-memory";
 import { OpenNotesBadge } from "@/components/review-notes/open-notes-badge";
 import { ConsignorChangeBadge } from "@/components/consignor-changes/pending-badge";
 import { LotPriceCell } from "@/components/lot-price";
+import { PriceSuggestion } from "@/components/price-suggestion";
 import { RecordSaleDialog } from "@/components/sales/record-sale-dialog";
 
 export interface LotRow {
@@ -57,6 +58,8 @@ export interface LotRow {
   /** starting price in USD ("150.00"), null = not set */
   startingPrice: string | null;
   priceVersion: number;
+  /** the suggested starting price, for those who may see estimates */
+  suggestion: { openingUsd: string; confidence: string | null } | null;
   /** 1 for an ordinary lot, 2+ for a combined lot */
   bookCount: number;
   books: { itemId: string; inventoryNumber: string; title: string; locationLabel: string | null; consignorId: string | null; openNotes: number; ai: AiButtonState }[];
@@ -497,6 +500,7 @@ export function LotsTable({
                       <div className="relative z-10 flex items-center gap-2 text-[13px]">
                         <span className="text-muted">מחיר פתיחה:</span>
                         <LotPriceCell lotId={l.id} price={l.startingPrice} version={l.priceVersion} canEdit={!!perms.price && l.assignmentStatus === "ACTIVE"} />
+                        {l.assignmentStatus === "ACTIVE" && <PriceSuggestion compact lotId={l.id} summary={l.suggestion} canChoose={!!perms.price} />}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <LotStatusBadge status={l.status} />
@@ -601,6 +605,7 @@ export function LotsTable({
                     </td>
                     <td className="relative z-10 px-1 py-2.5">
                       <LotPriceCell lotId={l.id} price={l.startingPrice} version={l.priceVersion} canEdit={!!perms.price && l.assignmentStatus === "ACTIVE"} />
+                        {l.assignmentStatus === "ACTIVE" && <PriceSuggestion compact lotId={l.id} summary={l.suggestion} canChoose={!!perms.price} />}
                     </td>
                     <td className="px-3 py-3">
                       <CommercialStatusBadge status={l.commercialStatus} className={cn(l.assignmentStatus === "ENDED" && "opacity-70")} />

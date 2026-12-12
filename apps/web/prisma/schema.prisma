@@ -248,6 +248,8 @@ enum JobType {
   DESIGN_RENDER
   /// a catalog synchronization to an external sales platform (src/server/bidspirit)
   EXTERNAL_SYNC
+  /// the suggested starting price of a lot, from past sales (services/price-suggestions.ts)
+  PRICE_SUGGEST
 }
 
 enum PrintJobKind {
@@ -1016,6 +1018,7 @@ model Lot {
   descriptionVersions LotDescriptionVersion[]
   pickTasks           PickTask[]
   members             LotMember[]
+  priceSuggestions    LotPriceSuggestion[]
   aiRuns              LotAiRun[]
   compositionEvents   LotCompositionEvent[]
   priceEvents         LotPriceEvent[]
@@ -1951,6 +1954,32 @@ model LotPriceEvent {
 
   @@index([lotId, createdAt])
   @@index([organizationId, createdAt])
+}
+
+/// A SUGGESTED starting price of a lot, with the past sales it stands on. Never the price itself: a person chooses.
+/// The newest row of a lot is the current one.
+model LotPriceSuggestion {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  lotId          String    @db.Uuid
+  /// QUEUED | RUNNING | DONE | FAILED
+  status         String    @default("QUEUED")
+  /// hash of the headline, description and books it was made from: another one = the text changed since
+  textHash       String?
+  openingUsd     Decimal?  @db.Decimal(12, 2)
+  confidence     String?
+  /// PriceSuggestionResult (src/server/pricing/core.ts)
+  result         Json?
+  model          String?
+  costUsd        Decimal?  @db.Decimal(12, 6)
+  error          String?
+  createdById    String?   @db.Uuid
+  createdAt      DateTime  @default(now())
+  finishedAt     DateTime?
+
+  lot Lot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+
+  @@index([lotId, createdAt])
 }
 
 /**

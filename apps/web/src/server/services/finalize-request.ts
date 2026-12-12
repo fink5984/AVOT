@@ -1,6 +1,7 @@
 import "server-only";
 import { db, type Tx } from "../db";
 import { enqueueJob } from "../jobs/queue";
+import { requestPriceSuggestionForBook } from "./price-suggestion-request";
 import { PRIORITY } from "../jobs/lanes";
 
 /*
@@ -13,6 +14,8 @@ import { PRIORITY } from "../jobs/lanes";
 const APPROVALS = ["approval", "re-approval", "consignor-approval"];
 
 export async function requestFinalize(organizationId: string, itemId: string, reason: string, userId: string | null, tx: Tx = db): Promise<boolean> {
+  // an approved text: a price is suggested for the lot the book is in (the price itself is never touched)
+  if (APPROVALS.includes(reason)) await requestPriceSuggestionForBook(organizationId, itemId, userId, tx);
   const [state, design] = await Promise.all([
     tx.itemAiState.findUnique({ where: { inventoryItemId: itemId }, select: { runId: true, designCopy: true } }),
     tx.itemDesign.findFirst({ where: { inventoryItemId: itemId }, select: { id: true } }),

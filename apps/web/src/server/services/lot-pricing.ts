@@ -52,7 +52,7 @@ export async function recordPriceEvent(
 }
 
 /** Sets, changes or clears the starting price of one lot. Returns the lot's price state. */
-export async function setStartingPrice(user: UserPrincipal, lotId: string, raw: z.input<typeof priceInputSchema>) {
+export async function setStartingPrice(user: UserPrincipal, lotId: string, raw: z.input<typeof priceInputSchema>, eventData?: Prisma.InputJsonObject) {
   const input = priceInputSchema.parse(raw);
   let price: string | null;
   try {
@@ -83,7 +83,7 @@ export async function setStartingPrice(user: UserPrincipal, lotId: string, raw: 
     if (before === price) return { lotId, startingPrice: before, priceVersion: lot.priceVersion, changed: false };
     const updated = await tx.lot.update({ where: { id: lotId }, data: { startingPrice: price === null ? null : new Prisma.Decimal(price), priceVersion: { increment: 1 } } });
     const kind: PriceChangeKind = price === null ? "CLEAR" : before === null ? "SET" : "CHANGE";
-    await recordPriceEvent(tx, user, lot, kind, before, price, { note: input.note ?? null });
+    await recordPriceEvent(tx, user, lot, kind, before, price, { note: input.note ?? null, data: eventData });
     await audit(user, { action: "lot.price_set", entityType: "lot", entityId: lotId, lotId, inventoryItemId: lot.inventoryItemId, data: { from: before, to: price, kind } }, tx);
     return { lotId, startingPrice: money(updated.startingPrice), priceVersion: updated.priceVersion, changed: true };
   });
@@ -97,8 +97,12 @@ export async function lotPriceHistory(user: UserPrincipal, lotId: string) {
   const events = await db.lotPriceEvent.findMany({ where: { lotId }, orderBy: { createdAt: "desc" }, take: 200 });
   const users = await db.user.findMany({ where: { id: { in: events.map((e) => e.userId).filter((x): x is string => !!x) } }, select: { id: true, name: true } });
   const names = new Map(users.map((u) => [u.id, u.name]));
-  return events.map((e) => ({
+  const chosen = (e: (typeof events)[number] | undefined) => ((e?.data as { source?: string } | null)?.source === "suggestion" ? (e!.data as { suggested: string }).suggested : null);
+  return events.map((e, i) => ({
     id: e.id,
+    // the suggested price was picked here, or this change replaced a price that had been picked from a suggestion
+    fromSuggestion: chosen(e),
+    changedAfterSuggestion: chosen(e) ? null : chosen(events[i + 1]),
     kind: e.kind,
     previous: money(e.previous),
     next: money(e.next),

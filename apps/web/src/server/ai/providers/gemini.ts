@@ -118,6 +118,7 @@ export class GeminiProvider implements AiProvider {
       maxOutputTokens: req.maxOutputTokens,
       ...(legacySchema ? { responseSchema: toOpenApiSchema(req.schema) } : { responseJsonSchema: req.schema }),
     };
+    if (req.temperature !== undefined) generationConfig.temperature = req.temperature;
     if (this.thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel: this.thinkingLevel };
     return { systemInstruction: { parts: [{ text: req.instructions }] }, contents: [{ role: "user", parts }], generationConfig };
   }

@@ -1,4 +1,5 @@
 import "server-only";
+import { runPriceSuggestionJob } from "../services/price-suggestions";
 import type { Job } from "@prisma/client";
 import { db } from "../db";
 import { log } from "../log";
@@ -66,6 +67,7 @@ async function handle(job: Job) {
     const { mode } = job.payload as { mode?: string };
     await (mode === "direct" ? runDirectionJob(job) : mode === "lot" ? runLotCoverJob(job) : runDesignRenderJob(job));
   }
+  else if (job.type === "PRICE_SUGGEST") await runPriceSuggestionJob(job);
   else if (job.type === "EXTERNAL_SYNC") await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });

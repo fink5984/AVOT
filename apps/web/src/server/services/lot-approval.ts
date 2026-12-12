@@ -1,4 +1,5 @@
 import "server-only";
+import { requestPriceSuggestion } from "./price-suggestion-request";
 import { z } from "zod";
 import { db } from "../db";
 import { AppError } from "../errors";
@@ -48,6 +49,7 @@ export async function setLotApproval(user: UserPrincipal, lotId: string, input: 
   if (isLotTextApproved(lot)) return { approved: true };
   await db.lot.update({ where: { id: lotId }, data: { textApprovedAt: new Date(), textApprovedById: user.userId, textApprovedHash: hash } });
   await audit(user, { action: "lot.approved", entityType: "lot", entityId: lotId, lotId, inventoryItemId: lot.inventoryItemId });
+  await requestPriceSuggestion(user.organizationId, lotId, user.userId, { auto: true });
   // the approval stands even if the cover cannot be started: it can be made from the cover tab
   await makeLotCover(user, lotId, lot.inventoryItemId).catch((err) => log.warn("lot cover not started", { lotId, err }));
   return { approved: true };

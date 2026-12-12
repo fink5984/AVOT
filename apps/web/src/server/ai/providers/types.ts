@@ -28,6 +28,8 @@ export interface ProviderRequest {
   schema: Record<string, unknown>;
   maxOutputTokens: number;
   timeoutMs: number;
+  /** 0 for a classification that must come out the same every time (Gemini only; OpenAI reasoning models refuse it) */
+  temperature?: number;
   /** a request larger than this sends the images as uploaded files, where the provider supports it (Gemini) */
   inlineBytes?: number;
 }
