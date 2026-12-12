@@ -11,6 +11,7 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob, JobDeferred, LeaseLost } from "../jobs/queue";
 import { getLotForUser } from "../services/lots";
+import { movedOnLotIds } from "../services/moved-lots";
 import { environmentOf, noteConnectionError, platformFor, settingsOf, writeBlockers } from "./connection";
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
@@ -113,19 +114,22 @@ export const publishedCoverLots = (rows: ExternalLot[]) => new Set(rows.filter((
 export const isPending = (row: ExternalLot | undefined, hash: string) => !row || !!row.hiddenAt || row.status !== "SYNCED" || row.syncedHash !== hash;
 
 /**
- * Uploaded items whose lot was removed, moved to another catalog or merged away. A lot that ended because it was sold
- * or not sold is the result of the sale, not a removal, and stays.
+ * Uploaded items whose lot was removed, moved to another catalog or merged away. A lot that ended because it was sold,
+ * or not sold and its books went nowhere, is the result of the sale, not a removal, and stays.
  */
 export async function goneLots(saleId: string, catalogId: string, rows: ExternalLot[], canDelete = true): Promise<ExternalLot[]> {
   const uploaded = rows.filter((r) => r.saleId === saleId && r.externalId);
   if (!uploaded.length) return [];
   const lots = await db.lot.findMany({ where: { id: { in: uploaded.map((r) => r.lotId) } }, select: { id: true, catalogId: true, assignmentStatus: true, commercialStatus: true, mergedIntoLotId: true } });
   const of = new Map(lots.map((l) => [l.id, l]));
+  // also one marked "not sold" whose books went on to another lot: it left the catalog (a sale that took place is
+  // never synchronized again, so nothing of its history is touched)
+  const moved = new Set(await movedOnLotIds({ lotIds: lots.map((l) => l.id) }));
   return uploaded.filter((r) => {
     const l = of.get(r.lotId);
     // already hidden: only what is to be deleted is still to be done
     if (r.hiddenAt) return canDelete && leftForGood(l, catalogId);
-    return !l || l.catalogId !== catalogId || !!l.mergedIntoLotId || (l.assignmentStatus !== "ACTIVE" && l.commercialStatus === "WITHDRAWN");
+    return !l || l.catalogId !== catalogId || !!l.mergedIntoLotId || moved.has(l.id) || (l.assignmentStatus !== "ACTIVE" && l.commercialStatus === "WITHDRAWN");
   });
 }
 

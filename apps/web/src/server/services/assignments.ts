@@ -93,6 +93,9 @@ export async function endLotTx(tx: Tx, principal: Principal, lotId: string, outc
   return lot;
 }
 
+/** Did the catalog's sale take place? Until then a book that leaves it was not "not sold", only taken out. */
+const saleHeld = (c: { saleFinishedAt: Date | null; saleDate: Date | null }) => !!c.saleFinishedAt || (!!c.saleDate && c.saleDate.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10));
+
 /** Assign an inventory book to a catalog of an auction house. */
 export async function assignToCatalog(user: UserPrincipal, itemId: string, input: AssignInput) {
   const item = await getItemOrThrow(user.organizationId, itemId);
@@ -119,7 +122,7 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
       if (active.catalogId === catalog.id) throw new AppError("CONFLICT", `הספר כבר משויך לקטלוג זה (פריט ${active.lotNumber})`);
       if (!input.replaceActive) {
         throw new AppError("CONFLICT", `הספר כבר משויך לקטלוג פעיל: ${active.catalog.auctionHouse.name}, קטלוג ${active.catalog.number}, פריט ${active.lotNumber}`, {
-          activeLot: { id: active.id, lotNumber: active.lotNumber, catalogNumber: active.catalog.number, house: active.catalog.auctionHouse.name },
+          activeLot: { id: active.id, lotNumber: active.lotNumber, catalogNumber: active.catalog.number, house: active.catalog.auctionHouse.name, saleHeld: saleHeld(active.catalog) },
         });
       }
       assertHouse(user, active.catalog.auctionHouseId);

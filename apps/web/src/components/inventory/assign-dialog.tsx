@@ -27,6 +27,7 @@ interface ActiveLot {
   lotNumber: number;
   catalogNumber: string;
   house: string;
+  saleHeld: boolean;
 }
 
 /**
@@ -56,7 +57,7 @@ export function AssignDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<ActiveLot | null>(null);
-  const [endOutcome, setEndOutcome] = useState<"UNSOLD" | "WITHDRAWN">("UNSOLD");
+  const [endOutcome, setEndOutcome] = useState<"UNSOLD" | "WITHDRAWN">("WITHDRAWN");
   const [replaceAll, setReplaceAll] = useState(false);
   const single = items.length === 1;
 
@@ -116,7 +117,11 @@ export function AssignDialog({
       router.refresh();
     } catch (err) {
       const details = err instanceof ApiError ? (err.details as { activeLot?: ActiveLot } | undefined) : undefined;
-      if (details?.activeLot) setActive(details.activeLot);
+      if (details?.activeLot) {
+        setActive(details.activeLot);
+        // "not sold" is offered first only for a sale that already took place
+        setEndOutcome(details.activeLot.saleHeld ? "UNSOLD" : "WITHDRAWN");
+      }
       setError(errorMessage(err));
     } finally {
       setBusy(false);

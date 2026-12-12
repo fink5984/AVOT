@@ -831,6 +831,16 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteSale(s).lots).toHaveLength(6);
   });
 
+  it("a book marked not sold on its way to another catalog, before the sale, is deleted all the same", async () => {
+    const s = await automatic("bs-auto-moved-unsold", 2);
+    await auto(s.catalog.id);
+    const target = await createCatalog(s.org.admin, { auctionHouseId: s.org.house.id, number: `U${Date.now() % 100000}`, name: "קטלוג יעד" });
+    await assignToCatalog(s.org.admin, s.lots[0]!.itemId, { catalogId: target.id, replaceActive: true, endOutcome: "UNSOLD" });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(remoteSale(s).lots.map((l) => l.mainLangName)).toEqual(["כותרת: ספר 2"]);
+    expect(await auto(s.catalog.id)).toBeNull();
+  });
+
   it("a sold or unsold lot is the result of the sale and stays as it is", async () => {
     const s = await automatic("bs-auto-sold", 2);
     await auto(s.catalog.id);
