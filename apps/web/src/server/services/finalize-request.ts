@@ -34,5 +34,10 @@ export async function requestFinalize(organizationId: string, itemId: string, re
 
 /** For every book of a lot whose composition or catalog text changed (best effort: never fails the change itself). */
 export async function requestLotFinalize(organizationId: string, itemIds: string[], reason: string, userId: string | null) {
-  for (const itemId of new Set(itemIds)) await requestFinalize(organizationId, itemId, reason, userId).catch(() => false);
+  for (const itemId of new Set(itemIds)) {
+    await requestFinalize(organizationId, itemId, reason, userId).catch(() => false);
+    // an approved book that just got into a catalog is priced; the job does nothing when it already was
+    const approved = await db.inventoryItem.count({ where: { id: itemId, organizationId, reviewStatus: "APPROVED" } });
+    if (approved) await requestPriceSuggestionForBook(organizationId, itemId, userId).catch(() => undefined);
+  }
 }

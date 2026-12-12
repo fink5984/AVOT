@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { PricingText } from "./core";
 
-export async function pricingTextOfLot(db: Pick<PrismaClient, "lot" | "inventoryAnalysis">, lotId: string): Promise<{ text: PricingText; textHash: string }> {
+export async function pricingTextOfLot(db: Pick<PrismaClient, "lot" | "inventoryAnalysis">, lotId: string): Promise<{ text: PricingText; textHash: string; books: string[] }> {
   const lot = await db.lot.findUniqueOrThrow({
     where: { id: lotId },
     select: {
@@ -30,5 +30,5 @@ export async function pricingTextOfLot(db: Pick<PrismaClient, "lot" | "inventory
     : { books: books.slice(0, 20).map((b) => ({ title: b.title, author: b.author, printYear: b.printYear })) };
   // only what a person edits decides whether a saved suggestion is out of date
   const textHash = createHash("sha256").update(JSON.stringify([headline, description, books.map((b) => b.id)])).digest("hex").slice(0, 32);
-  return { text: { headline, description, highlight: highlights.length ? highlights : null, hints }, textHash };
+  return { text: { headline, description, highlight: highlights.length ? highlights : null, hints }, textHash, books: books.map((b) => b.id) };
 }

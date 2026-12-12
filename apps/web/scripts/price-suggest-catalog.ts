@@ -83,6 +83,7 @@ async function run() {
         const source = await pricingTextOfLot(db, lot.id);
         const result = await suggestPrice(source.text, { llm: meter.llm, search });
         total += meter.cost();
+        result.source = { headline: source.text.headline, description: source.text.description, books: source.books };
         writeFileSync(path.join(outDir, `${lot.id}.json`), JSON.stringify({ lotId: lot.id, lotNumber: lot.lotNumber, textHash: source.textHash, title: source.text.headline, model: MODEL, costUsd: meter.cost(), at: new Date().toISOString(), result }));
         console.log(`${++done}/${todo.length} lot ${lot.lotNumber}: $${result.openingUsd} ${result.confidence}, ${result.findings.length} sales, total cost $${total.toFixed(2)}`);
       } catch (e) {
@@ -106,6 +107,17 @@ async function load(dir: string) {
     n++;
   }
   console.log(`imported ${n}`);
+  let sourced = 0;
+  for (const row of await db.lotPriceSuggestion.findMany({ where: { status: "DONE" }, select: { id: true, lotId: true, textHash: true, result: true } })) {
+    const result = row.result as any;
+    if (!result || result.source) continue;
+    const now = await pricingTextOfLot(db, row.lotId);
+    if (now.textHash !== row.textHash) continue;
+    result.source = { headline: now.text.headline, description: now.text.description, books: now.books };
+    await db.lotPriceSuggestion.update({ where: { id: row.id }, data: { result } });
+    sourced++;
+  }
+  console.log(`text kept for ${sourced}`);
 }
 
 (flag("import") ? load(path.resolve(flag("import")!)) : run())

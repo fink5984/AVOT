@@ -66,6 +66,8 @@ export interface PriceSuggestionResult {
   findings: Finding[];
   stats: Partial<Record<Tier, TierStats>>;
   queries: { q: string; count: number }[];
+  /** the text and books this price was made from: a later change is judged against it */
+  source?: { headline: string; description: string; books: string[] };
 }
 
 /** One structured model call. */
