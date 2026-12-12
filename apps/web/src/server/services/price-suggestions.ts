@@ -19,10 +19,6 @@ import { money, setStartingPrice } from "./lot-pricing";
  * price. It never writes a price: a person picks it (or not), and the lot's price history says so.
  */
 
-// the price check reads dozens of past sales: it keeps to the inexpensive model every trial was made with, whatever model
-// the book analysis uses (BOOK_AI_PRICE_MODEL changes it)
-const PRICE_MODEL = process.env.BOOK_AI_PRICE_MODEL || "gemini-3-flash-preview";
-
 // one search at a time for the whole server, with a pause: the platform is somebody else's
 const search = politeSearch(fetchSearch);
 
@@ -42,7 +38,8 @@ export async function runPriceSuggestionJob(job: Job) {
   let model: string | null = null;
   try {
     const base = await getAiSettings(job.organizationId);
-    const settings = base.cfg.BOOK_AI_PROVIDER === "gemini" ? { ...base, cfg: { ...base.cfg, BOOK_AI_GEMINI_MODEL: PRICE_MODEL, BOOK_AI_GEMINI_THINKING: "low" } } : base;
+    // the price check reads dozens of past sales: it has a model of its own ("הגדרות AI"), whatever the book analysis uses
+    const settings = base.cfg.BOOK_AI_PROVIDER === "gemini" ? { ...base, cfg: { ...base.cfg, BOOK_AI_GEMINI_MODEL: base.pipeline.pricing.model, BOOK_AI_GEMINI_THINKING: "low" } } : base;
     model = settings.cfg.BOOK_AI_PROVIDER === "gemini" ? settings.cfg.BOOK_AI_GEMINI_MODEL : settings.cfg.BOOK_AI_OPENAI_MODEL;
     const llm: Llm = async <T>(a: Parameters<Llm>[0]) => {
       const res = await focusedCall<unknown>({

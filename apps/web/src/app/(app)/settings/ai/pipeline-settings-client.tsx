@@ -6,7 +6,7 @@ import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/field"
 import { Panel } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { api, errorMessage } from "@/lib/api";
-import { DESIGN_FAMILIES, DESIGN_POLICIES, type DesignPolicy, type PipelineSettings } from "@/server/ai/pipeline-settings";
+import { DESIGN_FAMILIES, DESIGN_POLICIES, PRICE_CHECK_MODELS, type DesignPolicy, type PipelineSettings } from "@/server/ai/pipeline-settings";
 import type { ModelCapabilities } from "@/server/ai/capabilities";
 
 /* The AI 2.0 engine: parallelism, quotas, budgets, market research, gallery and cover policy. Saved as a settings version. */
@@ -90,6 +90,18 @@ export function PipelineSettingsPanel({ initial, capabilities, houses }: { initi
               <Select {...p} value={s.market.currency} onChange={(e) => set("market", { currency: e.target.value as PipelineSettings["market"]["currency"] })}>
                 {["USD", "ILS", "EUR", "GBP"].map((c) => (
                   <option key={c}>{c}</option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        </Group>
+
+        <Group title="הצעת מחיר פתיחה" hint="המודל שקורא את המכירות הקודמות ומציע מחיר, בנפרד מהמודל של ניתוח הספרים. חל כשספק ה-AI הוא Gemini.">
+          <Field label="מודל לבדיקת המחיר" hint="gemini-3-flash-preview: זול, ואיתו נבדקו התוצאות (כ-4 סנט לספר). gemini-3.8-flash: יקר פי שניים וחצי בערך.">
+            {(p) => (
+              <Select {...p} value={s.pricing.model} onChange={(e) => set("pricing", { model: e.target.value })}>
+                {[...new Set<string>([...PRICE_CHECK_MODELS, s.pricing.model])].map((m) => (
+                  <option key={m}>{m}</option>
                 ))}
               </Select>
             )}

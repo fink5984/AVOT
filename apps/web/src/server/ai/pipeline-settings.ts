@@ -16,6 +16,9 @@ export type DesignFamily = (typeof DESIGN_FAMILIES)[number];
 export const DESIGN_POLICIES = ["all", "special", "premium", "manual"] as const;
 export type DesignPolicy = (typeof DESIGN_POLICIES)[number];
 
+/** models offered for the price check (used when the provider is Gemini); the first is the default */
+export const PRICE_CHECK_MODELS = ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"] as const;
+
 export const pipelineSettingsSchema = z
   .object({
     /** false = the earlier single-analysis flow (no composition, categories, valuation, gallery, design) */
@@ -53,6 +56,7 @@ export const pipelineSettingsSchema = z
         autoFinalize: z.boolean(),
       })
       .partial(),
+    pricing: z.object({ model: z.string().trim().min(1).max(80) }).partial(),
     recovery: z.object({ autoRetry: z.boolean(), reuseCheckpointsHours: int(0, 168) }).partial(),
   })
   .partial();
@@ -67,6 +71,7 @@ export const PIPELINE_DEFAULTS = {
   gallery: { targetMin: 7, targetMax: 12, policy: "" },
   design: { enabled: true, policy: "all" as DesignPolicy, houses: {} as Record<string, DesignPolicy>, families: [...DESIGN_FAMILIES] as DesignFamily[], languages: "he_en" as "he" | "he_en", profile: "bidspirit" as "bidspirit" | "wide" | "square", autoFinalize: true },
   recovery: { autoRetry: true, reuseCheckpointsHours: 48 },
+  pricing: { model: PRICE_CHECK_MODELS[0] as string },
 };
 export type PipelineSettings = typeof PIPELINE_DEFAULTS;
 
@@ -83,6 +88,7 @@ export function resolvePipelineSettings(stored: unknown, env: Record<string, str
     gallery: { ...PIPELINE_DEFAULTS.gallery, ...s.gallery },
     design: { ...PIPELINE_DEFAULTS.design, ...s.design },
     recovery: { ...PIPELINE_DEFAULTS.recovery, ...s.recovery },
+    pricing: { ...PIPELINE_DEFAULTS.pricing, ...s.pricing },
   };
   if (out.gallery.targetMax < out.gallery.targetMin) out.gallery.targetMax = out.gallery.targetMin;
   return out;
