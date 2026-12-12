@@ -4,7 +4,8 @@
  *   npx dotenv -e .env.local -- tsx scripts/price-suggest-catalog.ts --catalog 9 --out ../../price-suggestions/catalog9
  *   npx dotenv -e .env.local -- tsx scripts/price-suggest-catalog.ts --import ../../price-suggestions/catalog9
  *
- * Re-running continues: a lot with a saved result is skipped. --limit n, --concurrency 1-4, --curl (this PC's internet
+ * Re-running continues: a lot with a saved result is skipped. --approved: only approved lots (run tsx with
+ * --conditions=react-server). --limit n, --concurrency 1-4, --curl (this PC's internet
  * filter breaks Node's certificate check for Bidspirit).
  */
 import { execFile } from "node:child_process";
@@ -14,6 +15,7 @@ import { promisify } from "node:util";
 import { PrismaClient } from "@prisma/client";
 import { fetchSearch, politeSearch, searchUrl, suggestPrice, type Llm, type Search } from "../src/server/pricing/core";
 import { pricingTextOfLot } from "../src/server/pricing/lot-text";
+import { isLotTextApproved } from "../src/server/services/lot-approval-state";
 
 const argv = process.argv.slice(2);
 const flag = (n: string) => {
@@ -64,9 +66,11 @@ async function run() {
   mkdirSync(outDir, { recursive: true });
   const catalogs = await db.catalog.findMany({ where: { number }, select: { id: true } });
   if (catalogs.length !== 1) throw new Error(`catalog ${number}: ${catalogs.length} found`);
-  const lots = await db.lot.findMany({ where: { catalogId: catalogs[0]!.id, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true } });
-  const todo = lots.filter((l) => !existsSync(path.join(outDir, `${l.id}.json`))).slice(0, Number(flag("limit") ?? 10_000));
-  console.log(`${lots.length} lots, ${todo.length} to price`);
+  const lots = await db.lot.findMany({ where: { catalogId: catalogs[0]!.id, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true, title: true, description: true, compositionVersion: true, textFormat: true, textApprovedHash: true, members: { where: { removedAt: null }, select: { item: { select: { reviewStatus: true } } } } } });
+  // --approved: a single book whose details were approved, or a combined lot whose own text approval still holds
+  const wanted = flag("approved") ? lots.filter((l) => (l.members.length > 1 ? isLotTextApproved(l) : l.members[0]?.item.reviewStatus === "APPROVED")) : lots;
+  const todo = wanted.filter((l) => !existsSync(path.join(outDir, `${l.id}.json`))).slice(0, Number(flag("limit") ?? 10_000));
+  console.log(`${lots.length} lots, ${wanted.length} wanted, ${todo.length} to price`);
   const search = politeSearch(flag("curl") ? curlSearch : fetchSearch);
   let next = 0;
   let done = 0;
