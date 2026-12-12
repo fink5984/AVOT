@@ -1,4 +1,5 @@
 import { authenticateUser } from "@/server/auth/principal";
+import { assertLotTextNotUnderAi } from "@/server/services/ai-lock";
 import { can } from "@/server/auth/permissions";
 import { db } from "@/server/db";
 import { forbidden } from "@/server/errors";
@@ -39,6 +40,7 @@ export const PATCH = route<Ctx>(async (req, { params }) => {
   const input = await parseJson(req, lotPatchSchema);
   const onlyStatus = Object.keys(input).every((k) => k === "status");
   if (!can(user.role, onlyStatus ? "lot.status" : "lot.edit")) throw forbidden();
+  await assertLotTextNotUnderAi(user.organizationId, id, input);
   return json({ lot: await updateLot(user, id, input) });
 });
 

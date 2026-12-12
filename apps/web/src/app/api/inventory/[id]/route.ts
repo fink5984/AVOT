@@ -3,6 +3,7 @@ import { authenticateUser } from "@/server/auth/principal";
 import { can } from "@/server/auth/permissions";
 import { forbidden, notFound } from "@/server/errors";
 import { json, parseJson, route } from "@/server/http";
+import { assertCatalogTextNotUnderAi } from "@/server/services/ai-lock";
 import { getItemDetail, itemPatchSchema, photoStatusSchema, setItemPhotoStatus, updateItem } from "@/server/services/inventory";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -29,6 +30,7 @@ export const PATCH = route<Ctx>(async (req, { params }) => {
   }
   if (Object.keys(fields).length) {
     if (!can(user.role, "inventory.edit")) throw forbidden();
+    await assertCatalogTextNotUnderAi(user.organizationId, id, fields);
     const u = await updateItem(user, id, fields, { expectedVersion, source: editSource });
     return json({ ok: true, detailsVersion: u.detailsVersion, reviewStatus: u.reviewStatus });
   }

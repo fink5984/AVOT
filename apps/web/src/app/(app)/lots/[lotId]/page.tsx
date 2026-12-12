@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { AI_TEXT_LOCK_MESSAGE, isAiBusy } from "@/lib/ai-lock";
 import Link from "next/link";
 import { currentLotOf, movedOnLotIds } from "@/server/services/moved-lots";
 import { Camera, ChevronLeft, ChevronRight, Library, MapPin } from "lucide-react";
@@ -79,7 +80,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
   ]);
 
   const unmet = progress.filter((p) => !p.satisfied).map((p) => t.category[p.category]);
-  const textLock = user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
+  const textLock = isAiBusy(lot.item.aiStatus) ? AI_TEXT_LOCK_MESSAGE : user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
   const canCapture = can(user.role, "photo.capture");
   const canEdit = can(user.role, "lot.edit");
   const initialCategory = PHOTO_CATEGORIES.includes(category as PhotoCategory) ? (category as PhotoCategory) : "ALL";

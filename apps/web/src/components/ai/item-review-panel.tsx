@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AI_TEXT_LOCK_MESSAGE, isAiBusy } from "@/lib/ai-lock";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, ClipboardCheck, FileText, GitCompare, History, RotateCcw, Sparkles } from "lucide-react";
 import { BOOK_SIZES, ITEM_TYPES, type BookSize, type ItemReviewStatus, type ItemType } from "@avot/shared";
@@ -517,7 +518,8 @@ export function ItemReviewPanel({
   const canRestore = canRestoreRaw && !catalogLock;
   const canRewrite = canRewriteRaw && !catalogLock;
   const canApply = canApplyRaw && !catalogLock;
-  const catalogReadOnly = (f: ReviewField) => !!catalogLock && (f === "catalogHeadline" || f === "catalogDescription");
+  // locked for a consignor-managed text, and for everybody while an AI run works on the book
+  const catalogReadOnly = (f: ReviewField) => (!!catalogLock || isAiBusy(ai.aiStatus)) && (f === "catalogHeadline" || f === "catalogDescription");
   const latestCompleted = ai.runs.find((r) => r.status === "COMPLETED" && !r.restoredAt && r.applied);
 
   // one line per distinct remark (runs saved before the server-side dedupe can repeat a remark per field)
@@ -557,7 +559,7 @@ export function ItemReviewPanel({
           <span className="rounded bg-info-soft px-2 py-1 text-ink-2">
             <Sparkles className="me-1 inline size-3 text-info" aria-hidden />
             הצעת AI: <span className="whitespace-pre-line text-ink">{proposal.length > 300 ? `${proposal.slice(0, 300)}…` : proposal}</span>
-            {canEdit && (
+            {canEdit && !catalogReadOnly(f) && (
               <button type="button" className="ms-2 font-medium text-info underline" onClick={() => change(f, proposal as ReviewValues[typeof f])}>
                 החלת ההצעה
               </button>
@@ -790,6 +792,7 @@ export function ItemReviewPanel({
 
 
           <div className="space-y-4" id="catalog-content">
+            {isAiBusy(ai.aiStatus) && <p className="rounded-md bg-info-soft px-3 py-2 text-[12.5px] text-ink-2">{AI_TEXT_LOCK_MESSAGE}.</p>}
             {text("catalogHeadline", { className: "text-[16px] font-semibold" })}
             {text("catalogDescription", { rows: 10 })}
             {applied?.lot?.skippedReason && <p className="text-[12px] text-muted">{applied.lot.skippedReason}</p>}
