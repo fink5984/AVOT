@@ -7,88 +7,10 @@ import { Panel } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import type { ValuationDto } from "@/server/services/valuations";
 import type { DesignView } from "@/server/services/designs";
-import { ValuationView } from "./valuation-view";
 import { DesignStudio } from "./design-studio";
 
-/* The catalog side of the AI preparation on a lot: the price recommendation beside the starting price, what the lot publishes, and its own cover. */
-
-interface LotValuation {
-  combined: boolean;
-  startingPrice: string | null;
-  priceVersion: number;
-  lot: ValuationDto | null;
-  book: ValuationDto | null;
-}
-
-export function LotValuationPanel({ lotId, canSetPrice }: { lotId: string; canSetPrice: boolean }) {
-  const toast = useToast();
-  const [data, setData] = useState<LotValuation | null>(null);
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const load = useCallback(() => api<LotValuation>(`/api/lots/${lotId}/valuation`).then(setData), [lotId]);
-  useEffect(() => {
-    void load().catch(() => undefined);
-  }, [load]);
-  if (!data) return null;
-  const v = data.lot ?? data.book;
-  if (!v && !data.combined) return null;
-
-  const run = async (body: unknown, done: string) => {
-    setBusy(true);
-    try {
-      await api(`/api/lots/${lotId}/valuation`, { method: "POST", json: body });
-      toast.success(done);
-      // the price panel above reads the server again
-      window.location.reload();
-    } catch (e) {
-      toast.error(errorMessage(e));
-      await load().catch(() => undefined);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Panel title="המלצת AI למחיר">
-      <div className="space-y-2 px-4 py-3 text-[13px]" data-testid="lot-valuation">
-        {v?.status === "OK" && v.opening !== null ? (
-          <>
-            <p>
-              פתיחה מומלצת: <span className="num font-semibold">${v.opening.toLocaleString("en-US")}</span>
-              <span className="text-muted">
-                {" "}
-                · טווח <span className="num">{v.low}-{v.high}</span> · {v.sourcesCount} מקורות
-              </span>
-            </p>
-            {v.stale && <p className="text-[12px] text-warn">{v.stale}</p>}
-            {canSetPrice && v.currency === "USD" && Number(data.startingPrice) !== v.opening && (
-              <Button size="sm" loading={busy} onClick={() => run({ action: "adopt", valuationId: v.id, expectedVersion: data.priceVersion }, "מחיר הפתיחה עודכן לפי ההמלצה")}>
-                אימוץ ההמלצה{data.startingPrice ? ` (במקום $${Number(data.startingPrice).toLocaleString("en-US")})` : ""}
-              </Button>
-            )}
-          </>
-        ) : (
-          <p className="text-muted">{v ? "אין מספיק מקורות להמלצה." : "אין עדיין הערכה ללוט המשולב."}</p>
-        )}
-        {data.combined && (
-          <Button size="sm" variant="ghost" loading={busy} onClick={() => run({ action: "estimate" }, "חושבה הערכה ללוט המשולב")}>
-            {data.lot ? "חישוב מחדש ללוט" : "חישוב הערכה ללוט"}
-          </Button>
-        )}
-        {v && (
-          <>
-            <button type="button" className="flex items-center gap-1 text-[12px] text-muted underline" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-              פירוט ומקורות <ChevronDown className={cn("size-3", open && "rotate-180")} />
-            </button>
-            {open && <ValuationView v={v} />}
-          </>
-        )}
-      </div>
-    </Panel>
-  );
-}
+/* The catalog side of the AI preparation on a lot: what the lot publishes, and its own cover. */
 
 interface Effective {
   source: "lot" | "book" | "all";

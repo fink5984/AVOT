@@ -37,7 +37,7 @@ import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/c
 import { FulfilmentCard } from "./fulfilment-card";
 import { LotPricePanel } from "@/components/lot-price-panel";
 import { BidspiritLotPanel } from "@/components/bidspirit/lot-panel";
-import { LotDesignPanel, LotValuationPanel } from "@/components/ai2/lot-catalog-panels";
+import { LotDesignPanel } from "@/components/ai2/lot-catalog-panels";
 import { SalePanel } from "@/components/sales/sale-panel";
 
 const EVENT_LABEL: Record<string, string> = { MERGE: "איחוד ללוט", ADD: "הוספת ספרים", REMOVE: "הסרת ספר", DISSOLVE: "פירוק הלוט", REORDER: "שינוי סדר הספרים" };
@@ -314,7 +314,6 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
           <div className="space-y-4">
             {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}`} />}
             <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} canSuggest={can(user.role, "valuation.view")} />
-            {can(user.role, "valuation.view") && <LotValuationPanel lotId={lot.id} canSetPrice={can(user.role, "lot.price.edit") && lot.assignmentStatus !== "ENDED"} />}
             <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
             {sold && <FulfilmentCard lotId={lot.id} />}
             <LotNotes lotId={lot.id} initial={lot.internalNotes ?? ""} canEdit={canEdit} />

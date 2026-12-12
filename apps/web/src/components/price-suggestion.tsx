@@ -23,10 +23,10 @@ const CONFIDENCE: Record<string, string> = { high: "ביטחון גבוה", medi
 const TIERS: Record<Tier, string> = { A: "אותה מהדורה", B: "אותו חיבור, מהדורה אחרת", C: "מאפיין דומה (ייחוס, חתימה)", D: "פריטים מאותו סוג" };
 
 /**
- * The suggested starting price, under the price itself. It is never the price: ticking the box sets it (and the price
- * history says it was picked), unticking brings back the price from before. `compact` is the catalog table's row.
+ * The suggested starting price, under the price itself (the lot page only). It is never the price: ticking the box sets it (and the price
+ * history says it was picked), unticking brings back the price from before. 
  */
-export function PriceSuggestion({ lotId, canChoose, compact, summary, onChanged }: { lotId: string; canChoose: boolean; compact?: boolean; summary?: { openingUsd: string; confidence: string | null } | null; onChanged?: () => void }) {
+export function PriceSuggestion({ lotId, canChoose, onChanged }: { lotId: string; canChoose: boolean; onChanged?: () => void }) {
   const router = useRouter();
   const toast = useToast();
   const [data, setData] = useState<Data | null>(null);
@@ -44,10 +44,9 @@ export function PriceSuggestion({ lotId, canChoose, compact, summary, onChanged 
     }
   }, [lotId, toast]);
 
-  // the table has hundreds of rows: it asks for the details only when a person does
   useEffect(() => {
-    if (!compact) void load();
-  }, [compact, load]);
+    void load();
+  }, [load]);
   useEffect(() => {
     if (!data?.pending) return;
     const t = setTimeout(() => void load(), 5000);
@@ -74,19 +73,18 @@ export function PriceSuggestion({ lotId, canChoose, compact, summary, onChanged 
   }
 
   const s = data?.suggestion ?? null;
-  const shown = s ?? summary ?? null;
-  if (compact && !shown) return null;
+  const shown = s;
 
   return (
-    <div className={cn("text-[12.5px]", compact ? "flex flex-wrap items-center gap-1.5" : "mt-3 border-t border-rule pt-3")}>
+    <div className="mt-3 border-t border-rule pt-3 text-[12.5px]">
       {shown ? (
         <div className="flex flex-wrap items-center gap-2">
           <label className={cn("inline-flex items-center gap-1.5", canChoose && "cursor-pointer")}>
             {canChoose && <input type="checkbox" checked={!!s?.chosen} disabled={busy} onChange={(e) => void toggle(e.target.checked)} aria-label="לקבוע את ההצעה כמחיר הפתיחה" className="size-4 accent-[var(--color-ink)]" />}
             <span className="text-muted">הצעה:</span>
-            <span className={cn("num font-semibold", !compact && "text-[15px]")}>{formatUsd(shown.openingUsd)}</span>
+            <span className="num text-[15px] font-semibold">{formatUsd(shown.openingUsd)}</span>
           </label>
-          {!compact && shown.confidence && <span className={cn("rounded px-1.5 py-0.5 text-[11.5px]", shown.confidence === "low" ? "bg-accent-soft text-ink" : "bg-stone text-muted")}>{CONFIDENCE[shown.confidence]}</span>}
+          {shown.confidence && <span className={cn("rounded px-1.5 py-0.5 text-[11.5px]", shown.confidence === "low" ? "bg-accent-soft text-ink" : "bg-stone text-muted")}>{CONFIDENCE[shown.confidence]}</span>}
           <button
             type="button"
             onClick={async () => {
@@ -97,13 +95,12 @@ export function PriceSuggestion({ lotId, canChoose, compact, summary, onChanged 
             title="כל הממצאים והקישורים"
           >
             <Search className="size-3.5" aria-hidden />
-            {!compact && "ממצאים"}
+            ממצאים
           </button>
         </div>
       ) : (
         !data?.pending && <span className="text-muted">אין עדיין הצעת מחיר.</span>
       )}
-      {!compact && (
         <>
           {s?.stale && <p className="mt-1 text-accent">הטקסט השתנה מאז שההצעה נעשתה. כדאי לבדוק שוב.</p>}
           {data?.error && !data.pending && <p className="mt-1 text-accent">הבדיקה האחרונה נכשלה: {data.error}</p>}
@@ -112,7 +109,6 @@ export function PriceSuggestion({ lotId, canChoose, compact, summary, onChanged 
             {data?.pending ? "בודק מכירות קודמות…" : s ? "בדוק שוב" : "בדוק מחיר"}
           </button>
         </>
-      )}
       {s && <Findings open={open} onClose={() => setOpen(false)} s={s} />}
     </div>
   );

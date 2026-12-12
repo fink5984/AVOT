@@ -127,11 +127,3 @@ export async function actOnPriceSuggestion(user: UserPrincipal, lotId: string, i
   }
   return priceSuggestionOfLot(user, lotId);
 }
-
-/** The latest finished suggestion of each lot, for the catalog table. */
-export async function latestSuggestions(lotIds: string[]) {
-  const rows = await db.lotPriceSuggestion.findMany({ where: { lotId: { in: lotIds }, status: "DONE" }, orderBy: { createdAt: "desc" }, select: { lotId: true, openingUsd: true, confidence: true } });
-  const out = new Map<string, { openingUsd: string; confidence: string | null }>();
-  for (const r of rows) if (!out.has(r.lotId) && r.openingUsd) out.set(r.lotId, { openingUsd: money(r.openingUsd)!, confidence: r.confidence });
-  return out;
-}
