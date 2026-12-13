@@ -831,6 +831,23 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteSale(s).lots).toHaveLength(6);
   });
 
+  it("lots dragged to other places are renumbered and confirmed from one reading of the sale, not lot by lot", async () => {
+    const s = await automatic("bs-auto-reorder", 4);
+    await auto(s.catalog.id);
+    const a = s.lots[0]!.lotId;
+    await moveLotInCatalog(s.org.admin, s.catalog.id, a, 4, 1);
+    const single = calls(s, "getItemInfoByIndex");
+    const saves = calls(s, "saveAuctionLot");
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(shown(s).map(([, name]) => name)).toEqual(["כותרת: ספר 2", "כותרת: ספר 3", "כותרת: ספר 4", "כותרת: ספר 1"]);
+    expect([calls(s, "getItemInfoByIndex") - single, calls(s, "saveAuctionLot") - saves]).toEqual([0, 0]);
+    expect(await auto(s.catalog.id)).toBeNull();
+    // and a later change of a renumbered lot is not taken for one made on the platform
+    await setStartingPrice(s.org.admin, a, { price: "555" });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(remoteLot(s, 4).startPrice).toBe("555");
+  });
+
   it("a book marked not sold on its way to another catalog, before the sale, is deleted all the same", async () => {
     const s = await automatic("bs-auto-moved-unsold", 2);
     await auto(s.catalog.id);

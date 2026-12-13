@@ -68,7 +68,11 @@ async function handle(job: Job) {
     await (mode === "direct" ? runDirectionJob(job) : mode === "lot" ? runLotCoverJob(job) : runDesignRenderJob(job));
   }
   else if (job.type === "PRICE_SUGGEST") await runPriceSuggestionJob(job);
-  else if (job.type === "EXTERNAL_SYNC") await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
+  else if (job.type === "EXTERNAL_SYNC") {
+    await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
+    // what changed while it ran (more lots moved, say) goes at once
+    void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err }));
+  }
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });
     if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);

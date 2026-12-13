@@ -23,7 +23,7 @@ import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "
 import { evaluate, lotIssues, type Issue } from "./readiness";
 import { catalogContext, onPlatform } from "./sales";
 import { loadCatalogLots, type LoadedLot } from "./source";
-import { remoteChanges, verificationProblem, type Baseline } from "./verify";
+import { normalizeValue, remoteChanges, verificationProblem, type Baseline } from "./verify";
 
 /*
  * Catalog synchronization.
@@ -513,6 +513,7 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
   // a lot that was being worked on when the process died is simply taken again
   await db.syncRunItem.updateMany({ where: { runId, status: "RUNNING" }, data: { status: "PENDING" } });
   await renumber(run, platform, listLots);
+  await settleRenumbered(run, listLots);
   for (;;) {
     const state = await db.syncRun.findUniqueOrThrow({ where: { id: runId }, select: { cancelRequestedAt: true, status: true } });
     if (state.status !== "RUNNING") return;
@@ -559,6 +560,59 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
   // first, so that nobody reading a finished run sees the catalog as not uploaded yet
   await markFirstSync(run.sale);
   await closeRun(runId, status, { summary });
+}
+
+/**
+ * Lots whose ONLY change is their number, and that already stand at it on the platform (the move did it), are confirmed
+ * together from one reading of the sale: moving one lot far is then seconds, not a reading of every lot it passed.
+ * Anything else about a lot changed, or a number not where it should be: it goes the ordinary way.
+ */
+async function settleRenumbered(run: RunWithSale, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+  const items = await db.syncRunItem.findMany({ where: { runId: run.id, status: "PENDING", attempts: 0, OR: [{ action: null }, { action: { not: "HIDE" } }] } });
+  if (!items.length) return;
+  const rows = await db.externalLot.findMany({ where: { id: { in: items.map((i) => i.externalLotId) }, externalId: { not: null }, hiddenAt: null, status: "SYNCED" } });
+  const rowOf = new Map(rows.map((r) => [r.id, r]));
+  const onlyNumber = items.flatMap((item) => {
+    const row = rowOf.get(item.externalLotId);
+    const payload = item.payload as unknown as LotPayload;
+    const was = row?.syncedSnapshot as LotPayload | null | undefined;
+    const number = payload.fields.itemIndex;
+    if (!row || !was || !number || was.fields.itemIndex === number) return [];
+    const same = payloadHash({ ...was, fields: { ...was.fields, itemIndex: number } }) === payloadHash(payload);
+    return same ? [{ item, row, payload, number }] : [];
+  });
+  if (!onlyNumber.length) return;
+  let remote: RemoteLot[];
+  try {
+    remote = await listLots(true);
+  } catch (err) {
+    // the ordinary way reports what is wrong
+    if (err instanceof PlatformError) return;
+    throw err;
+  }
+  const count = new Map<number, number>();
+  for (const l of remote) count.set(Number(l.itemIndex), (count.get(Number(l.itemIndex)) ?? 0) + 1);
+  const at = new Map(remote.map((l) => [l.id, Number(l.itemIndex)]));
+  const active = new Set((await db.lot.findMany({ where: { catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true } })).map((l) => l.id));
+  for (const { item, row, payload, number } of onlyNumber) {
+    if (!active.has(item.lotId) || at.get(row.externalId!) !== Number(number) || count.get(Number(number)) !== 1) continue;
+    const baseline = row.remoteBaseline as Baseline | null;
+    await db.externalLot.update({
+      where: { id: row.id },
+      data: {
+        externalIndex: number,
+        syncedSnapshot: asJson(payload),
+        syncedHash: payloadHash(payload),
+        syncedAt: new Date(),
+        syncedById: run.createdById,
+        // the new number is ours: the next change must not take it for one made on the platform
+        ...(baseline ? { remoteBaseline: asJson({ ...baseline, fields: { ...baseline.fields, itemIndex: normalizeValue("itemIndex", number) } }) } : {}),
+        postponedHash: null,
+        lastError: null,
+      },
+    });
+    await finishItem(item, { status: "NOOP", action: "NOOP", externalId: row.externalId, error: null, errorKind: null, imagesDone: payload.images.length });
+  }
 }
 
 /**
