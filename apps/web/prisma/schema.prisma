@@ -446,6 +446,8 @@ model InventoryItem {
   originalBaselineAt       DateTime?
   /// who deposited the book for sale. Required for every NEW book (enforced in createItemTx); null only on books that predate consignors
   consignorId              String?            @db.Uuid
+  /// the seller commission of this copy (separate table: never part of an ordinary item response)
+  commission               ItemCommission?
   /// the photographer's notes on this physical copy ("missing title page"); separate from internalNotes, never exported
   photographerNotes        String?
   /// client edit counter (ms timestamp): a delayed older save can never overwrite a newer note
@@ -2883,4 +2885,270 @@ model ConsignorSeller {
 
   @@unique([consignorId, environment])
   @@index([organizationId])
+}
+
+/**
+ * ─────────────────────────── Consignor finance ───────────────────────────
+ * Seller commission = the share of the hammer price the auction house KEEPS (deducted from what the consignor gets).
+ * The buyer premium is a separate charge on the buyer and never touches the consignor's amount.
+ * All of it lives in its own tables, so no ordinary item / lot / consignor response can carry it by accident.
+ */
+
+enum CommissionSource {
+  /// copied from the consignor's default rate
+  DEFAULT
+  /// set on this item by a person
+  CUSTOM
+}
+
+/// A consignor's commission agreement as it is now. No row, or a null rate = "commission per item".
+model ConsignorAgreement {
+  consignorId    String   @id @db.Uuid
+  organizationId String   @db.Uuid
+  /// percent of the hammer price, 0..100. 0 is a real rate; null = no default
+  defaultRate    Decimal? @db.Decimal(5, 2)
+  /// grows with every change of the default; kept on the items that took it
+  version        Int      @default(0)
+  updatedById    String?  @db.Uuid
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId])
+}
+
+/// The rate applied to one physical copy. No row, or a null rate = not set yet (never the same as 0).
+model ItemCommission {
+  inventoryItemId  String            @id @db.Uuid
+  organizationId   String            @db.Uuid
+  rate             Decimal?          @db.Decimal(5, 2)
+  source           CommissionSource?
+  agreementVersion Int?
+  setById          String?           @db.Uuid
+  setAt            DateTime          @default(now())
+  /// optimistic concurrency of bulk changes
+  revision         Int               @default(1)
+
+  item InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, source])
+  @@index([organizationId, rate])
+}
+
+enum LotCommissionMethod {
+  /// one agreed rate on the whole hammer price
+  LOT_RATE
+  /// the hammer price is divided between the books by agreed percentages, each at its own rate
+  SPLIT
+}
+
+/// How a combined lot is settled. Valid only for the composition it was agreed for (compositionVersion).
+model LotCommission {
+  lotId              String              @id @db.Uuid
+  organizationId     String              @db.Uuid
+  method             LotCommissionMethod
+  rate               Decimal?            @db.Decimal(5, 2)
+  /// SPLIT: { inventoryItemId: "percent" }, exactly 100 in total
+  shares             Json?
+  compositionVersion Int
+  setById            String?             @db.Uuid
+  setAt              DateTime            @default(now())
+
+  @@index([organizationId])
+}
+
+/// "פרסום סופי": the commission terms of this catalog's lots are closed for ordinary editing.
+model CatalogCommissionLock {
+  catalogId      String   @id @db.Uuid
+  organizationId String   @db.Uuid
+  lockedById     String?  @db.Uuid
+  lockedAt       DateTime @default(now())
+
+  @@index([organizationId])
+}
+
+/// One bulk action. The unique client key makes a double click or a retry return the first result.
+model CommissionBatch {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  consignorId    String   @db.Uuid
+  opId           String   @db.Uuid
+  result         Json
+  createdById    String?  @db.Uuid
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, opId])
+}
+
+/// The financial audit trail. Kept apart from AuditLog, which people without financial permission can read.
+model FinanceEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  userId          String?  @db.Uuid
+  action          String
+  consignorId     String?  @db.Uuid
+  inventoryItemId String?  @db.Uuid
+  lotId           String?  @db.Uuid
+  settlementId    String?  @db.Uuid
+  batchId         String?  @db.Uuid
+  before          Json?
+  after           Json?
+  reason          String?
+  createdAt       DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([consignorId, createdAt])
+  @@index([inventoryItemId, createdAt])
+  @@index([settlementId, createdAt])
+}
+
+enum SettlementStatus {
+  DRAFT
+  APPROVED
+  CANCELLED
+}
+
+/// What one consignor is owed for one sale (catalog) in one currency. A snapshot: names and figures are copied.
+model Settlement {
+  id               String           @id @default(uuid()) @db.Uuid
+  organizationId   String           @db.Uuid
+  consignorId      String           @db.Uuid
+  catalogId        String           @db.Uuid
+  auctionHouseId   String           @db.Uuid
+  currency         String
+  status           SettlementStatus @default(DRAFT)
+  /// 1 for the first of this consignor and sale; a later one (a deal after approval) gets the next number
+  number           Int              @default(1)
+  /// grows on every recalculation of a draft
+  version          Int              @default(1)
+  agreementVersion Int?
+  consignorName    String
+  catalogNumber    String
+  catalogName      String
+  saleDate         DateTime?        @db.Date
+  houseName        String
+  hammerTotal      Decimal          @db.Decimal(14, 2)
+  commissionTotal  Decimal          @db.Decimal(14, 2)
+  netTotal         Decimal          @db.Decimal(14, 2)
+  /// sold lines that still have no commission rate: such a draft cannot be approved
+  unresolved       Int              @default(0)
+  createdById      String?          @db.Uuid
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  approvedById     String?          @db.Uuid
+  approvedAt       DateTime?
+  cancelledById    String?          @db.Uuid
+  cancelledAt      DateTime?
+  cancelReason     String?
+
+  lines       SettlementLine[]
+  payments    SettlementPayment[]
+  adjustments SettlementAdjustment[]
+
+  @@index([organizationId, status])
+  @@index([consignorId])
+  @@index([catalogId])
+}
+
+/// One sold (or unsold) lot; a combined lot settled by split has one line per book. Never edited after approval.
+model SettlementLine {
+  id               String            @id @default(uuid()) @db.Uuid
+  settlementId     String            @db.Uuid
+  sold             Boolean
+  lotId            String            @db.Uuid
+  lotNumber        Int
+  purchaseId       String?           @db.Uuid
+  /// null on the one money line of a combined lot with a lot rate
+  inventoryItemId  String?           @db.Uuid
+  inventoryNumber  String
+  title            String
+  startingPrice    Decimal?          @db.Decimal(12, 2)
+  hammerPrice      Decimal?          @db.Decimal(12, 2)
+  /// SPLIT only: this book's percentage of the lot's hammer price
+  sharePct         Decimal?          @db.Decimal(7, 4)
+  rate             Decimal?          @db.Decimal(5, 2)
+  rateSource       String?
+  commissionAmount Decimal?          @db.Decimal(12, 2)
+  netAmount        Decimal?          @db.Decimal(12, 2)
+  buyerPremium     Decimal?          @db.Decimal(12, 2)
+  /// the books of the line: [{ itemId, inventoryNumber, title, rate, source }]
+  books            Json
+  /// false once the settlement is cancelled: a sale is counted by at most one active line
+  active           Boolean           @default(true)
+
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@index([settlementId])
+  @@index([purchaseId])
+  @@index([lotId])
+  @@index([inventoryItemId])
+}
+
+enum SettlementPaymentStatus {
+  RECORDED
+  VOIDED
+}
+
+/// Money actually paid to the consignor. Never deleted: a mistake is voided, with who and why.
+model SettlementPayment {
+  id             String                  @id @default(uuid()) @db.Uuid
+  organizationId String                  @db.Uuid
+  settlementId   String                  @db.Uuid
+  opId           String                  @db.Uuid
+  amount         Decimal                 @db.Decimal(14, 2)
+  currency       String
+  paidAt         DateTime
+  method         String?
+  reference      String?
+  notes          String?
+  /// why it was accepted although it exceeds the balance
+  overReason     String?
+  documentId     String?                 @db.Uuid
+  status         SettlementPaymentStatus @default(RECORDED)
+  recordedById   String?                 @db.Uuid
+  createdAt      DateTime                @default(now())
+  voidedById     String?                 @db.Uuid
+  voidedAt       DateTime?
+  voidReason     String?
+
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, opId])
+  @@index([settlementId, status])
+}
+
+/// A documented correction of an approved settlement (signed: what it adds to the consignor's amount).
+model SettlementAdjustment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  settlementId   String   @db.Uuid
+  amount         Decimal  @db.Decimal(14, 2)
+  reason         String
+  createdById    String?  @db.Uuid
+  createdAt      DateTime @default(now())
+
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+
+  @@index([settlementId])
+}
+
+/// A private file of a consignor: a signed agreement, or the proof of a payment. Served only through the API.
+model ConsignorDocument {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  consignorId    String    @db.Uuid
+  /// AGREEMENT | PAYMENT
+  kind           String    @default("AGREEMENT")
+  title          String
+  agreementDate  DateTime? @db.Date
+  notes          String?
+  fileName       String
+  mimeType       String
+  sizeBytes      Int
+  sha256         String
+  storageKey     String
+  /// the earlier version this one replaces (which stays available)
+  replacesId     String?   @db.Uuid
+  uploadedById   String?   @db.Uuid
+  createdAt      DateTime  @default(now())
+
+  @@index([consignorId, kind, createdAt])
 }

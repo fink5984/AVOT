@@ -11,6 +11,7 @@ import { canSeeHouse } from "../auth/houses";
 import { changeStatus } from "./item-status";
 import { locationLabel, locationInclude } from "./location-label";
 import { requireConsignor } from "./consignors";
+import { applyDefaultToNewItemTx, followConsignorTx } from "../finance/core";
 import { approveByConsignor, changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from "./item-review";
 import { assertBookCatalogEditable, assertConsignorCatalogEditable } from "./catalog-ownership";
 import { followBookDraft } from "./lot-sync";
@@ -144,6 +145,8 @@ export async function createItemTx(
     { action: "inventory.created", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { inventoryNumber, title: item.title, consignorId } },
     tx,
   );
+  // the consignor's default seller commission is taken by itself; receiving and photography have no commission step
+  await applyDefaultToNewItemTx(tx, principal, item.id, consignorId);
   // "גרסאות הספר": the details as the book was received - the first version
   await saveVersion(tx, item, "EDIT", { userId: principal.userId, source: "created" });
   return item;
@@ -294,6 +297,8 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
       },
     });
     if (opts.inTx) await opts.inTx(tx, u);
+    // the old consignor's commission does not travel with the book
+    if (input.consignorId && input.consignorId !== item.consignorId) await followConsignorTx(tx, user, id, input.consignorId);
     // "גרסאות הספר": every change of the details is kept (a person's autosaves merged into one version)
     if (material.length || format !== undefined) {
       await recordEdit(tx, u, { userId: user.userId, source: opts.versionSource ?? (opts.source === "ai" ? "ai_addition" : opts.source === "consignor" ? "consignor" : "manual"), meta: opts.versionMeta });
@@ -363,6 +368,8 @@ export interface InventoryListOptions {
   /** the list's filter panel: several values inside one group match ANY of them, different groups must ALL match */
   filters?: InventoryFilters;
   sort?: "updated" | "number" | "title";
+  /** further server-built conditions (never from the request as it is) */
+  extraWhere?: Prisma.InventoryItemWhereInput;
   page?: number;
   pageSize?: number;
 }
@@ -486,6 +493,7 @@ export function inventoryWhere(orgId: string, o: InventoryListOptions): Prisma.I
   if (o.physicalStatus) and.push({ physicalStatus: o.physicalStatus as never });
   if (o.reviewStatus && (ITEM_REVIEW_STATUSES as readonly string[]).includes(o.reviewStatus)) and.push({ reviewStatus: o.reviewStatus as never });
   if (o.filters) and.push(...filterClauses(o.filters));
+  if (o.extraWhere) and.push(o.extraWhere);
   return { AND: and };
 }
 

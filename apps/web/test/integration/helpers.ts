@@ -33,7 +33,11 @@ const consignors = new Map<string, Promise<string>>();
 export function consignorOf(p: UserPrincipal): Promise<string> {
   let c = consignors.get(p.organizationId);
   if (!c) {
-    c = createConsignor(p, { name: "מפקיד בדיקות" }).then((x) => x.id);
+    c = createConsignor(p, { name: "מפקיד בדיקות" }).then(async (x) => {
+      // an ordinary consignor has an agreement: without a commission a lot may not be uploaded for the first time
+      await db.consignorAgreement.create({ data: { consignorId: x.id, organizationId: p.organizationId, defaultRate: 25, version: 1 } });
+      return x.id;
+    });
     consignors.set(p.organizationId, c);
   }
   return c;

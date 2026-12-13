@@ -12,6 +12,7 @@ import { Panel } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { fmt, t } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
+import { FINANCE_PERMISSIONS, GRANTABLE_LABEL } from "@/server/auth/permissions";
 
 const ROLE_HELP: Record<Role, string> = {
   ADMIN: "כל המערכת: שני בתי המכירות, מלאי, מחסן, משתמשים, עמדות, הגדרות ויומן פעילות",
@@ -139,6 +140,26 @@ export function UsersAdmin({
         {u.canApprove ? "מורשה" : "ללא"}
       </label>
     );
+  /* money is closed to everyone but admins unless it is granted here, one permission at a time */
+  const financeCell = (u: UserRow) => {
+    if (u.role === "ADMIN") return <span className="text-[12.5px] text-muted">לפי התפקיד</span>;
+    const n = FINANCE_PERMISSIONS.filter((p) => u.extraPermissions.includes(p)).length;
+    return (
+      <details className="text-[12.5px]">
+        <summary className="min-h-8 cursor-pointer select-none py-1.5" aria-label={`הרשאות כספים: ${u.name}`}>
+          {n ? <span className="num">{n} הרשאות</span> : "ללא"}
+        </summary>
+        <div className="space-y-1 pb-1">
+          {FINANCE_PERMISSIONS.map((p) => (
+            <label key={p} className="flex cursor-pointer items-center gap-2">
+              <input type="checkbox" className="size-4 accent-[var(--color-ink)]" checked={u.extraPermissions.includes(p)} onChange={(e) => grant(u, { [p]: e.target.checked })} />
+              {GRANTABLE_LABEL[p].replace("כספים: ", "")}
+            </label>
+          ))}
+        </div>
+      </details>
+    );
+  };
   const rowActions = (u: UserRow) => (
     <>
       <Button size="sm" variant="ghost" icon={<KeyRound />} onClick={() => reset(u)}>
@@ -203,6 +224,10 @@ export function UsersAdmin({
                   <div>{fmt.relative(u.lastActiveAt)}</div>
                 </div>
               </div>
+              <div>
+                <div className="mb-0.5 text-[11.5px] text-muted">כספים</div>
+                {financeCell(u)}
+              </div>
               <div className="flex flex-wrap gap-2">{rowActions(u)}</div>
             </li>
           ))}
@@ -216,6 +241,7 @@ export function UsersAdmin({
                 <th className="w-44 px-3 py-3 text-start font-medium">תפקיד</th>
                 <th className="w-40 px-3 py-3 text-start font-medium">בתי מכירות</th>
                 <th className="w-28 px-3 py-3 text-start font-medium" title="הרשאה לסיים בדיקה ולאשר סופית את פרטי הספרים">אישור סופי</th>
+                <th className="w-44 px-3 py-3 text-start font-medium">כספים</th>
                 <th className="w-24 px-3 py-3 text-start font-medium">מצב</th>
                 <th className="w-32 px-3 py-3 text-start font-medium">פעילות אחרונה</th>
                 <th className="w-48 px-3 py-3" />
@@ -234,6 +260,7 @@ export function UsersAdmin({
                   <td className="px-3 py-2">{roleSelect(u)}</td>
                   <td className="px-3 py-2">{houseSelect(u)}</td>
                   <td className="px-3 py-2">{approveCell(u)}</td>
+                  <td className="px-3 py-2 align-top">{financeCell(u)}</td>
                   <td className="px-3 py-2">{u.status === "ACTIVE" ? <Badge tone="green">פעיל</Badge> : <Badge tone="neutral">מושבת</Badge>}</td>
                   <td className="px-3 py-2 text-muted">{fmt.relative(u.lastActiveAt)}</td>
                   <td className="px-3 py-2">

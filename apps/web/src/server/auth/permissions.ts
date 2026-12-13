@@ -139,6 +139,23 @@ export const PERMISSIONS = {
   "bidspirit.sync": ["ADMIN"],
   /** allow a risky step: delete replaced pictures, overwrite changes made on the platform, take over an existing lot, write to a published sale */
   "bidspirit.approve": ["ADMIN"],
+
+  /* consignor finance: admins by role, anyone else only when granted (User.extraPermissions) */
+  /** see commission rates, agreements' rates and their history */
+  "commission.view": ["ADMIN"],
+  /** set / change item, lot and default commissions, lock a catalog's terms */
+  "commission.edit": ["ADMIN"],
+  /** upload and download the consignors' agreement documents */
+  "agreement.manage": ["ADMIN"],
+  "settlement.view": ["ADMIN"],
+  /** calculate, approve and cancel settlements */
+  "settlement.approve": ["ADMIN"],
+  /** record and void payments to consignors */
+  "settlement.pay": ["ADMIN"],
+  /** produce settlement reports (PDF) */
+  "settlement.report": ["ADMIN"],
+  /** change locked commission terms and adjust an approved settlement, always with a reason */
+  "finance.correct": ["ADMIN"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -148,11 +165,20 @@ export function can(role: Role, permission: Permission): boolean {
 }
 
 /** Permissions an admin may grant to an individual user on top of their role (user management screen). */
-export const GRANTABLE_PERMISSIONS = ["item.review.approve", "pick.release.unpaid", "shipment.partial"] as const satisfies readonly Permission[];
+export const FINANCE_PERMISSIONS = ["commission.view", "commission.edit", "agreement.manage", "settlement.view", "settlement.approve", "settlement.pay", "settlement.report", "finance.correct"] as const satisfies readonly Permission[];
+export const GRANTABLE_PERMISSIONS = ["item.review.approve", "pick.release.unpaid", "shipment.partial", ...FINANCE_PERMISSIONS] as const satisfies readonly Permission[];
 export const GRANTABLE_LABEL: Record<(typeof GRANTABLE_PERMISSIONS)[number], string> = {
   "item.review.approve": "אישור סופי של פרטי ספרים",
   "pick.release.unpaid": "שחרור לליקוט לפני תשלום",
   "shipment.partial": "אישור משלוח חלקי",
+  "commission.view": "כספים: צפייה בעמלות",
+  "commission.edit": "כספים: שינוי עמלות",
+  "agreement.manage": "כספים: ניהול הסכמים",
+  "settlement.view": "כספים: צפייה בהתחשבנויות",
+  "settlement.approve": "כספים: חישוב ואישור התחשבנויות",
+  "settlement.pay": "כספים: רישום תשלומים",
+  "settlement.report": "כספים: הפקת דוחות",
+  "finance.correct": "כספים: תיקון נתונים נעולים",
 };
 
 /** The role's permissions plus the ones granted to this person. Use it for every check that can be granted individually. */

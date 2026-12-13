@@ -21,6 +21,7 @@ import { chooseTags } from "./tag-choice";
 import { AVOT_CURRENCY, mapLot, payloadHash, type LotPayload } from "./mapper";
 import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
 import { evaluate, lotIssues, type Issue } from "./readiness";
+import { commissionProblems } from "../finance/lots";
 import { catalogContext, onPlatform } from "./sales";
 import { loadCatalogLots, type LoadedLot } from "./source";
 import { normalizeValue, remoteChanges, verificationProblem, type Baseline } from "./verify";
@@ -69,6 +70,15 @@ export async function currentLots(connection: PlatformConnection | null, sale: E
     return l;
   };
   loaded.forEach(withSeller);
+  // only the readiness rule learns of it: a commission is never part of what is sent, or of the payload's hash
+  const problems = await commissionProblems(organizationId, loaded.map((l) => l.source.lotId));
+  if (problems.size) {
+    const there = sale ? new Set((await db.externalLot.findMany({ where: { saleId: sale.id, lotId: { in: [...problems.keys()] }, externalId: { not: null }, hiddenAt: null }, select: { lotId: true } })).map((r) => r.lotId)) : new Set<string>();
+    for (const l of loaded) {
+      const p = problems.get(l.source.lotId);
+      if (p) l.facts.commissionProblem = { ...p, published: there.has(l.source.lotId) };
+    }
+  }
 
   // while a combined lot waits, the platform keeps its numbers: AVOT's closed-up ones are still held there
   let numbers: Map<string, string> | null = null;

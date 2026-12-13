@@ -167,3 +167,38 @@ export async function renderCover(input: Omit<BuildInput, "fontsCss">, opts: { s
     }
   });
 }
+
+/** An A4 PDF of our own HTML, in the same closed browser context as the covers (no network, no page script). */
+export async function renderPdf(html: string, opts: { footer?: string } = {}): Promise<Buffer> {
+  return withSlot(async () => {
+    const b = await getBrowser();
+    const context = await b.newContext({ javaScriptEnabled: false, offline: true, acceptDownloads: false, serviceWorkers: "block" });
+    let timer: NodeJS.Timeout | null = null;
+    try {
+      const work = (async () => {
+        await context.route("**/*", (route) => route.abort());
+        const page = await context.newPage();
+        await page.setContent(html, { waitUntil: "load", timeout: 20_000 });
+        return page.pdf({
+          format: "A4",
+          printBackground: true,
+          margin: { top: "14mm", bottom: "16mm", left: "12mm", right: "12mm" },
+          displayHeaderFooter: true,
+          headerTemplate: "<span></span>",
+          footerTemplate: `<div style="width:100%;font-size:8px;text-align:center;direction:rtl;color:#777">${opts.footer ?? ""} · <span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+        });
+      })();
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("תם הזמן להפקת הדוח")), RENDER_TIMEOUT_MS);
+      });
+      return await Promise.race([work, limit]);
+    } catch (err) {
+      log.warn("pdf render failed", { err });
+      await closeRenderer();
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      await context.close().catch(() => undefined);
+    }
+  });
+}

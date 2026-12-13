@@ -76,7 +76,7 @@ export const userUpdateSchema = z.object({
   /** auction houses whose commercial data the user may access; [] = all houses */
   houseIds: z.array(z.string().uuid()).max(20).optional(),
   /** permissions granted on top of the role (e.g. the final approval of book details) */
-  extraPermissions: z.array(z.enum(GRANTABLE_PERMISSIONS)).max(10).optional(),
+  extraPermissions: z.array(z.enum(GRANTABLE_PERMISSIONS)).max(30).optional(),
 });
 
 export async function updateUser(admin: UserPrincipal, id: string, input: z.infer<typeof userUpdateSchema>) {

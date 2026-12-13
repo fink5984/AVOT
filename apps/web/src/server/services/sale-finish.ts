@@ -10,6 +10,8 @@ import { addMoney } from "@/lib/money";
 import { endLotTx, syncItemCommercial } from "./assignments";
 import { memberItemIds } from "./lot-members";
 import { createPickTaskTx } from "./picking";
+import { buildDraftsTx } from "../finance/settlements";
+import { log } from "../log";
 
 /*
  * "סיום מכירה": the AUCTION is over. It is not the end of payments and shipments (those go on, also after the catalog is archived).
@@ -92,7 +94,7 @@ export async function finishSale(user: UserPrincipal, catalogId: string, raw: z.
   if (!catalog) throw notFound("הקטלוג");
   assertHouse(user, catalog.auctionHouseId);
   if (input.markUnknownUnsold && !input.reason?.trim()) throw new AppError("VALIDATION", "סימון לוטים ללא תוצאה כ'לא נמכר' מחייב לציין סיבה");
-  return db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Catalog" WHERE id = ${catalogId}::uuid FOR UPDATE`;
       const cat = await tx.catalog.findUniqueOrThrow({ where: { id: catalogId } });
@@ -122,6 +124,12 @@ export async function finishSale(user: UserPrincipal, catalogId: string, raw: z.
     },
     { timeout: 120_000 },
   );
+  // the results are closed: each consignor's figures are written down as a draft. A failure here never undoes the
+  // finished sale - the drafts can be calculated again from the settlements tab
+  await db
+    .$transaction(async (tx) => buildDraftsTx(tx, user, await tx.catalog.findUniqueOrThrow({ where: { id: catalogId }, include: { auctionHouse: true } })), { timeout: 120_000 })
+    .catch((err) => log.error("settlement drafts not created", { catalogId, err }));
+  return result;
 }
 
 /**

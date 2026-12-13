@@ -16,6 +16,7 @@ import { PageHeader, Progress } from "@/components/ui/misc";
 import { fmt } from "@/i18n";
 import { LotsTable, type LotRow } from "./lots-table";
 import { CatalogHeaderActions } from "./catalog-header-actions";
+import { CatalogFinance } from "@/components/finance/catalog-finance";
 
 export async function generateMetadata({ params }: { params: Promise<{ catalogId: string }> }) {
   const { catalogId } = await params;
@@ -98,6 +99,8 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
           </>
         }
         actions={
+          <>
+          {canUser(user, "commission.view") && <CatalogFinance catalogId={catalog.id} canEdit={canUser(user, "commission.edit")} canCorrect={canUser(user, "finance.correct")} />}
           <CatalogHeaderActions
             catalogId={catalog.id}
             catalogNumber={catalog.number}
@@ -110,6 +113,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
             activeLots={activeLots}
             canBidspirit={canUser(user, "bidspirit.view")}
           />
+          </>
         }
       >
         {lots.length > 0 && (

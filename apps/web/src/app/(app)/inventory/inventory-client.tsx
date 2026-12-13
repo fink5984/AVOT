@@ -57,7 +57,7 @@ export interface InventoryRowDto {
 }
 
 /* A designed cover is wide (5:3) and is shown whole; a plain photo keeps its square. */
-function RowThumb({ row, photo, cover, box }: { row: Pick<InventoryRowDto, "coverUrl" | "thumbAssetId">; photo: string; cover: string; box: string }) {
+export function RowThumb({ row, photo, cover, box }: { row: Pick<InventoryRowDto, "coverUrl" | "thumbAssetId">; photo: string; cover: string; box: string }) {
   const src = row.coverUrl ?? (row.thumbAssetId ? `/api/assets/${row.thumbAssetId}/thumb` : null);
   // a cover that cannot be read falls back to the photo
   const [failed, setFailed] = useState<string | null>(null);
