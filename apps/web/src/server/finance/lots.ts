@@ -206,15 +206,3 @@ export async function unlockCatalogTerms(user: UserPrincipal, catalogId: string,
   });
   return { locked: false };
 }
-
-/** For the upload to the auction site: which lots have a financial problem (a sentence only, never a rate). */
-export async function commissionProblems(orgId: string, lotIds: string[]): Promise<Map<string, { message: string; href: string }>> {
-  const lots = await lotsWithTerms({ id: { in: lotIds }, organizationId: orgId });
-  const out = new Map<string, { message: string; href: string }>();
-  for (const l of lots) {
-    if (l.terms.ok) continue;
-    const book = l.members.find((m) => m.rate === null) ?? l.members[0];
-    out.set(l.lotId, { message: l.terms.message, href: book?.consignorId ? `/consignors/${book.consignorId}?q=${encodeURIComponent(book.inventoryNumber)}` : `/lots/${l.lotId}` });
-  }
-  return out;
-}

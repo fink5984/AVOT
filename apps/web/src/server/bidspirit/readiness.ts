@@ -22,7 +22,6 @@ export const ISSUE_TYPES = {
   COVER: "תמונת שער",
   CONSIGNOR: "מפקיד",
   NOTICE: "לתשומת לב",
-  COMMISSION: "עמלת מוכר",
 } as const;
 export type IssueType = keyof typeof ISSUE_TYPES;
 
@@ -89,8 +88,6 @@ export function lotIssues(lot: LoadedLot, all: LoadedLot[], ctx: ReadinessContex
   else if (f.cover === "outdated" && ctx.publishedCover?.has(s.lotId)) add("COVER", "תמונת השער שפורסמה אינה מעודכנת. יש להפיק אותה מחדש (או לבחור בתמונה רגילה).");
   else if (f.cover === "outdated") add("COVER", `אין עדיין תמונה לעיצוב השער, והפריט עולה בלעדיה. הפיקו אותה בדף הלוט. ${f.coverNote ?? ""}`.trim(), { blocking: false });
   else if (f.cover === "flagged") add("COVER", `תמונת השער עולה כמו שהיא, ויש בה מה לתקן: ${f.coverNote}`, { blocking: false });
-  // a lot cannot go up for the first time without settled financial terms; one that is already there keeps being updated
-  if (f.commissionProblem) add("COMMISSION", f.commissionProblem.message, { href: f.commissionProblem.href, blocking: !f.commissionProblem.published });
   if (f.unlinkedConsignor) add("CONSIGNOR", "המפקיד עוד לא משויך למוכר בביטספיריט", { href: `/consignors/${f.unlinkedConsignor}` });
   if (f.dedicatedText) add("NOTICE", "הטקסט בקטלוג שונה מהטקסט שאושר בספר. אין לטקסט כזה שלב אישור נפרד.", { blocking: false });
   return issues;
