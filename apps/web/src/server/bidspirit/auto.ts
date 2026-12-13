@@ -22,7 +22,14 @@ import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queue
  * screen has to remember to report it. A catalog with nothing to send causes no request to the platform at all.
  */
 
-export const AUTO_INTERVAL_MS = 20_000;
+/*
+ * Looking at a whole catalog costs thousands of database queries, so it is done when something changed (a person's
+ * action, a finished background job: pokeAutoSync) and only now and then otherwise, as a safety net.
+ */
+export const AUTO_INTERVAL_MS = 5 * 60_000;
+/** a change goes out this soon, but two looks never start closer than the gap */
+const POKE_DELAY_MS = 3_000;
+const MIN_GAP_MS = 20_000;
 /** a version that failed is tried again after a while, and only a few times: then it waits for a change or a person */
 const RETRY_AFTER_MS = 15 * 60_000;
 const MAX_FAILURES = 3;
@@ -129,16 +136,36 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     if (!(err instanceof AppError) && !(err instanceof PlatformError)) throw err;
     // the platform refusing is left alone for a while; something passing here (the data was changing) is not
     heldBack.set(sale.id, Date.now() + (err instanceof PlatformError ? RETRY_AFTER_MS : 60_000));
+    if (!(err instanceof PlatformError)) setTimeout(pokeAutoSync, 61_000).unref();
     log.warn("bidspirit automatic sync not started", { saleId: sale.id, reason: err.message });
     return null;
   }
 }
 
 let sweeping = false;
+let lastSweep = 0;
+let poked: ReturnType<typeof setTimeout> | null = null;
+
+/** Something changed that may belong on the platform. Many changes in a row make one look. */
+export function pokeAutoSync(): void {
+  // tests run the rounds themselves
+  if (poked || process.env.APP_ENV === "test") return;
+  poked = setTimeout(
+    () => {
+      poked = null;
+      // a look is under way and may have passed what changed: again after it
+      if (sweeping) return pokeAutoSync();
+      void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err }));
+    },
+    Math.max(POKE_DELAY_MS, lastSweep + MIN_GAP_MS - Date.now()),
+  );
+  poked.unref();
+}
 
 export async function sweepAutoSync(): Promise<void> {
   if (sweeping) return;
   sweeping = true;
+  lastSweep = Date.now();
   try {
     const sales = await db.externalSale.findMany({ where: { autoSync: true, unlinkedAt: null }, include: { connection: true, catalog: true } });
     for (const sale of sales) {

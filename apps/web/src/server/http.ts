@@ -72,7 +72,10 @@ export function route<C = { params: Promise<Record<string, string>> }>(handler: 
   return async (req, ctx) => {
     try {
       assertSameOrigin(req);
-      return await handler(req, ctx);
+      const res = await handler(req, ctx);
+      // whatever a person changed goes to the auction site now (imported late: most requests never need it)
+      if (req.method !== "GET" && req.method !== "HEAD" && res.ok) void import("./bidspirit/auto").then((m) => m.pokeAutoSync()).catch(() => undefined);
+      return res;
     } catch (err) {
       return errorResponse(err);
     }

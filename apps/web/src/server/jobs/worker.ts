@@ -18,7 +18,7 @@ import { runDirectionJob } from "../services/art-direction";
 import { runLotCoverJob } from "../services/lot-cover";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
 import { failRun, processRun, recoverSyncRuns } from "../bidspirit/sync";
-import { AUTO_INTERVAL_MS, sweepAutoSync } from "../bidspirit/auto";
+import { AUTO_INTERVAL_MS, pokeAutoSync, sweepAutoSync } from "../bidspirit/auto";
 import { concurrencyFromEnv, LANES, laneOf, maxAttempts, MAX_SYNC_DEFERRALS, type Concurrency, type Lane } from "./lanes";
 import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
 
@@ -68,15 +68,13 @@ async function handle(job: Job) {
     await (mode === "direct" ? runDirectionJob(job) : mode === "lot" ? runLotCoverJob(job) : runDesignRenderJob(job));
   }
   else if (job.type === "PRICE_SUGGEST") await runPriceSuggestionJob(job);
-  else if (job.type === "EXTERNAL_SYNC") {
-    await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
-    // what changed while it ran (more lots moved, say) goes at once
-    void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err }));
-  }
+  else if (job.type === "EXTERNAL_SYNC") await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });
     if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);
   }
+  // a cover, a picture or a text that a job made may belong on the auction site; so may what changed during a sync
+  pokeAutoSync();
 }
 
 /** Runs one claimed job to its end: heartbeat while it works, then success / wait / retry / failure. */
