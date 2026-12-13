@@ -23,13 +23,13 @@ import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queue
  */
 
 /*
- * Looking at a whole catalog costs thousands of database queries, so it is done when something changed (a person's
+ * Looking at a whole catalog reads all of it, so it is done when something changed (a person's
  * action, a finished background job: pokeAutoSync) and only now and then otherwise, as a safety net.
  */
 export const AUTO_INTERVAL_MS = 5 * 60_000;
 /** a change goes out this soon, but two looks never start closer than the gap */
 const POKE_DELAY_MS = 3_000;
-const MIN_GAP_MS = 20_000;
+const MIN_GAP_MS = 5_000;
 /** a version that failed is tried again after a while, and only a few times: then it waits for a change or a person */
 const RETRY_AFTER_MS = 15 * 60_000;
 const MAX_FAILURES = 3;

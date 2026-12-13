@@ -233,16 +233,28 @@ export function shareBetweenBooks<T>(books: T[][], size: number): T[] {
  * The pictures of a lot as they are published, in order. Rules in the file comment. A combined lot keeps the books'
  * order; each book follows the same rules, and unless a person chose the lot's pictures they share one gallery's size.
  */
-export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<EffectiveGallery> {
-  const lot = await tx.lot.findUnique({ where: { id: lotId }, include: { members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, select: { inventoryItemId: true } } } });
-  if (!lot) return { source: "all", pictures: [] };
+/** What a lot's published gallery is decided from. A catalog reads it for all its lots at once. */
+export interface LotGalleryData {
+  lot: { primaryAssetId: string | null; inventoryItemId: string; members: { inventoryItemId: string }[] };
+  display: { assetId: string; hidden: boolean; sortOrder: number | null }[];
+  displayCrops: { cropId: string; hidden: boolean; sortOrder: number | null }[];
+  /** the books' photos that were not removed */
+  assets: { id: string; inventoryItemId: string; category: string; sortOrder: number }[];
+  entries: { inventoryItemId: string; assetId: string | null; cropId: string | null; selected: boolean; sortOrder: number; isMain: boolean; crop: { sourceAssetId: string; removedAt: Date | null } | null }[];
+  /** close-ups that were not removed, at least every one the lot chose */
+  liveCrops: { id: string; sourceAssetId: string; inventoryItemId: string }[];
+  /** how many pictures a lot of several books shares between them */
+  galleryMax: number;
+}
+
+/** The house's gallery size, which a lot of several books shares between them. */
+export async function galleryMaxOf(organizationId: string, tx: Tx = db): Promise<number> {
+  const settings = await tx.aiSettings.findUnique({ where: { organizationId }, select: { pipeline: true } });
+  return resolvePipelineSettings(settings?.pipeline as PipelineSettingsInput | null).gallery.targetMax;
+}
+
+export function galleryFrom({ lot, display, displayCrops, assets, entries, liveCrops, galleryMax }: LotGalleryData): EffectiveGallery {
   const itemIds = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
-  const [display, displayCrops, assets, entries] = await Promise.all([
-    tx.lotDisplayAsset.findMany({ where: { lotId } }),
-    tx.lotDisplayCrop.findMany({ where: { lotId } }),
-    tx.photoAsset.findMany({ where: { inventoryItemId: { in: itemIds }, deletedAt: null }, select: { id: true, inventoryItemId: true, category: true, sortOrder: true } }),
-    tx.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: itemIds } }, include: { crop: { select: { id: true, sourceAssetId: true, removedAt: true } } } }),
-  ]);
   const bookOrder = new Map(itemIds.map((id, i) => [id, i]));
   const catOrder = new Map(PHOTO_CATEGORIES.map((c, i) => [c as string, i]));
   const natural = (a: (typeof assets)[number], b: (typeof assets)[number]) => bookOrder.get(a.inventoryItemId)! - bookOrder.get(b.inventoryItemId)! || catOrder.get(a.category)! - catOrder.get(b.category)! || a.sortOrder - b.sortOrder;
@@ -260,7 +272,8 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
       .sort((a, b) => (byAsset.get(a.id)?.sortOrder ?? 1_000_000) - (byAsset.get(b.id)?.sortOrder ?? 1_000_000) || natural(a, b))
       .map((a) => ({ picture: { type: "photo" as const, assetId: a.id, cropId: null, inventoryItemId: a.inventoryItemId, isMain: false }, order: byAsset.get(a.id)?.sortOrder ?? 1_000_000 }));
     // close-ups appear in a lot only when the lot chose them
-    const cropRows = await tx.itemCrop.findMany({ where: { id: { in: displayCrops.filter((d) => !d.hidden).map((d) => d.cropId) }, removedAt: null }, select: { id: true, sourceAssetId: true, inventoryItemId: true } });
+    const wanted = new Set(displayCrops.filter((d) => !d.hidden).map((d) => d.cropId));
+    const cropRows = liveCrops.filter((c) => wanted.has(c.id));
     const cropOrder = new Map(displayCrops.map((d) => [d.cropId, d.sortOrder ?? 2_000_000]));
     const crops = cropRows.map((c) => ({ picture: { type: "crop" as const, assetId: c.sourceAssetId, cropId: c.id, inventoryItemId: c.inventoryItemId, isMain: false }, order: cropOrder.get(c.id)! }));
     const merged = [...photos, ...crops].sort((a, b) => a.order - b.order).map((x) => x.picture);
@@ -294,10 +307,25 @@ export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<E
     const at = own.findIndex((p) => p.type === "photo" && p.assetId === main.id);
     own.unshift(at >= 0 ? own.splice(at, 1)[0]! : { type: "photo", assetId: main.id, cropId: null, inventoryItemId: main.inventoryItemId, isMain: false });
   }
-  const settings = await tx.aiSettings.findUnique({ where: { organizationId: lot.organizationId }, select: { pipeline: true } });
-  const shared = shareBetweenBooks(books, resolvePipelineSettings(settings?.pipeline as PipelineSettingsInput | null).gallery.targetMax);
+  const shared = shareBetweenBooks(books, galleryMax);
   // what was left out is a choice made here, so screens and files follow it as they follow a book's gallery
   return { source: shared.length < all.length ? "book" : source, pictures: mainFirst(shared) };
+}
+
+export async function effectiveLotGallery(lotId: string, tx: Tx = db): Promise<EffectiveGallery> {
+  const lot = await tx.lot.findUnique({ where: { id: lotId }, include: { members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, select: { inventoryItemId: true } } } });
+  if (!lot) return { source: "all", pictures: [] };
+  const itemIds = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
+  const [display, displayCrops, assets, entries, galleryMax] = await Promise.all([
+    tx.lotDisplayAsset.findMany({ where: { lotId } }),
+    tx.lotDisplayCrop.findMany({ where: { lotId } }),
+    tx.photoAsset.findMany({ where: { inventoryItemId: { in: itemIds }, deletedAt: null }, select: { id: true, inventoryItemId: true, category: true, sortOrder: true } }),
+    tx.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: itemIds } }, include: { crop: { select: { id: true, sourceAssetId: true, removedAt: true } } } }),
+    itemIds.length > 1 ? galleryMaxOf(lot.organizationId, tx) : Promise.resolve(0),
+  ]);
+  const chosen = displayCrops.filter((d) => !d.hidden).map((d) => d.cropId);
+  const liveCrops = chosen.length ? await tx.itemCrop.findMany({ where: { id: { in: chosen }, removedAt: null }, select: { id: true, sourceAssetId: true, inventoryItemId: true } }) : [];
+  return galleryFrom({ lot, display, displayCrops, assets, entries, liveCrops, galleryMax });
 }
 
 /**

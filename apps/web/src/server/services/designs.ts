@@ -65,11 +65,24 @@ export async function designSubject(organizationId: string, itemId: string, lotI
   const item = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId }, select: { id: true, title: true, author: true, printPlace: true, catalogHeadline: true, catalogDescription: true, reviewStatus: true } });
   if (!item) throw notFound("הספר");
   const base = { organizationId, itemId, bookTitle: item.title, author: item.author, printPlace: item.printPlace };
-  if (!lotId) {
-    return { ...base, lotId: null, itemIds: [itemId], headline: item.catalogHeadline ?? "", description: item.catalogDescription ?? "", approved: item.reviewStatus === "APPROVED", houseId: null, houseName: "אבות", isAvot: true, lotNumber: null, lotCompositionVersion: null };
-  }
+  if (!lotId) return subjectOfBook(organizationId, item);
   const lot = await db.lot.findFirst({ where: { id: lotId, organizationId }, include: { catalog: { include: { auctionHouse: true } }, members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, include: { item: { select: { reviewStatus: true } } } } } });
   if (!lot) throw notFound("הפריט בקטלוג");
+  return subjectOfLot(item, lot);
+}
+
+/** The subject of a book's own design. */
+export function subjectOfBook(organizationId: string, item: { id: string; title: string; author: string | null; printPlace: string | null; catalogHeadline: string | null; catalogDescription: string | null; reviewStatus: string }): Subject {
+  return { organizationId, itemId: item.id, bookTitle: item.title, author: item.author, printPlace: item.printPlace, lotId: null, itemIds: [item.id], headline: item.catalogHeadline ?? "", description: item.catalogDescription ?? "", approved: item.reviewStatus === "APPROVED", houseId: null, houseName: "אבות", isAvot: true, lotNumber: null, lotCompositionVersion: null };
+}
+
+/** The subject of a lot's design from the book it stands on and the lot, however they were read. */
+export function subjectOfLot(
+  item: { id: string; title: string; author: string | null; printPlace: string | null; catalogHeadline: string | null; catalogDescription: string | null; reviewStatus: string },
+  lot: Parameters<typeof isLotTextApproved>[0] & { id: string; organizationId: string; inventoryItemId: string; shortDescription: string | null; lotNumber: number; compositionVersion: number; catalog: { auctionHouseId: string; auctionHouse: { name: string; slug: string } }; members: { inventoryItemId: string; item: { reviewStatus: string } }[] },
+): Subject {
+  const base = { organizationId: lot.organizationId, itemId: item.id, bookTitle: item.title, author: item.author, printPlace: item.printPlace };
+  const lotId = lot.id;
   const members = lot.members.length ? lot.members.map((m) => m.inventoryItemId) : [lot.inventoryItemId];
   const combined = members.length > 1;
   return {
@@ -257,9 +270,13 @@ export async function coverOwner(organizationId: string, itemId: string, lotId: 
     select: { inventoryItemId: true, shortDescription: true, description: true, item: { select: { catalogHeadline: true, catalogDescription: true } }, catalog: { select: { auctionHouse: { select: { slug: true } } } }, _count: { select: { members: { where: { removedAt: null } } } } },
   });
   if (!lot) return { itemId, lotId, shared: false };
+  return sharesBookCover(lot, lot._count.members) ? { itemId: lot.inventoryItemId, lotId: null, shared: true } : { itemId, lotId, shared: false };
+}
+
+/** Does the lot use its book's design (see coverOwner)? */
+export function sharesBookCover(lot: { shortDescription: string | null; description: string | null; item: { catalogHeadline: string | null; catalogDescription: string | null }; catalog: { auctionHouse: { slug: string } } }, members: number): boolean {
   const own = (t: string | null, book: string | null) => !!t?.trim() && t.trim() !== (book ?? "").trim();
-  const sharesBook = lot._count.members <= 1 && lot.catalog.auctionHouse.slug === "avot" && !own(lot.shortDescription, lot.item.catalogHeadline) && !own(lot.description, lot.item.catalogDescription);
-  return sharesBook ? { itemId: lot.inventoryItemId, lotId: null, shared: true } : { itemId, lotId, shared: false };
+  return members <= 1 && lot.catalog.auctionHouse.slug === "avot" && !own(lot.shortDescription, lot.item.catalogHeadline) && !own(lot.description, lot.item.catalogDescription);
 }
 
 export const findDesign = async (organizationId: string, itemId: string, lotId: string | null) => {
@@ -442,7 +459,13 @@ const withoutProfile = (plan: unknown) => {
  */
 export async function wideCoverOf(design: ItemDesign): Promise<{ key: string; at: Date } | null> {
   if (!design.finalKey || !design.contentHash) return null;
-  const render = await db.itemDesignRender.findFirst({ where: { designId: design.id, profile: WIDE_PROFILE, contentHash: design.contentHash, engineVersion: design.engineVersion }, orderBy: { createdAt: "desc" } });
+  return wideFrom(design, await db.itemDesignRender.findMany({ where: { designId: design.id, profile: WIDE_PROFILE, contentHash: design.contentHash, engineVersion: design.engineVersion }, orderBy: { createdAt: "desc" }, take: 1 }));
+}
+
+/** `renders` = the design's wide renders, newest first */
+export function wideFrom(design: ItemDesign, renders: { contentHash: string | null; engineVersion: string | null; assetVersions: unknown; plan: unknown; storageKey: string; createdAt: Date }[]): { key: string; at: Date } | null {
+  if (!design.finalKey || !design.contentHash) return null;
+  const render = renders.find((r) => r.contentHash === design.contentHash && r.engineVersion === design.engineVersion);
   if (!render) return null;
   const same = canon(render.assetVersions ?? {}) === canon(design.assetVersions ?? {}) && withoutProfile(render.plan) === withoutProfile(design.plan);
   return same ? { key: render.storageKey, at: render.createdAt } : null;
@@ -709,14 +732,22 @@ export async function runDesignRenderJob(job: Job) {
 export async function freshFinal(design: ItemDesign): Promise<boolean> {
   if (design.status !== "READY" || !design.finalKey || design.plainChosen) return false;
   const subject = await designSubject(design.organizationId, design.inventoryItemId, design.lotId).catch(() => null);
+  const ids = versionedAssets(design);
+  return isFresh(design, subject, await db.photoAsset.findMany({ where: { id: { in: ids }, deletedAt: null }, include: { files: true } }));
+}
+
+/** the photos a final image was made from */
+export const versionedAssets = (design: ItemDesign) => Object.keys((design.assetVersions as Record<string, string> | null) ?? {}).filter((r) => r.startsWith("a:")).map((r) => r.slice(2));
+
+/** `assets` = those of them that still exist */
+export function isFresh(design: ItemDesign, subject: Subject | null, assets: (Parameters<typeof sourceFingerprint>[0] & Parameters<typeof defaultSourceKind>[0] & { id: string })[]): boolean {
+  if (design.status !== "READY" || !design.finalKey || design.plainChosen) return false;
   if (!subject || !subject.approved || design.contentHash !== subjectHash(subject)) return false;
   if (design.lotId && design.lotCompositionVersion !== subject.lotCompositionVersion) return false;
   const versions = (design.assetVersions as Record<string, string> | null) ?? {};
-  const assetRefs = Object.keys(versions).filter((r) => r.startsWith("a:"));
-  const assets = await db.photoAsset.findMany({ where: { id: { in: assetRefs.map((r) => r.slice(2)) }, deletedAt: null }, include: { files: true } });
-  return assetRefs.every((r) => {
-    const a = assets.find((x) => x.id === r.slice(2));
-    return !!a && sourceFingerprint(a, defaultSourceKind(a)) === versions[r];
+  return versionedAssets(design).every((id) => {
+    const a = assets.find((x) => x.id === id);
+    return !!a && sourceFingerprint(a, defaultSourceKind(a)) === versions[`a:${id}`];
   });
 }
 

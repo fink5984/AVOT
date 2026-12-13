@@ -2,8 +2,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { db } from "../db";
 import { money } from "../services/lot-pricing";
-import { effectiveLotGallery } from "../services/gallery";
-import { designOfLot, publishableCover, wideCoverOf, widePreviewKey } from "../services/designs";
+import { galleryFrom, galleryMaxOf } from "../services/gallery";
+import { isFresh, sharesBookCover, subjectOfBook, subjectOfLot, versionedAssets, wideFrom, widePreviewKey, WIDE_PROFILE } from "../services/designs";
 import { storage } from "../storage";
 import { defaultSourceKind, sourceFileOf, sourceFingerprint } from "../services/crops";
 import { photoReadinessMany, type PhotoReadiness } from "../services/photo-readiness";
@@ -72,15 +72,15 @@ export interface LoadedLot {
 
 const sha = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 24);
 
-/** at most `n` at a time: a catalog of hundreds of lots must not open hundreds of database queries at once */
-async function mapLimit<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(n, items.length) }, async () => {
-      for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i]!);
-    }),
-  );
+/** rows by the thing they belong to */
+function groupBy<T, K>(rows: T[], key: (row: T) => K): Map<K, T[]> {
+  const out = new Map<K, T[]>();
+  for (const row of rows) {
+    const k = key(row);
+    const list = out.get(k);
+    if (list) list.push(row);
+    else out.set(k, [row]);
+  }
   return out;
 }
 
@@ -93,6 +93,7 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     include: {
       members: { where: { removedAt: null }, orderBy: { sortOrder: "asc" }, include: { item: { include: { categories: { include: { category: true } } } } } },
       item: { include: { categories: { include: { category: true } } } },
+      catalog: { include: { auctionHouse: true } },
     },
   });
   if (!lots.length) return [];
@@ -107,7 +108,49 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
   const waiting = new Set(requests.map((r) => r.inventoryItemId));
   const running = new Set(aiRuns.map((r) => r.lotId));
 
-  return mapLimit(lots, 6, async (lot) => {
+  /* everything the lots are decided from, read once for all of them: a query per lot made a large catalog thousands of
+     queries */
+  const lotIdsHere = lots.map((l) => l.id);
+  const byCatalogPictures = options.pictures === "catalog";
+  // whose design each lot publishes: its own, or (one book of the Avot house with no text of its own) the book's
+  const booksCover = new Map(lots.filter((l) => sharesBookCover(l, l.members.length)).map((l) => [l.id, l.inventoryItemId]));
+  const [displayRows, displayCropRows, entryRows, designs, galleryMax] = await Promise.all([
+    byCatalogPictures ? db.lotDisplayAsset.findMany({ where: { lotId: { in: lotIdsHere } } }) : [],
+    byCatalogPictures ? db.lotDisplayCrop.findMany({ where: { lotId: { in: lotIdsHere } } }) : [],
+    byCatalogPictures ? db.itemGalleryEntry.findMany({ where: { inventoryItemId: { in: itemIds } }, include: { crop: { select: { id: true, sourceAssetId: true, removedAt: true } } } }) : [],
+    options.includeCover ? db.itemDesign.findMany({ where: { organizationId, OR: [{ lotId: { in: lotIdsHere.filter((id) => !booksCover.has(id)) } }, { lotId: null, inventoryItemId: { in: [...booksCover.values()] } }] } }) : [],
+    byCatalogPictures ? galleryMaxOf(organizationId) : 0,
+  ]);
+  const chosenCrops = displayCropRows.map((d) => d.cropId);
+  const crops = byCatalogPictures ? await db.itemCrop.findMany({ where: { removedAt: null, OR: [{ inventoryItemId: { in: itemIds } }, { id: { in: chosenCrops } }] } }) : [];
+  const cropById = new Map(crops.map((x) => [x.id, x]));
+  const displayOf = groupBy(displayRows, (d) => d.lotId);
+  const displayCropsOf = groupBy(displayCropRows, (d) => d.lotId);
+  const entriesOf = groupBy(entryRows, (e) => e.inventoryItemId);
+  const assetsOf = groupBy(assets, (a) => a.inventoryItemId);
+  // where there is more than one, the first, as the lot's own page reads it
+  const firstFirst = [...designs].reverse();
+  const lotDesign = new Map(firstFirst.filter((d) => d.lotId).map((d) => [d.lotId!, d]));
+  const bookDesign = new Map(firstFirst.filter((d) => !d.lotId).map((d) => [d.inventoryItemId, d]));
+  const designOf = (lotId: string) => {
+    const book = booksCover.get(lotId);
+    return book ? bookDesign.get(book) : lotDesign.get(lotId);
+  };
+  // a design may stand on a book, or be made from photos, that are not among the lot's books any more
+  const bookById = new Map(lots.flatMap((l) => [l.item, ...l.members.map((m) => m.item)]).map((it) => [it.id, it]));
+  const otherBooks = designs.map((d) => d.inventoryItemId).filter((id) => !bookById.has(id));
+  const otherAssets = designs.flatMap(versionedAssets).filter((id) => !assetById.has(id));
+  const [moreBooks, moreAssets, renders] = await Promise.all([
+    otherBooks.length ? db.inventoryItem.findMany({ where: { id: { in: otherBooks }, organizationId } }) : [],
+    otherAssets.length ? db.photoAsset.findMany({ where: { id: { in: otherAssets }, deletedAt: null }, include: assetInclude }) : [],
+    options.includeCover && options.largeDisplay && designs.length ? db.itemDesignRender.findMany({ where: { designId: { in: designs.map((d) => d.id) }, profile: WIDE_PROFILE }, orderBy: { createdAt: "desc" } }) : [],
+  ]);
+  const extraBooks = new Map(moreBooks.map((it) => [it.id, it]));
+  const designAssets = [...assets, ...moreAssets];
+  const designAssetById = new Map(designAssets.map((a) => [a.id, a]));
+  const rendersOf = groupBy(renders, (r) => r.designId);
+
+  return Promise.all(lots.map(async (lot): Promise<LoadedLot> => {
     const items = lot.members.length ? lot.members.map((m) => m.item) : [lot.item];
     const combined = items.length > 1;
     const first = items[0]!;
@@ -131,16 +174,23 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     };
 
     if (options.pictures === "catalog") {
-      const gallery = await effectiveLotGallery(lot.id);
-      const cropIds = gallery.pictures.map((p) => p.cropId).filter((x): x is string => !!x);
-      const crops = cropIds.length ? await db.itemCrop.findMany({ where: { id: { in: cropIds }, removedAt: null } }) : [];
+      const bookIds = items.map((it) => it.id);
+      const gallery = galleryFrom({
+        lot,
+        display: displayOf.get(lot.id) ?? [],
+        displayCrops: displayCropsOf.get(lot.id) ?? [],
+        assets: bookIds.flatMap((id) => assetsOf.get(id) ?? []),
+        entries: bookIds.flatMap((id) => entriesOf.get(id) ?? []),
+        liveCrops: crops,
+        galleryMax,
+      });
       for (const p of gallery.pictures) {
         if (!p.cropId) {
           const ref = photo(p.assetId);
           if (ref) images.push(ref);
           continue;
         }
-        const c = crops.find((x) => x.id === p.cropId);
+        const c = cropById.get(p.cropId);
         if (c) images.push({ key: `c:${c.id}`, fingerprint: sha([c.storageKey]), kind: "crop", storageKey: c.storageKey, rotation: 0, inventoryItemId: c.inventoryItemId, label: `פרט${c.caption ? `: ${c.caption}` : ""} · ${bookLabel.get(c.inventoryItemId) ?? ""}` });
       }
     } else {
@@ -159,15 +209,18 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     let cover: LotFacts["cover"] = "none";
     let coverNote: string | null = null;
     if (options.includeCover) {
-      const design = await designOfLot(lot.id);
+      const design = designOf(lot.id);
       if (design && !design.plainChosen && (design.plan as { family?: string } | null)?.family !== "plain") {
         const add = (storageKey: string, version: string | null) =>
           images.unshift({ key: `d:${design.id}`, fingerprint: sha([storageKey, version]), kind: "cover", storageKey, rotation: 0, inventoryItemId: null, label: "תמונת שער מעוצבת" });
-        const current = await publishableCover(lot.id);
+        const book = bookById.get(design.inventoryItemId) ?? extraBooks.get(design.inventoryItemId);
+        const used = versionedAssets(design).flatMap((id) => designAssetById.get(id) ?? []);
+        const current = isFresh(design, book ? (design.lotId ? subjectOfLot(book, lot) : subjectOfBook(organizationId, book)) : null, used) ? { key: design.finalKey! } : null;
+        const wideOf = () => wideFrom(design, rendersOf.get(design.id) ?? []);
         if (current) {
           cover = "current";
           // wide for a large display; until the wide picture exists the ordinary one stays, so nothing is ever without a cover
-          const wide = options.largeDisplay ? await wideCoverOf(design) : null;
+          const wide = options.largeDisplay ? wideOf() : null;
           if (wide) add(wide.key, `wide:${wide.at.toISOString()}`);
           else add(current.key, design.renderedAt?.toISOString() ?? null);
         } else if (design.status === "PENDING") cover = "rendering";
@@ -177,7 +230,7 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
           const previewAt = Number(/preview-(\d+)/.exec(design.previewKey ?? "")?.[1] ?? 0);
           const picture = design.previewKey && (!design.finalKey || previewAt > (design.renderedAt?.getTime() ?? 0)) ? design.previewKey : design.finalKey;
           // never the ordinary picture on a large display: the wide one of the same state, or nothing new (what is up stays)
-          const sent = options.largeDisplay && picture ? (picture === design.previewKey ? widePreviewKey(picture) : ((await wideCoverOf(design))?.key ?? null)) : picture;
+          const sent = options.largeDisplay && picture ? (picture === design.previewKey ? widePreviewKey(picture) : (wideOf()?.key ?? null)) : picture;
           if (sent && (!options.largeDisplay || (await storage().exists(sent)))) {
             cover = "flagged";
             add(sent, null);
@@ -242,5 +295,5 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
       dedicatedText: !combined && (!sameText(title ?? null, first.catalogHeadline) || !sameText(description ?? null, first.catalogDescription)),
     };
     return { source, facts };
-  });
+  }));
 }
