@@ -24,9 +24,10 @@ import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queue
 
 /*
  * Looking at a whole catalog reads all of it, so it is done when something changed (a person's
- * action, a finished background job: pokeAutoSync) and only now and then otherwise, as a safety net.
+ * action, a finished background job: pokeAutoSync), when something that failed is due again (retryLater), and only once an
+ * hour otherwise, as a safety net.
  */
-export const AUTO_INTERVAL_MS = 5 * 60_000;
+export const AUTO_INTERVAL_MS = 60 * 60_000;
 /** a change goes out this soon, but two looks never start closer than the gap */
 const POKE_DELAY_MS = 3_000;
 const MIN_GAP_MS = 5_000;
@@ -136,7 +137,8 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     if (!(err instanceof AppError) && !(err instanceof PlatformError)) throw err;
     // the platform refusing is left alone for a while; something passing here (the data was changing) is not
     heldBack.set(sale.id, Date.now() + (err instanceof PlatformError ? RETRY_AFTER_MS : 60_000));
-    if (!(err instanceof PlatformError)) setTimeout(pokeAutoSync, 61_000).unref();
+    if (err instanceof PlatformError) retryLater();
+    else setTimeout(pokeAutoSync, 61_000).unref();
     log.warn("bidspirit automatic sync not started", { saleId: sale.id, reason: err.message });
     return null;
   }
@@ -145,6 +147,11 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
 let sweeping = false;
 let lastSweep = 0;
 let poked: ReturnType<typeof setTimeout> | null = null;
+
+/** A look for what failed just now, when it may be tried again. */
+export function retryLater(): void {
+  setTimeout(pokeAutoSync, RETRY_AFTER_MS + 1_000).unref();
+}
 
 /** Something changed that may belong on the platform. Many changes in a row make one look. */
 export function pokeAutoSync(): void {

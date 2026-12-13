@@ -18,7 +18,7 @@ import { runDirectionJob } from "../services/art-direction";
 import { runLotCoverJob } from "../services/lot-cover";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
 import { failRun, processRun, recoverSyncRuns } from "../bidspirit/sync";
-import { AUTO_INTERVAL_MS, pokeAutoSync, sweepAutoSync } from "../bidspirit/auto";
+import { AUTO_INTERVAL_MS, pokeAutoSync, retryLater, sweepAutoSync } from "../bidspirit/auto";
 import { concurrencyFromEnv, LANES, laneOf, maxAttempts, MAX_SYNC_DEFERRALS, type Concurrency, type Lane } from "./lanes";
 import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
 
@@ -68,7 +68,11 @@ async function handle(job: Job) {
     await (mode === "direct" ? runDirectionJob(job) : mode === "lot" ? runLotCoverJob(job) : runDesignRenderJob(job));
   }
   else if (job.type === "PRICE_SUGGEST") await runPriceSuggestionJob(job);
-  else if (job.type === "EXTERNAL_SYNC") await processRun((job.payload as { runId: string }).runId, () => heartbeatJob(job));
+  else if (job.type === "EXTERNAL_SYNC") {
+    const { runId } = job.payload as { runId: string };
+    await processRun(runId, () => heartbeatJob(job));
+    if (await db.syncRunItem.count({ where: { runId, status: { in: ["FAILED", "CONFLICT"] } } })) retryLater();
+  }
   else if (job.type === "PURGE_TRASH") {
     const org = await db.organization.findUnique({ where: { id: job.organizationId } });
     if (org) await purgeExpiredTrash(org.id, org.trashRetentionDays);
@@ -220,4 +224,6 @@ export function startJobWorker() {
   setInterval(maintenance, MAINTENANCE_MS).unref();
   setInterval(() => void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err })), AUTO_INTERVAL_MS).unref();
   setTimeout(maintenance, 15_000).unref();
+  // whatever waited while the server was down or being replaced goes now, not in an hour
+  pokeAutoSync();
 }
