@@ -76,13 +76,16 @@ const SALE_CONTENT_TYPE = "ART";
  * The sellers list answers as a table without column names. These positions were identified on the real server (the
  * first column is the number an item carries as its seller). A row that does not look like this stops the read.
  */
-const SELLER_COLUMNS = { id: 0, approval: 1, email: 2, firstName: 3, lastName: 4, phone: 9, vatRule: 40, count: 56 };
+const SELLER_COLUMNS = { id: 0, approval: 1, email: 2, firstName: 3, lastName: 4, phone: 9, vatRule: 40 };
+/* The platform adds columns at the end of a row over time (56, then 57): the count is only a floor, and what says that
+   the columns did not move is what stands in the ones read - a number, and the two codes. */
+const SELLER_MIN_COLUMNS = 56;
 const PAGE = 200;
 
 export function parseSellerRow(row: unknown): RemoteSeller | null {
-  if (!Array.isArray(row) || row.length !== SELLER_COLUMNS.count) return null;
+  if (!Array.isArray(row) || row.length < SELLER_MIN_COLUMNS) return null;
   const cell = (i: number) => (row[i] === null || row[i] === undefined ? "" : String(row[i]));
-  if (!/^\d+$/.test(cell(SELLER_COLUMNS.id)) || !/^[A-Z_]*$/.test(cell(SELLER_COLUMNS.approval)) || !/^[A-Z_]*$/.test(cell(SELLER_COLUMNS.vatRule))) return null;
+  if (!/^\d+$/.test(cell(SELLER_COLUMNS.id)) || !/^[A-Z_]+$/.test(cell(SELLER_COLUMNS.approval)) || !/^[A-Z_]+$/.test(cell(SELLER_COLUMNS.vatRule))) return null;
   return { id: cell(SELLER_COLUMNS.id), firstName: cell(SELLER_COLUMNS.firstName), lastName: cell(SELLER_COLUMNS.lastName), email: cell(SELLER_COLUMNS.email), phone: cell(SELLER_COLUMNS.phone) };
 }
 

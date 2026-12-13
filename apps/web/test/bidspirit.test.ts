@@ -155,6 +155,8 @@ describe("bidspirit sellers list", () => {
 
   it("reads the table by position, and refuses a table that moved", () => {
     expect(parseSellerRow(row())).toEqual({ id: "3900", firstName: "פלוני", lastName: "אלמוני", email: "", phone: "" });
+    // a column added at the end does not stop the list from being read
+    expect(parseSellerRow([...row(), ""])).toMatchObject({ id: "3900", lastName: "אלמוני" });
     expect(parseSellerRow(row().slice(1))).toBeNull();
     expect(parseSellerRow(Object.assign(row(), { 0: "פלוני" }))).toBeNull();
     expect(parseSellerRow(Object.assign(row(), { 40: "050-1234567" }))).toBeNull();

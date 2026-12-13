@@ -291,7 +291,7 @@ function handle(state: MockState, url: URL, method: string, headers: Record<stri
       const search = state.searches?.[p("requestId") ?? ""];
       if (!search) return ok(null);
       const rows = (state.sellers ?? []).slice(search.skip, search.skip + search.limit).map((u) => {
-        const row: string[] = new Array(56).fill("");
+        const row: string[] = new Array(57).fill("");
         Object.assign(row, { 0: String(u.id), 1: "APPROVED", 2: u.email, 3: u.firstName, 4: u.lastName, 9: u.phone, 40: "EXEMPTED_FROM_VAT" });
         return row;
       });
