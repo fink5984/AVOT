@@ -35,6 +35,8 @@ describe.skipIf(!hasDb)("a book that moved to another catalog", () => {
 
     const detail = (await getItemDetail(s.org.admin, moved.inventoryItemId))!;
     expect(detail.lots.map((l) => l.catalog.id)).toEqual([s.to.id]);
+    // ...but its history tells where it was
+    expect(detail.pastAssignments).toMatchObject([{ catalog: expect.any(String), outcome: "WITHDRAWN", endedAt: expect.any(Date) }]);
     const history = JSON.stringify([detail.events.map((e) => [e.reason, e.fromStatus, e.toStatus]), detail.audit.map((a) => [a.action, a.data])]);
     expect(history).not.toContain(s.from.number);
     expect(history).not.toContain("WITHDRAWN");

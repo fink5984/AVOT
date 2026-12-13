@@ -724,6 +724,10 @@ export async function getItemDetail(user: UserPrincipal, id: string) {
   );
   return {
     item,
+    // the catalogs it moved away from: told in the history only, never in the box that says where the book is
+    pastAssignments: memberships
+      .filter((m) => left.has(m.lotId) && canSeeHouse(user, m.lot.catalog.auctionHouse.id))
+      .map((m) => ({ lotId: m.lotId, catalog: m.lot.catalog.number, house: m.lot.catalog.auctionHouse.name, assignedAt: m.addedAt, endedAt: m.lot.endedAt, outcome: m.lot.commercialStatus, reason: m.lot.endReason })),
     // every lot the book is or was in (newest first), without the catalogs it moved away from
     lots: [...new Map(memberships.filter((m) => !left.has(m.lotId)).map((m) => [m.lot.id, m.lot])).values()].map(({ _count, ...l }) => ({ ...l, bookCount: _count.members, hidden: !canSeeHouse(user, l.catalog.auctionHouse.id) })),
     categoryCounts: Object.fromEntries(PHOTO_CATEGORIES.map((c) => [c, counts.find((x) => x.category === c)?._count._all ?? 0])) as Record<PhotoCategory, number>,

@@ -22,9 +22,14 @@ const SKIP_AUDIT = new Set(["lot.status_changed", "inventory.photo_status", "lot
 type Entry = { at: Date; text: string; detail?: string | null; who?: string | null; tone?: "move" | "status" | "audit" };
 
 /** The book's full history (status changes, moves, edits, AI, notes): one component for the inventory page and the lot page. */
-export function BookHistory({ detail }: { detail: Pick<Detail, "events" | "moves" | "audit"> }) {
-  const { events, moves, audit } = detail;
+export function BookHistory({ detail }: { detail: Pick<Detail, "events" | "moves" | "audit" | "pastAssignments"> }) {
+  const { events, moves, audit, pastAssignments } = detail;
   const timeline: Entry[] = [
+    ...pastAssignments.flatMap((p): Entry[] => {
+      const where = `קטלוג ${p.catalog} (${p.house})`;
+      const assigned: Entry = { at: p.assignedAt, tone: "status", text: `שויך ל${where}` };
+      return p.endedAt ? [assigned, { at: p.endedAt, tone: "status", text: `${statusName("COMMERCIAL", p.outcome)} - ${where}`, detail: p.reason }] : [assigned];
+    }),
     ...events.map((e) => ({
       at: e.createdAt,
       tone: "status" as const,
