@@ -12,6 +12,7 @@ import {
 import { runAsync, type Pixels } from "@/lib/imaging/raster";
 import { QC_WARNINGS, segmentSteps, type Bbox, type SegmentResult, type WarningCode } from "@/lib/imaging/segment";
 import { alphaBounds, composeOutputSteps, refineAlphaSteps, withMargin } from "@/lib/imaging/compose";
+import { clearEdgeStrips } from "@/lib/imaging/edge-strip";
 import { decideDeskew, deskewInfo, skipped, DESKEW_LIMITS, type DeskewDecision, type DeskewInfo } from "@/lib/imaging/deskew";
 
 /**
@@ -178,7 +179,13 @@ async function processBookNow(input: Buffer, processing: PhotoProcessing, stage:
   if (!wantsSegmentation) return rotatedOnly(stage === "full" ? await load(null) : working, null, "DONE");
 
   const segOpts = { sensitivity: s.sensitivity, bgSample: s.bgSample, strokes: edits.strokes };
-  const segment = (img: { data: Pixels; width: number; height: number }) => runAsync(segmentSteps({ data: img.data, width: img.width, height: img.height, channels: 3 }, segOpts));
+  // the segmentation looks at a copy without the strips of wall a green screen may leave at the frame's edge; what is
+  // cut and written comes from the picture itself (the strip lies outside the book's crop)
+  const segment = (img: { data: Pixels; width: number; height: number }) => {
+    const data = img.data.slice() as Pixels;
+    clearEdgeStrips(data, img.width, img.height);
+    return runAsync(segmentSteps({ data, width: img.width, height: img.height, channels: 3 }, segOpts));
+  };
 
   let seg: SegmentResult;
   const cached = cacheKey ? segCache.get(cacheKey) : undefined;
