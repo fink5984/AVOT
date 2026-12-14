@@ -1,5 +1,6 @@
 "use client";
 
+import { addMoney, formatUsd } from "@/lib/money";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -221,7 +222,7 @@ export function LotsTable({
   const priceSummary = useMemo(() => {
     const active = lots.filter((l) => l.assignmentStatus === "ACTIVE");
     const withPrice = active.filter((l) => l.startingPrice !== null).length;
-    return { total: active.length, withPrice, without: active.length - withPrice };
+    return { total: active.length, withPrice, without: active.length - withPrice, sum: addMoney(...active.map((l) => l.startingPrice)) };
   }, [lots]);
 
   const statusCounts = useMemo(() => {
@@ -377,6 +378,9 @@ export function LotsTable({
           <span>
             <span className="num font-semibold">{priceSummary.total}</span> לוטים · <span className="num font-semibold">{priceSummary.withPrice}</span> עם מחיר ·{" "}
             <span className={cn("num font-semibold", priceSummary.without > 0 && "text-warn")}>{priceSummary.without}</span> ללא מחיר
+          </span>
+          <span className="rounded-md bg-stone px-2.5 py-1 font-medium">
+            סך מחירי הפתיחה: <span className="num font-bold" data-testid="price-total">{formatUsd(priceSummary.sum, "$0")}</span>
           </span>
           {priceSummary.without > 0 && (
             <label className="flex cursor-pointer items-center gap-1.5 text-[13px]">
