@@ -19,6 +19,7 @@ interface HistoryRow {
   changedAfterSuggestion: string | null;
   note: string | null;
   by: string | null;
+  byConsignor?: boolean;
   at: string;
 }
 
@@ -69,7 +70,8 @@ export function LotPricePanel({ lotId, price, version, canEdit, ended, canSugges
                 {formatUsd(h.previous, "ללא")} ← {formatUsd(h.next, "ללא")}
               </span>
               <div className="text-muted">
-                {h.by ?? "—"} · {fmt.date(h.at)}
+                {h.by ?? "—"}
+                {h.byConsignor ? <span className="font-medium text-info"> (המפקיד הגדיר, מהאזור האישי)</span> : null} · {fmt.date(h.at)}
                 {h.note ? ` · ${h.note}` : ""}
                 {h.changedAfterSuggestion ? ` · שונה אחרי שנבחרה הצעת המערכת (${formatUsd(h.changedAfterSuggestion)})` : ""}
               </div>

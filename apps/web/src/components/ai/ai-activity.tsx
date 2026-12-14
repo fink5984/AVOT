@@ -28,7 +28,7 @@ export interface AiActivityState {
   /** the book's review status: it changes when a consignor's edit returns an approved book to review (or an editor decides) */
   reviewStatus?: string;
   /** the consignor's draft (last save) and newest request: a change by the consignor refreshes the page for the editors */
-  consignor?: { draft: number; req: string };
+  consignor?: { draft: number; req: string; price: number };
   /** stamp of the book's "הערות לבדיקה" (open count, total, newest change): a change by somebody else refreshes the page */
   notes?: { open: number; total: number; rev: number };
   activity: { runId: string; kind: Kind; status: "QUEUED" | "RUNNING" | string; requestedBy: string | null; requestedById: string | null; since: string; instruction?: string | null; progress?: StageProgress | null } | null;
@@ -56,7 +56,7 @@ export function AiActivity({ itemId, initial, currentUserId, bookLabel }: { item
     setState(initial);
     last.current = initial;
     runId.current = initial.activity?.runId ?? null;
-  }, [initial.aiStatus, initial.detailsVersion, initial.activity?.runId, initial.activity?.status, initial.photoStatus, initial.reviewStatus, initial.consignor?.draft, initial.consignor?.req, initial.notes?.rev, initial.notes?.open]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [initial.aiStatus, initial.detailsVersion, initial.activity?.runId, initial.activity?.status, initial.photoStatus, initial.reviewStatus, initial.consignor?.draft, initial.consignor?.req, initial.consignor?.price, initial.notes?.rev, initial.notes?.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let stop = false;
@@ -90,7 +90,7 @@ export function AiActivity({ itemId, initial, currentUserId, bookLabel }: { item
             router.refresh();
           } else if (s.photoStatus && before.photoStatus && s.photoStatus !== before.photoStatus) {
             router.refresh();
-          } else if ((s.reviewStatus && before.reviewStatus && s.reviewStatus !== before.reviewStatus) || (s.consignor && before.consignor && (s.consignor.draft !== before.consignor.draft || s.consignor.req !== before.consignor.req))) {
+          } else if ((s.reviewStatus && before.reviewStatus && s.reviewStatus !== before.reviewStatus) || (s.consignor && before.consignor && (s.consignor.draft !== before.consignor.draft || s.consignor.req !== before.consignor.req || s.consignor.price !== before.consignor.price))) {
             // the consignor edited, sent or withdrew something (or the review status changed): show it now
             router.refresh();
           }

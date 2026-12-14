@@ -390,9 +390,11 @@ export async function waitingCount(orgId: string) {
  * submission or a withdrawal appears for the editors without a manual reload.
  */
 export async function consignorStamp(orgId: string, itemId: string) {
-  const [draft, req] = await Promise.all([
+  const [draft, req, member] = await Promise.all([
     db.consignorEditDraft.aggregate({ where: { organizationId: orgId, inventoryItemId: itemId }, _max: { updatedAt: true }, _count: { _all: true } }),
     db.consignorChangeRequest.findFirst({ where: { organizationId: orgId, inventoryItemId: itemId }, orderBy: { updatedAt: "desc" }, select: { id: true, status: true, updatedAt: true } }),
+    // the starting price (the consignor may set it from their own area)
+    db.lotMember.findFirst({ where: { organizationId: orgId, inventoryItemId: itemId, isActive: true, removedAt: null }, select: { lot: { select: { priceVersion: true } } } }),
   ]);
-  return { draft: draft._count._all ? (draft._max.updatedAt?.getTime() ?? 0) : 0, req: req ? `${req.id}:${req.status}:${req.updatedAt.getTime()}` : "" };
+  return { price: member?.lot.priceVersion ?? 0, draft: draft._count._all ? (draft._max.updatedAt?.getTime() ?? 0) : 0, req: req ? `${req.id}:${req.status}:${req.updatedAt.getTime()}` : "" };
 }

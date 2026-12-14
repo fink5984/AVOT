@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { requirePortalPage } from "@/server/auth/principal";
 import { AppError } from "@/server/errors";
 import { getMyBook } from "@/server/services/consignor-portal";
+import { PortalPrice } from "@/components/portal/portal-price";
 import { PortalLive } from "@/components/portal/portal-live";
 import { PortalGallery } from "@/components/portal/portal-gallery";
 import { OfficialText, PortalBookEditor, PortalHistory, PortalStatusBar } from "@/components/portal/portal-book-editor";
@@ -45,6 +46,7 @@ export default async function PortalBookPage({ params }: { params: Promise<{ ite
 
       <div className="mx-auto w-full max-w-[1100px] space-y-6 lg:max-w-none">
         <PortalBookEditor key={data.open?.id ?? "edit"} data={data} />
+        <PortalPrice bookId={data.book.id} data={data.price} />
         {data.open && <OfficialText text={data.official} />}
         <PortalHistory history={data.history} />
       </div>

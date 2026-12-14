@@ -4,6 +4,7 @@ import { db, type Tx } from "../db";
 import { audit } from "../audit";
 import { changeStatus } from "./item-status";
 import { approveByConsignor } from "./item-review";
+import { money, setStartingPrice } from "./lot-pricing";
 import { AppError } from "../errors";
 import { asJson } from "../json";
 import type { PortalPrincipal } from "../auth/principal";
@@ -85,15 +86,16 @@ export async function finalizeBook(p: PortalPrincipal, itemId: string, input: z.
 
 /**
  * "כל שינוי של המפקיד מחזיר את הספר לבדיקה": when the consignor's text really differs from the official one (a bold-only change
- * included) an APPROVED book goes back to "בבדיקה". Usually updateItem has done it already (a changed text); this covers
- * a formatting-only change. Returns whether this call withdrew the approval.
+ * included) the book goes to "ממתין לבדיקה" - from approved, from "בבדיקה" (the editor was looking at the older text) or from
+ * not started - and somebody has to approve it again. Returns whether this call withdrew an approval.
  */
 export async function returnToReview(tx: Tx, p: PortalPrincipal, item: { id: string; reviewStatus: string; approvedAt: Date | null; approvedById: string | null; approvedVersion: number | null }, official: CatalogText, text: CatalogText) {
   const fields = changedFields(official, text);
-  if (!fields.length || item.reviewStatus !== "APPROVED") return false;
-  await changeStatus(tx, p, item.id, "REVIEW", "IN_REVIEW", { reason: "המפקיד שינה את הכותרת או התיאור: האישור בוטל עד לאישור מחדש", refType: "consignor_draft" });
-  await audit(p, { action: "item_review.invalidated", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { fields, via: "portal_draft", previousApprovedById: item.approvedById, previousApprovedAt: item.approvedAt?.toISOString() ?? null, previousApprovedVersion: item.approvedVersion } }, tx);
-  return true;
+  if (!fields.length || item.reviewStatus === "PENDING_REVIEW") return false;
+  const approved = item.reviewStatus === "APPROVED";
+  await changeStatus(tx, p, item.id, "REVIEW", "PENDING_REVIEW", { reason: "המפקיד שינה את הכותרת או התיאור: ממתין לבדיקה ולאישור", refType: "consignor_draft" });
+  if (approved) await audit(p, { action: "item_review.invalidated", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { fields, via: "portal_draft", previousApprovedById: item.approvedById, previousApprovedAt: item.approvedAt?.toISOString() ?? null, previousApprovedVersion: item.approvedVersion } }, tx);
+  return approved;
 }
 
 async function activeAccount(p: PortalPrincipal) {
@@ -110,7 +112,7 @@ export const saveTextSchema = textInputSchema.extend({
  * The consignor's edit, saved straight into the BOOK (autosave): the book itself changes, so every screen - the editor's page,
  * the lot, the catalog, the consignor's own page - shows the same text at once, through the one path every human edit takes
  * (updateItem: details version, version history with the consignor's name, the ordinary lot follows, audit "via portal").
- * An approved book returns to "בבדיקה" and stays there until somebody - an editor, or the consignor - approves it again.
+ * The book returns to "ממתין לבדיקה" and stays there until somebody - an editor, or the consignor - approves it again.
  * A request the consignor sent earlier (the old flow) is superseded by the edit.
  */
 export async function saveBookText(p: PortalPrincipal, itemId: string, input: z.infer<typeof saveTextSchema>) {
@@ -118,6 +120,7 @@ export async function saveBookText(p: PortalPrincipal, itemId: string, input: z.
   const item = await ownBook(p, itemId);
   await activeAccount(p);
   if (item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING") throw new AppError("CONFLICT", "מתבצעת פעולת AI על הספר. אפשר לערוך אחרי שתסתיים.", { code: "AI_ACTIVE" });
+  let returned = false;
   const saved = await updateItem(p, item.id, { catalogHeadline: text.headline, catalogDescription: text.description, textFormat: { catalogDescription: text.format ?? null } }, {
     expectedVersion: input.expectedVersion,
     source: "consignor",
@@ -129,13 +132,10 @@ export async function saveBookText(p: PortalPrincipal, itemId: string, input: z.
         await tx.consignorChangeRequest.update({ where: { id: r.id }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledById: p.userId } });
         await tx.consignorChangeEvent.create({ data: { organizationId: p.organizationId, requestId: r.id, kind: "CANCELLED", userId: p.userId, data: asJson({ reason: "superseded_by_direct_edit" }) } });
       }
+      // in the same transaction as the text: the book is never changed and still shown as approved
+      const cur = await tx.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { id: true, reviewStatus: true, approvedAt: true, approvedById: true, approvedVersion: true } });
+      returned = await returnToReview(tx, p, cur, officialOf(item), text);
     },
-  });
-  // a formatting-only change does not withdraw the approval inside updateItem: do it here (a changed text already did)
-  const returned = await db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${item.id}::uuid FOR UPDATE`;
-    const cur = await tx.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { id: true, reviewStatus: true, approvedAt: true, approvedById: true, approvedVersion: true } });
-    return returnToReview(tx, p, cur, officialOf(item), text);
   });
   const now = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { reviewStatus: true, detailsVersion: true } });
   return { detailsVersion: saved.detailsVersion, reviewStatus: now.reviewStatus, savedAt: new Date().toISOString(), returnedToReview: returned };
@@ -162,4 +162,50 @@ export async function approveBook(p: PortalPrincipal, itemId: string, input: z.i
     await approveByConsignor(tx, p, item.id, { reason: "אושר על ידי המפקיד" });
   });
   return { detailsVersion: item.detailsVersion, approvedAt: new Date().toISOString() };
+}
+
+/*
+ * "מחיר פתיחה" in the portal. The price is the LOT's (lot-pricing.ts): the consignor sees what the staff set and changes it
+ * through the same write as a manager - version check, price history, audit - with the history row marked as the consignor's.
+ * Only while the book is in a catalog and was not offered / sold yet, and only when every book of the lot is theirs.
+ */
+async function priceLot(p: PortalPrincipal, itemId: string, tx: Tx = db) {
+  const member = await tx.lotMember.findFirst({
+    where: { inventoryItemId: itemId, organizationId: p.organizationId, isActive: true, removedAt: null, lot: { assignmentStatus: "ACTIVE", mergedIntoLotId: null } },
+    select: { lot: { select: { id: true, startingPrice: true, priceVersion: true, commercialStatus: true, catalog: { select: { status: true } } } } },
+  });
+  if (!member) return null;
+  const members = await tx.lotMember.findMany({ where: { lotId: member.lot.id, removedAt: null }, select: { item: { select: { consignorId: true } } } });
+  if (members.some((m) => m.item.consignorId !== p.consignorId)) return null;
+  return { lot: member.lot, books: members.length, open: member.lot.commercialStatus === "ASSIGNED" && member.lot.catalog.status !== "ARCHIVED" };
+}
+
+/** What the portal shows about the price: null = the book is in no catalog (there is no price to set yet). Never a row. */
+export async function bookPrice(p: PortalPrincipal, itemId: string) {
+  const r = await priceLot(p, itemId);
+  return r ? { price: money(r.lot.startingPrice), version: r.lot.priceVersion, editable: r.open, books: r.books } : null;
+}
+
+export const myPriceSchema = z.object({
+  /** "150", "$1,250.50" or null/"" to clear */
+  price: z.union([z.string().max(30), z.null()]),
+  expectedVersion: z.number().int().min(0),
+});
+
+export async function setMyPrice(p: PortalPrincipal, itemId: string, input: z.infer<typeof myPriceSchema>) {
+  await ownBook(p, itemId);
+  await activeAccount(p);
+  const r = await priceLot(p, itemId);
+  if (!r) throw new AppError("CONFLICT", "הספר אינו משובץ בקטלוג, ולכן אי אפשר לקבוע לו כעת מחיר פתיחה.", { code: "NO_LOT" });
+  if (!r.open) throw new AppError("CONFLICT", "הפריט כבר הוצע למכירה, ולכן אי אפשר לשנות את המחיר.", { code: "PRICE_CLOSED" });
+  try {
+    const saved = await setStartingPrice(p, r.lot.id, { price: input.price, expectedVersion: input.expectedVersion }, { source: "consignor", consignorId: p.consignorId });
+    return { price: saved.startingPrice, version: saved.priceVersion };
+  } catch (e) {
+    // the staff's conflict message names who changed it: a consignor never learns staff names
+    if (e instanceof AppError && (e.details as { code?: string } | undefined)?.code === "PRICE_CONFLICT") {
+      throw new AppError("CONFLICT", "המחיר עודכן בינתיים. רעננו את הדף ובדקו את המחיר הנוכחי.", { code: "PRICE_CONFLICT" });
+    }
+    throw e;
+  }
 }

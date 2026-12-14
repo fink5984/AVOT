@@ -230,7 +230,7 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
             aria-label="תיאור קטלוגי"
             placeholder="תיאור הספר בקטלוג"
           />
-          <p className="mt-1 text-[12px] text-muted">אפשר לסמן מילים ולהדגיש אותן (Ctrl+B). כל שינוי נשמר מיד בספר עצמו ומופיע אצל כולם. ספר מאושר חוזר למצב בבדיקה עד לאישור מחדש.</p>
+          <p className="mt-1 text-[12px] text-muted">אפשר לסמן מילים ולהדגיש אותן (Ctrl+B). כל שינוי נשמר מיד בספר עצמו ומופיע אצל כולם. כל שינוי מחזיר את הספר למצב ממתין לבדיקה, עד לאישור.</p>
         </div>
 
         <div className="space-y-3 border-t border-rule pt-4" data-testid="portal-actions-self">

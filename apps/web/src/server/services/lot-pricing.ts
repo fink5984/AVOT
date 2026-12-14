@@ -108,6 +108,8 @@ export async function lotPriceHistory(user: UserPrincipal, lotId: string) {
     next: money(e.next),
     note: e.note,
     by: e.userId ? (names.get(e.userId) ?? null) : null,
+    /** set by the consignor in their own area */
+    byConsignor: (e.data as { source?: string } | null)?.source === "consignor",
     at: e.createdAt.toISOString(),
   }));
 }

@@ -9,10 +9,11 @@ import { createCatalog } from "@/server/services/catalogs";
 import { assignToCatalog, setLotCommercialStatus } from "@/server/services/assignments";
 import { mergeLots } from "@/server/services/lot-members";
 import { updateLot } from "@/server/services/lots";
+import { lotPriceHistory, setStartingPrice } from "@/server/services/lot-pricing";
 import { approveReview } from "@/server/services/item-review";
 import { acceptInvite, updateUser } from "@/server/services/users";
 import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive } from "@/server/services/consignor-access";
-import { approveBook, cancelRequest, changeOwnPassword, discardDraft, getMyBook, saveBookText, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
+import { approveBook, cancelRequest, changeOwnPassword, discardDraft, getMyBook, saveBookText, setMyPrice, portalStamp, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
 import { consignorStamp, decide, itemConsignorChanges, listConsignorChanges, openChangeRequests, startHandling } from "@/server/services/consignor-changes";
 import { createReadyItem, hasDb, makeOrg } from "./helpers";
 
@@ -319,12 +320,12 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     const changed = await saveDraft(portal, item.id, { headline: "תיקון לספר מאושר", description: approved.catalogDescription, revision: same.revision });
     expect(changed.returnedToReview).toBe(true);
     const mid = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    expect(mid).toMatchObject({ reviewStatus: "IN_REVIEW", catalogHeadline: approved.catalogHeadline, detailsVersion: approved.detailsVersion });
+    expect(mid).toMatchObject({ reviewStatus: "PENDING_REVIEW", catalogHeadline: approved.catalogHeadline, detailsVersion: approved.detailsVersion });
     // everybody's shared poll sees it: the editors' stamp moved, the consignor's own page shows the state
     expect(await consignorStamp(ctx.admin.organizationId, item.id)).not.toEqual(stamp0);
     expect((await getMyBook(portal, item.id)).approval.approved).toBe(false);
     const ev = await db.inventoryStatusEvent.findFirstOrThrow({ where: { inventoryItemId: item.id, dimension: "REVIEW" }, orderBy: { createdAt: "desc" } });
-    expect(ev).toMatchObject({ fromStatus: "APPROVED", toStatus: "IN_REVIEW", refType: "consignor_draft" });
+    expect(ev).toMatchObject({ fromStatus: "APPROVED", toStatus: "PENDING_REVIEW", refType: "consignor_draft" });
     expect(await db.auditLog.count({ where: { inventoryItemId: item.id, action: "item_review.invalidated" } })).toBe(1);
     // the request and its decision: the text changes, the book stays in review until somebody approves it again
     const { requestId } = await submitDraft(portal, item.id, { revision: changed.revision });
@@ -341,13 +342,13 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     const v0 = await version(item.id);
     // a bold-only change: no new text, but the approval is withdrawn all the same
     const bold = await saveBookText(portal, item.id, { headline: "ספר נועם אלימלך - דפוס ישן", description: "עותק של הספר, דפוס לבוב. בעמוד השער מופיע רישום בעלות.", format: [{ t: "עותק של הספר, דפוס לבוב. " }, { t: "בעמוד השער מופיע רישום בעלות.", b: true }], expectedVersion: v0 });
-    expect(bold.reviewStatus).toBe("IN_REVIEW");
+    expect(bold.reviewStatus).toBe("PENDING_REVIEW");
     expect(bold.returnedToReview).toBe(true);
     // a text change: the BOOK itself changes (not a draft), at a new version
     const s1 = await saveBookText(portal, item.id, { headline: "כותרת חדשה של המפקיד", description: "תיאור חדש של המפקיד", format: null, expectedVersion: bold.detailsVersion });
     expect(s1.detailsVersion).toBe(bold.detailsVersion + 1);
     const row = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    expect(row).toMatchObject({ catalogHeadline: "כותרת חדשה של המפקיד", catalogDescription: "תיאור חדש של המפקיד", reviewStatus: "IN_REVIEW" });
+    expect(row).toMatchObject({ catalogHeadline: "כותרת חדשה של המפקיד", catalogDescription: "תיאור חדש של המפקיד", reviewStatus: "PENDING_REVIEW" });
     // everybody reads the same text: the portal, and the staff's own view with the consignor named as the editor
     expect((await getMyBook(portal2, item.id)).official.headline).toBe("כותרת חדשה של המפקיד");
     const last = await db.auditLog.findFirstOrThrow({ where: { inventoryItemId: item.id, action: "inventory.updated" }, orderBy: { createdAt: "desc" } });
@@ -362,11 +363,38 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     expect(done).toMatchObject({ reviewStatus: "APPROVED", approvedVersion: s1.detailsVersion, approvedById: portal.userId });
     // a new change returns it to review again, and an editor can approve it back
     const s2 = await saveBookText(portal, item.id, { headline: "כותרת שנייה", description: "תיאור חדש של המפקיד", format: null, expectedVersion: s1.detailsVersion });
-    expect(s2.reviewStatus).toBe("IN_REVIEW");
+    expect(s2.reviewStatus).toBe("PENDING_REVIEW");
     await approveReview(ctx.admin, item.id, { detailsVersion: s2.detailsVersion });
     expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).reviewStatus).toBe("APPROVED");
     // approving a version that is no longer current is refused
     await expect(approveBook(portal, item.id, { expectedVersion: s1.detailsVersion })).rejects.toThrow(/עודכן בינתיים/);
+  });
+
+  it("starting price: the consignor sees the staff's price and changes it; the history says it was the consignor", async () => {
+    const item = await book(mine);
+    // not in a catalog: nothing to price
+    expect((await getMyBook(portal, item.id)).price).toBeNull();
+    await expect(setMyPrice(portal, item.id, { price: "100", expectedVersion: 0 })).rejects.toThrow(/אינו משובץ/);
+    const catalog = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `PR-${Date.now()}`, name: "קטלוג מחיר" });
+    const lot = await assignToCatalog(ctx.editor, item.id, { catalogId: catalog.id });
+    await setStartingPrice(ctx.admin, lot.id, { price: "150" });
+    const seen = (await getMyBook(portal, item.id)).price!;
+    expect(seen).toMatchObject({ price: "150.00", editable: true, books: 1 });
+    const stamp = await portalStamp(portal, item.id);
+    const mine2 = await setMyPrice(portal, item.id, { price: "220", expectedVersion: seen.version });
+    expect(mine2.price).toBe("220.00");
+    expect(await portalStamp(portal, item.id)).not.toBe(stamp);
+    const history = await lotPriceHistory(ctx.admin, lot.id);
+    expect(history[0]).toMatchObject({ previous: "150.00", next: "220.00", byConsignor: true });
+    expect(history[1]).toMatchObject({ next: "150.00", byConsignor: false });
+    // a price the consignor never saw is not overwritten, and no staff name is told
+    await setStartingPrice(ctx.admin, lot.id, { price: "300" });
+    await expect(setMyPrice(portal, item.id, { price: "10", expectedVersion: mine2.version })).rejects.toThrow("המחיר עודכן בינתיים. רעננו את הדף ובדקו את המחיר הנוכחי.");
+    await expect(setMyPrice(otherPortal, item.id, { price: "1", expectedVersion: 0 })).rejects.toThrow(/לא נמצא/);
+    // offered for sale: shown, not changeable
+    await setLotCommercialStatus(ctx.admin, lot.id, { status: "OFFERED" });
+    expect((await getMyBook(portal, item.id)).price).toMatchObject({ price: "300.00", editable: false });
+    await expect(setMyPrice(portal, item.id, { price: "400", expectedVersion: 3 })).rejects.toThrow(/הוצע למכירה/);
   });
 
   it("an approved book decided by an editor WITHOUT final approval: the text changes and the book stays in review (it was already returned to review by the draft; no bypass)", async () => {
@@ -374,7 +402,7 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     await approveReview(ctx.admin, item.id, { detailsVersion: await version(item.id) });
     const { requestId } = await draftAndSubmit(portal, item.id, { headline: "תיקון בלי מאשר סופי" });
     const r = await decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } });
-    expect(r.review).toBe("unchanged");
+    expect(r.review).toBe("review_started");
     const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
     expect(after.reviewStatus).toBe("IN_REVIEW");
     expect(after.approvedVersion).toBeNull();

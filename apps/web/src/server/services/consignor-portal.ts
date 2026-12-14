@@ -20,7 +20,7 @@ import { changedFields, formatJson, lotTargetOf, normalizeText, officialOf, read
  *     request), never from the browser;
  *   - re-checks on every call that the book belongs to that consignor and organization and is not being deleted
  *     (a book moved to another consignor disappears from the old one's portal at once, old links included);
- *   - returns hand-picked fields only (never an InventoryItem / Lot row): no prices, sales, catalogs, locations,
+ *   - returns hand-picked fields only (never an InventoryItem / Lot row): of prices only the starting price of the book's own lot; no sales, catalogs, locations,
  *     notes, AI, photographer or review notes, staff names.
  * The official text is never written here: a draft is the consignor's own row, and submitting freezes it into a request
  * that only an editor can decide (consignor-changes.ts).
@@ -34,8 +34,8 @@ const photoUrl = (id: string, kind: "thumb" | "preview", v: string) => `/api/por
  * The ONE write of the book itself that the portal reaches is the consignor's own final approval (self-managed catalog
  * content); it lives in its own narrow module and returns only a version and a date, never a book row.
  */
-export { approveBook, approveBookSchema, finalizeBook, finalizeSchema, saveBookText, saveTextSchema } from "./consignor-self-approval";
-import { returnToReview } from "./consignor-self-approval";
+export { approveBook, approveBookSchema, bookPrice, myPriceSchema, setMyPrice, finalizeBook, finalizeSchema, saveBookText, saveTextSchema } from "./consignor-self-approval";
+import { bookPrice, returnToReview } from "./consignor-self-approval";
 
 export type PortalBookState = "none" | "draft" | "submitted" | "in_review" | "approved" | "partially_approved" | "rejected";
 
@@ -146,6 +146,8 @@ export async function getMyBook(p: PortalPrincipal, itemId: string) {
       byline: [item.author, item.printPlace, item.printYear].filter(Boolean).join(" · ") || null,
     },
     photos: assets.map((a) => ({ id: a.id, rotation: a.rotation, thumbUrl: photoUrl(a.id, "thumb", a.updatedAt.toISOString()), previewUrl: photoUrl(a.id, a.previewKey ? "preview" : "thumb", a.updatedAt.toISOString()) })),
+    /** the starting price of the book's lot; null = the book is in no catalog */
+    price: await bookPrice(p, item.id),
     official: textDto(official),
     officialVersion: item.detailsVersion,
     /** "ניהול עצמאי של תוכן קטלוגי": the page offers "שמירה כטיוטה" and "אישור סופי" instead of "שליחה לאישור" */
@@ -211,8 +213,10 @@ export async function portalStamp(p: PortalPrincipal, itemId?: string) {
     // the list shows "טיוטה": a draft that appears / disappears counts, its text does not
     itemId ? Promise.resolve(0) : db.consignorEditDraft.count({ where: { organizationId: p.organizationId, consignorId: p.consignorId } }),
   ]);
+  // a starting price the staff set or changed
+  const prices = await db.lot.aggregate({ where: { organizationId: p.organizationId, members: { some: { isActive: true, removedAt: null, item: items } } }, _count: { _all: true }, _sum: { priceVersion: true } });
   const reviews = await db.inventoryItem.groupBy({ by: ["reviewStatus"], where: items, _count: { _all: true } });
-  return [it._count._all, it._max.updatedAt?.getTime(), it._max.detailsVersion, reviews.map((r) => `${r.reviewStatus}${r._count._all}`).sort().join(","), ph._count._all, ph._max.updatedAt?.getTime(), rq._count._all, rq._max.updatedAt?.getTime(), dr].join("|");
+  return [it._count._all, it._max.updatedAt?.getTime(), it._max.detailsVersion, reviews.map((r) => `${r.reviewStatus}${r._count._all}`).sort().join(","), ph._count._all, ph._max.updatedAt?.getTime(), rq._count._all, rq._max.updatedAt?.getTime(), dr, prices._count._all, prices._sum.priceVersion].join("|");
 }
 
 export const saveDraftSchema = textInputSchema.extend({
@@ -236,7 +240,7 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
         where: { id: draft.id },
         data: { headline: text.headline, description: text.description, format: formatJson(text.format) ?? Prisma.DbNull, revision: { increment: 1 }, updatedById: p.userId },
       });
-      const returned = await returnToReview(tx, p, item, officialOf(item), text);
+      const returned = item.reviewStatus === "APPROVED" && (await returnToReview(tx, p, item, officialOf(item), text));
       return { revision: u.revision, updatedAt: u.updatedAt.toISOString(), returnedToReview: returned };
     }
     if (input.revision !== null) throw new AppError("CONFLICT", "הטיוטה כבר נשלחה או בוטלה בינתיים. רעננו את הדף.", { code: "STALE_DRAFT" });
@@ -262,7 +266,7 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
         updatedById: p.userId,
       },
     });
-    const returned = await returnToReview(tx, p, item, official, text);
+    const returned = item.reviewStatus === "APPROVED" && (await returnToReview(tx, p, item, official, text));
     return { revision: created.revision, updatedAt: created.updatedAt.toISOString(), returnedToReview: returned };
   });
 }

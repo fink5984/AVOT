@@ -309,6 +309,8 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
         ? await approveByConsignor(tx, user, id, opts.selfApprove)
         : opts.reapprove && item.reviewStatus === "APPROVED" && material.length
         ? await reapproveAfterEdit(tx, user, { id, approvedVersion: item.approvedVersion, approvedById: item.approvedById, approvedAt: item.approvedAt }, u.detailsVersion, material, opts.reapprove)
+        : opts.consignorEdit
+        ? null // the portal's own rule runs in opts.inTx ("ממתין לבדיקה", consignor-self-approval.ts)
         : await reviewAfterHumanEdit(tx, user, item, material);
     if (review) Object.assign(u, await tx.inventoryItem.findUniqueOrThrow({ where: { id }, select: { reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true } }));
     // the lot the book is a member of (ordinary or combined)
