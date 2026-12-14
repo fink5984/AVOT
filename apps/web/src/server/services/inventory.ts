@@ -18,6 +18,7 @@ import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { openChangeRequests } from "./consignor-text";
 import { photoReadinessMany } from "./photo-readiness";
+import { MOVED_REASON } from "./moved-lots";
 import { designThumbUrls } from "./design-thumbs";
 import { recordEdit, saveVersion, type VersionSource } from "./item-versions-store";
 import { normalizeQuery, searchTokens } from "@/lib/search-text";
@@ -727,7 +728,8 @@ export async function getItemDetail(user: UserPrincipal, id: string) {
   const left = new Set(
     memberships
       .filter((m) => m.lot.assignmentStatus === "ENDED" && (m.lot.commercialStatus === "WITHDRAWN" || m.lot.commercialStatus === "UNSOLD"))
-      .filter((m) => memberships.some((later) => later.lotId !== m.lotId && later.addedAt > m.addedAt && (later.lot.catalogId !== m.lot.catalogId || !m.lot.endReason?.startsWith("אוחד ללוט"))))
+      // moved away (also when the new assignment was removed since), or replaced by a later one
+      .filter((m) => m.lot.endReason?.startsWith(MOVED_REASON) || memberships.some((later) => later.lotId !== m.lotId && later.addedAt > m.addedAt && (later.lot.catalogId !== m.lot.catalogId || !m.lot.endReason?.startsWith("אוחד ללוט"))))
       .map((m) => m.lotId),
   );
   return {

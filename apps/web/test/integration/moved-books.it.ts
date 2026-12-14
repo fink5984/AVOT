@@ -5,7 +5,7 @@ import { createCatalog, listCatalogs } from "@/server/services/catalogs";
 import { currentLotOf, movedOnLotIds } from "@/server/services/moved-lots";
 import { globalSearch } from "@/server/services/search";
 import { getItemDetail } from "@/server/services/inventory";
-import { listLots, moveLotToCatalog } from "@/server/services/lots";
+import { deleteLot, listLots, moveLotToCatalog } from "@/server/services/lots";
 import { getLotComposition, mergeLots } from "@/server/services/lot-members";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { createLotReady, hasDb, makeOrg } from "./helpers";
@@ -43,6 +43,22 @@ describe.skipIf(!hasDb)("a book that moved to another catalog", () => {
     expect(history).not.toContain("lot.moved_catalog");
     // the lot that moved in is not listed as one that was merged into it
     expect((await getLotComposition(moved.id)).absorbed).toEqual([]);
+  });
+
+  it("removed from the new catalog, a moved book is in no catalog: the old one does not come back", async () => {
+    const s = await setup("moved-then-removed");
+    const lot = await createLotReady(s.org.admin, s.from.id, { title: "עבר והוסר" });
+    const now = await assignToCatalog(s.org.admin, lot.inventoryItemId, { catalogId: s.to.id, replaceActive: true, endOutcome: "WITHDRAWN" });
+    await deleteLot(s.org.admin, now.id);
+
+    const detail = (await getItemDetail(s.org.admin, lot.inventoryItemId))!;
+    expect(detail.lots).toEqual([]);
+    expect(detail.item.commercialStatus).toBe("UNASSIGNED");
+    expect(await s.rows(s.from.id)).toEqual([]);
+    expect(await s.rows(s.to.id)).toEqual([]);
+    expect((await globalSearch(s.org.admin, "עבר והוסר")).lots).toEqual([]);
+    // the history still tells where it was
+    expect(detail.pastAssignments).toHaveLength(1);
   });
 
   it("a book moved before this rule is cleared when its old catalog is opened", async () => {

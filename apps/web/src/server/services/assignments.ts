@@ -14,6 +14,7 @@ import { activeLotOfItem, addFounderMember, memberItemIds, setMembersActive, set
 import { assertPhotosReady } from "./photo-readiness";
 import { ITEM_FORMAT_FIELDS, formatToStore, readTextFormat, textFormatSchema, type Segment, type TextFormat } from "@/lib/rich-text";
 import { requestLotFinalize } from "./finalize-request";
+import { MOVED_REASON } from "./moved-lots";
 
 /*
  * Catalog assignment = a Lot row linking one InventoryItem to one Catalog.
@@ -71,7 +72,8 @@ export async function syncItemCommercial(tx: Tx, principal: Principal, itemId: s
     active ??
     (
       await tx.lotMember.findFirst({
-        where: { inventoryItemId: itemId, removedAt: null },
+        // a lot the book moved away from says nothing about it any more: with no other, it is in no catalog
+        where: { inventoryItemId: itemId, removedAt: null, lot: { OR: [{ endReason: null }, { NOT: { endReason: { startsWith: MOVED_REASON } } }, { commercialStatus: "SOLD" }] } },
         orderBy: [{ lot: { endedAt: "desc" } }, { lot: { assignedAt: "desc" } }],
         select: { lot: { select: { commercialStatus: true } } },
       })

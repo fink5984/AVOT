@@ -7,6 +7,12 @@ import { db } from "../db";
  * put in a later lot is left out of its old catalog's screens, lists and files. Nothing is changed in the data: the
  * lot keeps its number and the result of that sale. Sold lots, and lots whose books went nowhere, are shown as before.
  */
+/**
+ * How an ending that was a move begins (assignments and lot-members write it). Such a lot stays left behind even when the
+ * new assignment is later removed: the book is then in no catalog, not back in the old one.
+ */
+export const MOVED_REASON = "הועבר ל";
+
 export async function movedOnLotIds(scope: { catalogIds: string[] } | { organizationId: string } | { lotIds: string[] }): Promise<string[]> {
   if ("catalogIds" in scope && !scope.catalogIds.length) return [];
   if ("lotIds" in scope && !scope.lotIds.length) return [];
@@ -20,9 +26,9 @@ export async function movedOnLotIds(scope: { catalogIds: string[] } | { organiza
     SELECT l.id FROM "Lot" l
     WHERE ${within} AND l."assignmentStatus" = 'ENDED' AND l."commercialStatus" IN ('UNSOLD', 'WITHDRAWN')
       AND EXISTS (SELECT 1 FROM "LotMember" m WHERE m."lotId" = l.id AND m."removedAt" IS NULL)
-      AND NOT EXISTS (
+      AND (l."endReason" LIKE ${`${MOVED_REASON}%`} OR NOT EXISTS (
         SELECT 1 FROM "LotMember" m WHERE m."lotId" = l.id AND m."removedAt" IS NULL
-          AND NOT EXISTS (SELECT 1 FROM "LotMember" later WHERE later."inventoryItemId" = m."inventoryItemId" AND later."lotId" <> l.id AND later."addedAt" > m."addedAt"))
+          AND NOT EXISTS (SELECT 1 FROM "LotMember" later WHERE later."inventoryItemId" = m."inventoryItemId" AND later."lotId" <> l.id AND later."addedAt" > m."addedAt")))
       AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p."lotId" = l.id)`;
   return rows.map((r) => r.id);
 }
