@@ -9,7 +9,7 @@
  */
 import type { JobType } from "@prisma/client";
 
-export const LANES = ["interactive", "analysis", "image", "render", "external", "maintenance"] as const;
+export const LANES = ["interactive", "analysis", "image", "cutout", "render", "external", "maintenance"] as const;
 export type Lane = (typeof LANES)[number];
 
 export const LANE_TYPES: Record<Lane, JobType[]> = {
@@ -17,6 +17,8 @@ export const LANE_TYPES: Record<Lane, JobType[]> = {
   interactive: ["AI_REWRITE", "CATALOG_FINALIZE"],
   analysis: ["AI_ANALYZE", "PRICE_SUGGEST"],
   image: ["PROCESS_ASSET", "PROCESS_FINAL"],
+  /** the background-removal model: heavy, so one at a time */
+  cutout: ["CUTOUT"],
   render: ["DESIGN_RENDER"],
   /** synchronization to an outside platform: one at a time, so it is never flooded */
   external: ["EXTERNAL_SYNC"],
@@ -45,6 +47,7 @@ export const TYPE_PRIORITY: Record<JobType, number> = {
   AI_ANALYZE: PRIORITY.autoAnalysis,
   PROCESS_ASSET: 70,
   PROCESS_FINAL: 55,
+  CUTOUT: 55,
   DESIGN_RENDER: 60,
   EXTERNAL_SYNC: 65,
   // never before a book's analysis
@@ -68,7 +71,7 @@ export function effectivePriority(job: { type: JobType; priority: number | null;
 
 export type Concurrency = Record<Lane, number>;
 
-export const DEFAULT_CONCURRENCY: Concurrency = { analysis: 4, interactive: 2, image: 2, render: 1, external: 1, maintenance: 1 };
+export const DEFAULT_CONCURRENCY: Concurrency = { analysis: 4, interactive: 2, image: 2, cutout: 1, render: 1, external: 1, maintenance: 1 };
 export const CONCURRENCY_BOUNDS: [number, number] = [0, 16];
 
 /** How many backfill (lowest priority) analyses may run at once, so a mass completion never fills the analysis lane. */

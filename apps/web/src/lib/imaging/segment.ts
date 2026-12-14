@@ -398,7 +398,7 @@ function shadowComponents(core: Float32Array, dark: Float32Array, V: Float32Arra
   return out;
 }
 
-function rasterizeStrokes(strokes: NonNullable<ManualEdits["strokes"]>, w: number, h: number): Uint8Array {
+export function rasterizeStrokes(strokes: NonNullable<ManualEdits["strokes"]>, w: number, h: number): Uint8Array {
   const forced = new Uint8Array(w * h);
   const long = Math.max(w, h);
   const disc = (cx: number, cy: number, rad: number, value: number) => {

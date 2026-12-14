@@ -15,6 +15,7 @@ export default async function SettingsLayout({ children }: { children: React.Rea
     ...(can(user.role, "settings.manage") ? [{ href: "/settings/integrations", label: "אינטגרציות" }] : []),
     ...(can(user.role, "ai.settings") ? [{ href: "/settings/ai", label: "הגדרות AI" }] : []),
     ...(can(user.role, "ai.monitor") ? [{ href: "/settings/ai-monitor", label: "ניטור AI" }] : []),
+    ...(can(user.role, "ai.monitor") ? [{ href: "/settings/cutout", label: "עלות חיתוך" }] : []),
     ...(can(user.role, "audit.view") ? [{ href: "/settings/audit", label: "יומן פעילות" }] : []),
   ];
   return (

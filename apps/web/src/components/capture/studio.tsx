@@ -53,6 +53,7 @@ import { LiveDiagnostics } from "./live-diagnostics";
 import { LiveSegmentation, type LiveSegStatus } from "./live-segmentation";
 import { CameraSettingsDialog } from "./camera-settings-dialog";
 import { PhotoEditorDialog, warningLabel } from "./photo-editor";
+import { MaskEditorDialog } from "./mask-editor";
 import { ControlRow } from "./control-row";
 import { ScanOpenDialog } from "./scan-open-dialog";
 import { NewBookDialog } from "./new-book-dialog";
@@ -1331,7 +1332,8 @@ export function CaptureStudio({
         }}
       />
 
-      <PhotoEditorDialog asset={editAsset} onClose={() => setEditAsset(null)} onSaved={() => refreshAssets()} />
+      <PhotoEditorDialog asset={editAsset?.processed?.settings?.method === "object" ? null : editAsset} onClose={() => setEditAsset(null)} onSaved={() => refreshAssets()} />
+      <MaskEditorDialog asset={editAsset?.processed?.settings?.method === "object" ? editAsset : null} onClose={() => setEditAsset(null)} onSaved={() => refreshAssets()} />
 
       <Dialog open={advanceOpen} onClose={() => setAdvanceOpen(false)} title={ctx.target === "item" ? `סיום צילום ${ctx.item.inventoryNumber}` : `סיום פריט ${ctx.lot.lotNumber}`} width="sm">
         <div className="space-y-3 text-[13.5px]">

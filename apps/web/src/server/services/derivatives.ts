@@ -85,11 +85,14 @@ export const flattenColor = (p: PhotoProcessing | null) => (!p || p.settings.bac
 
 /** Queues the full-resolution pass. Only QUEUED jobs are deduplicated: a RUNNING one may hold older settings. */
 export async function enqueueFinalStage(organizationId: string, assetId: string): Promise<void> {
+  const asset = await db.photoAsset.findUnique({ where: { id: assetId }, select: { processing: true } });
+  // the model has its own lane (one at a time), so it never holds up the photos of books
+  const type = parseProcessing(asset?.processing)?.settings.method === "object" ? "CUTOUT" : "PROCESS_FINAL";
   const queued = await db.job.findFirst({
-    where: { type: "PROCESS_FINAL", status: "QUEUED", payload: { path: ["assetId"], equals: assetId } },
+    where: { type, status: "QUEUED", payload: { path: ["assetId"], equals: assetId } },
     select: { id: true },
   });
-  if (!queued) await db.job.create({ data: { organizationId, type: "PROCESS_FINAL", payload: { assetId } } });
+  if (!queued) await db.job.create({ data: { organizationId, type, payload: { assetId } } });
 }
 
 async function analyse(image: sharp.Sharp): Promise<Omit<QualityReport, "duplicateOfAssetId" | "corrupt">> {
@@ -164,7 +167,9 @@ export async function processAssetDerivatives(assetId: string): Promise<void> {
     const processing = parseProcessing(asset.processing);
     let book: BookResult | null = null;
     let bookError: string | null = null;
-    if (processing) {
+    // an object photo is cut by the model in its own job: until then it is shown as shot (or as cut last time)
+    const isObject = processing?.settings.method === "object";
+    if (processing && !isObject) {
       try {
         book = await processBook(buffer, processing, "preview", `${asset.id}:${processingFingerprint(processing)}`);
       } catch (err) {
@@ -180,8 +185,10 @@ export async function processAssetDerivatives(assetId: string): Promise<void> {
     ]);
     const thumbKey = keys.thumb(asset.organizationId, asset.id);
     const previewKey = keys.preview(asset.organizationId, asset.id);
-    await store.putBuffer(thumbKey, thumb, "image/webp");
-    await store.putBuffer(previewKey, preview, "image/jpeg");
+    if (!(isObject && asset.processedKey)) {
+      await store.putBuffer(thumbKey, thumb, "image/webp");
+      await store.putBuffer(previewKey, preview, "image/jpeg");
+    }
 
     const megapixels = width && height ? (width * height) / 1e6 : undefined;
     const duplicate = await db.photoFile.findFirst({
@@ -208,7 +215,9 @@ export async function processAssetDerivatives(assetId: string): Promise<void> {
         height: height ?? asset.height,
         processingStatus: "DONE",
         quality: quality as object,
-        ...(processing
+        ...(isObject
+          ? { imageState: "PREVIEW_READY" as const }
+          : processing
           ? book
             ? { imageState: book.status === "NEEDS_REVIEW" ? "NEEDS_REVIEW" : "PREVIEW_READY", processingResult: resultInfo(book, processing) as object }
             : { imageState: "FAILED", processingResult: { error: bookError, at: Date.now() } as object }
@@ -224,7 +233,7 @@ export async function processAssetDerivatives(assetId: string): Promise<void> {
       },
     });
     // the full-resolution pass runs in the background; the preview above is already usable
-    if (book) await enqueueFinalStage(asset.organizationId, asset.id);
+    if (book || isObject) await enqueueFinalStage(asset.organizationId, asset.id);
   } catch (err) {
     log.warn("derivative processing failed", { assetId, err });
     await db.photoAsset.update({

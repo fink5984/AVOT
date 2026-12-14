@@ -250,6 +250,8 @@ enum JobType {
   EXTERNAL_SYNC
   /// the suggested starting price of a lot, from past sales (services/price-suggestions.ts)
   PRICE_SUGGEST
+  /// cut an object photo (silver, Judaica) with the background-removal model (services/object-processing.ts)
+  CUTOUT
 }
 
 enum PrintJobKind {
@@ -3151,4 +3153,21 @@ model ConsignorDocument {
   createdAt      DateTime  @default(now())
 
   @@index([consignorId, kind, createdAt])
+}
+
+/// one run of the background-removal model, as measured: the basis of the cost report
+model CutoutRun {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  /// no relation: the measurement stays when the photo is deleted
+  assetId        String   @db.Uuid
+  engine         String
+  ok             Boolean
+  ms             Int
+  cpuMs          Int
+  peakMb         Int
+  error          String?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
 }

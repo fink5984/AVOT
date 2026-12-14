@@ -9,6 +9,7 @@ import { log } from "../log";
 import type { UserPrincipal } from "../auth/principal";
 import { keys, storage } from "../storage";
 import { editSourceJpeg, processBook } from "./book-image";
+import { finalizeObjectAsset } from "./object-processing";
 import { defaultProcessing } from "./camera-profiles";
 import {
   deriveImages,
@@ -46,6 +47,7 @@ export async function finalizeProcessedAsset(assetId: string): Promise<void> {
 
   const store = storage();
   const buffer = await store.getBuffer(primary.storageKey);
+  if (processing.settings.method === "object") return finalizeObjectAsset(assetId, buffer, processing);
   const book = await processBook(buffer, processing, "full", `${asset.id}:${fp}`);
 
   // settings changed while we worked (manual correction) → a newer job is queued, drop this result

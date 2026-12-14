@@ -36,6 +36,8 @@ export const keys = {
   /** the item with a transparent background, for the designed cover; the stamp says what it was made from */
   cutout: (orgId: string, assetId: string) => `orgs/${orgId}/processed/${assetId}/cutout.webp`,
   cutoutStamp: (orgId: string, assetId: string) => `orgs/${orgId}/processed/${assetId}/cutout.txt`,
+  /** the model's mask of an object photo, per rotation: brush corrections reuse it without running the model again */
+  objectMask: (orgId: string, assetId: string, rotation: number) => `orgs/${orgId}/processed/${assetId}/mask-${rotation}.png`,
   export: (orgId: string, jobId: string) => `orgs/${orgId}/exports/${jobId}.zip`,
   /** a server-made close-up of a photo (the source is never modified) */
   crop: (orgId: string, cropId: string, version: number) => `orgs/${orgId}/crops/${cropId}/crop-${version}.jpg`,

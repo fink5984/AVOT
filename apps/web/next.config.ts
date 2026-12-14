@@ -12,7 +12,7 @@ const nextConfig: NextConfig = {
   // a second local server (e.g. against the test database) needs its own build folder: NEXT_DIST_DIR=.next-uidev
   distDir: process.env.NEXT_DIST_DIR || ".next",
   transpilePackages: ["@avot/shared"],
-  serverExternalPackages: ["sharp", "archiver", "playwright-core"],
+  serverExternalPackages: ["sharp", "archiver", "playwright-core", "onnxruntime-node"],
   poweredByHeader: false,
   // type safety is enforced by `tsc --noEmit` (npm run typecheck) during build; no ESLint config in this repo
   eslint: { ignoreDuringBuilds: true },

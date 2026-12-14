@@ -13,26 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import {
-  AlertTriangle,
-  ArrowRightLeft,
-  Camera,
-  Check,
-  CircleSlash,
-  Columns2,
-  Download,
-  FolderInput,
-  GripVertical,
-  ImageOff,
-  MoreHorizontal,
-  Pencil,
-  RotateCcw,
-  RotateCw,
-  Star,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, Camera, Check, CircleSlash, Columns2, Download, FolderInput, GripVertical, ImageOff, MoreHorizontal, Pencil, RotateCcw, RotateCw, Star, Trash2, Upload, X, Eraser, Scissors } from "lucide-react";
 import { PHOTO_CATEGORIES, type PhotoCategory } from "@avot/shared";
 import { Button, ButtonLink, IconButton } from "@/components/ui/button";
 import { UploadBadge } from "@/components/ui/badge";
@@ -47,6 +28,7 @@ import { ImageViewer, assetViewerDetails, type ViewerItem } from "@/components/i
 import { fmt, t } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { MaskEditorDialog } from "@/components/capture/mask-editor";
 import { outbox, sha256Hex, storageHealth } from "@/lib/capture/outbox";
 import { uploader } from "@/lib/capture/uploader";
 import type { AssetDto } from "@/server/services/asset-dto";
@@ -64,6 +46,8 @@ interface CategoryProgress {
 }
 
 const IMPORT_ACCEPT = "image/jpeg,image/png,image/webp,image/tiff,.cr3,.cr2,.dng";
+
+const isCutting = (a: AssetDto) => a.processed?.settings?.method === "object" && (a.processed.state === "QUEUED" || a.processed.state === "PREVIEW_READY");
 
 function cropStyle(a: AssetDto): React.CSSProperties {
   const style: React.CSSProperties = {};
@@ -101,6 +85,7 @@ export function Gallery({
   const [viewer, setViewer] = useState<number | null>(null);
   const [compare, setCompare] = useState<[AssetDto, AssetDto] | null>(null);
   const [edit, setEdit] = useState<AssetDto | null>(null);
+  const [fix, setFix] = useState<AssetDto | null>(null);
   const [move, setMove] = useState<string[] | null>(null);
   const [exportReq, setExportReq] = useState<{ title: string; req: Parameters<typeof ExportDialog>[0]["request"] } | null>(null);
   const [importing, setImporting] = useState<{ done: number; total: number } | null>(null);
@@ -221,6 +206,28 @@ export function Gallery({
   }
 
   /** Import existing image files through the same durable outbox + verified upload as captures. */
+  /** cut an already uploaded photo as a silver / Judaica item (new uploads of such items are cut by themselves) */
+  async function cutObject(a: AssetDto) {
+    try {
+      await api(`/api/assets/${a.id}/process`, {
+        method: "POST",
+        json: { settings: { method: "object", rotation: 0, removeBackground: true, autoCrop: true, autoDeskew: false, marginPct: 5 } },
+      });
+      toast.success("התמונה נשלחה לחיתוך, זה לוקח בערך דקה");
+      await refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
+
+  // while a cut is being made, look again every few seconds
+  const cutting = assets.some(isCutting);
+  useEffect(() => {
+    if (!cutting) return;
+    const id = setInterval(() => void refresh(), 5000);
+    return () => clearInterval(id);
+  }, [cutting, refresh]);
+
   async function importFiles(files: FileList | null, category: PhotoCategory) {
     if (!files?.length) return;
     const images = [...files].filter((f) => /^image\/(jpeg|png|webp|tiff)$/.test(f.type) || /\.(cr3|cr2|dng)$/i.test(f.name));
@@ -460,6 +467,8 @@ export function Gallery({
                     onToggle={(shift) => toggle(a.id, shift)}
                     onOpen={() => setViewer(i)}
                     onEdit={() => setEdit(a)}
+                    onFix={() => setFix(a)}
+                    onCut={() => void cutObject(a)}
                     onRotate={(d) => rotate(a, d)}
                     onPrimary={() => bulk(`/api/assets/${a.id}/primary`, {}, "התמונה הוגדרה כתמונה ראשית")}
                     perms={perms}
@@ -507,6 +516,7 @@ export function Gallery({
 
       {viewer !== null && <ImageViewer items={viewerItems} index={viewer} onIndex={setViewer} onClose={() => setViewer(null)} />}
       {compare && <CompareView pair={compare} onClose={() => setCompare(null)} />}
+      <MaskEditorDialog asset={fix} onClose={() => setFix(null)} onSaved={() => void refresh()} />
       {edit && <EditAssetDialog asset={edit} onClose={() => setEdit(null)} onSaved={refresh} canRemove={perms.remove} />}
       <MoveDialog
         ids={move}
@@ -601,6 +611,8 @@ function Tile({
   onToggle,
   onOpen,
   onEdit,
+  onFix,
+  onCut,
   onRotate,
   onPrimary,
   perms,
@@ -614,6 +626,8 @@ function Tile({
   onToggle: (shift: boolean) => void;
   onOpen: () => void;
   onEdit: () => void;
+  onFix: () => void;
+  onCut: () => void;
   onRotate: (delta: number) => void;
   onPrimary: () => void;
   perms: { organize: boolean; download: boolean };
@@ -665,6 +679,10 @@ function Tile({
           />
         </label>
 
+        {isCutting(a) && <span className="absolute bottom-2 end-2 rounded-full bg-paper/90 px-2 py-0.5 text-[11px] font-medium text-ink shadow-card">חותך…</span>}
+        {a.processed?.settings?.method === "object" && a.processed.state === "FAILED" && (
+          <span className="absolute bottom-2 end-2 rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn">החיתוך נכשל</span>
+        )}
         {a.isPrimary && (
           <span className="absolute bottom-2 start-2 flex items-center gap-1 rounded-full bg-ink/85 px-2 py-0.5 text-[11px] font-medium text-paper backdrop-blur-sm">
             <Star className="size-3 fill-current" /> ראשית
@@ -697,6 +715,18 @@ function Tile({
                 <TileAction label="פרטים ועריכה" onClick={onEdit}>
                   <Pencil />
                 </TileAction>
+                {a.processed?.settings?.method === "object" ? (
+                  <TileAction label="תיקון חיתוך" onClick={onFix}>
+                    <Eraser />
+                  </TileAction>
+                ) : (
+                  a.uploadStatus === "VERIFIED" &&
+                  a.processingStatus === "DONE" && (
+                    <TileAction label="חיתוך כלי כסף / יודאיקה" onClick={onCut}>
+                      <Scissors />
+                    </TileAction>
+                  )
+                )}
               </>
             )}
           </div>

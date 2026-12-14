@@ -57,7 +57,7 @@ export async function laneLimits(): Promise<Concurrency> {
 async function handle(job: Job) {
   if (job.type === "EXPORT_ZIP") await runExportJob(job);
   else if (job.type === "PROCESS_ASSET") await processAssetDerivatives((job.payload as { assetId: string }).assetId);
-  else if (job.type === "PROCESS_FINAL") await finalizeProcessedAsset((job.payload as { assetId: string }).assetId);
+  else if (job.type === "PROCESS_FINAL" || job.type === "CUTOUT") await finalizeProcessedAsset((job.payload as { assetId: string }).assetId);
   else if (job.type === "DELETE_ITEMS") await runDeleteItemsJob(job);
   else if (job.type === "DELETE_CATALOGS") await runDeleteCatalogsJob(job);
   else if (job.type === "AI_ANALYZE") await runAiAnalysisJob(job);
@@ -110,7 +110,7 @@ export async function runJob(job: Job) {
     if (retry) await retryJob(job, 30_000 * job.attempts, message);
     else await finishJob(job, "FAILED", message);
     if (!retry && job.type === "EXTERNAL_SYNC") await failRun((job.payload as { runId: string }).runId, "הסנכרון נקטע שוב ושוב").catch(() => undefined);
-    if (!retry && job.type === "PROCESS_FINAL") await markFinalFailed((job.payload as { assetId: string }).assetId, message).catch(() => undefined);
+    if (!retry && (job.type === "PROCESS_FINAL" || job.type === "CUTOUT")) await markFinalFailed((job.payload as { assetId: string }).assetId, message).catch(() => undefined);
   } finally {
     clearInterval(beat);
   }
@@ -188,7 +188,7 @@ async function maintenance() {
     });
     for (const a of stuck) {
       const active = await db.job.findFirst({
-        where: { type: "PROCESS_FINAL", status: { in: ["QUEUED", "RUNNING"] }, payload: { path: ["assetId"], equals: a.id } },
+        where: { type: { in: ["PROCESS_FINAL", "CUTOUT"] }, status: { in: ["QUEUED", "RUNNING"] }, payload: { path: ["assetId"], equals: a.id } },
         select: { id: true },
       });
       if (!active) await enqueueFinalStage(a.organizationId, a.id);

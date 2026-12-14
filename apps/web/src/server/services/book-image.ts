@@ -71,7 +71,7 @@ export interface Tilt {
  * the event loop. The residual and the deskew angle are ONE rotation of the oriented pixels, so the picture is
  * resampled once at most and never twice.
  */
-async function readOriented(input: Buffer, longEdge: number | null, residual: Rotation, tilt?: Tilt | null) {
+export async function readOriented(input: Buffer, longEdge: number | null, residual: Rotation, tilt?: Tilt | null) {
   let p = sharp(input, { failOn: "error" }).rotate();
   if (longEdge) p = p.resize({ width: longEdge, height: longEdge, fit: "inside", withoutEnlargement: true });
   const first = await p.toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -132,7 +132,7 @@ export async function processBook(input: Buffer, processing: PhotoProcessing, st
 
 /** One photo at a time per process: bounds memory (a 33 MP frame is ~300 MB at its peak) and keeps the web server responsive during a burst of uploads. */
 let chain: Promise<unknown> = Promise.resolve();
-function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+export function exclusive<T>(fn: () => Promise<T>): Promise<T> {
   const run = chain.then(fn, fn);
   chain = run.catch(() => undefined);
   return run;

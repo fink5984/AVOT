@@ -15,6 +15,8 @@ import { resolveItemTarget } from "./inventory";
 import { changeStatus } from "./item-status";
 import { processAssetDerivatives } from "./derivatives";
 import { defaultProcessing } from "./camera-profiles";
+import { engineName } from "../cutout/engine";
+import { DEFAULT_PROCESSING } from "@avot/shared";
 import type { PhotoProcessing } from "@avot/shared";
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -53,7 +55,13 @@ async function resolveCreator(principal: Principal, input: RegisterCaptureInput)
  * pressed). Callers that send none get the organization's default profile; imports and
  * organizations without any profile are never processed.
  */
-async function resolveProcessing(orgId: string, input: RegisterCaptureInput): Promise<PhotoProcessing | null> {
+async function resolveProcessing(orgId: string, input: RegisterCaptureInput, itemId: string): Promise<PhotoProcessing | null> {
+  // silver and Judaica are cut by the model, imports included (they are usually photographed with a phone)
+  const item = await db.inventoryItem.findUnique({ where: { id: itemId }, select: { itemType: true } });
+  if (item?.itemType === "JUDAICA" && engineName() !== "off") {
+    const profile = input.source === "IMPORT" ? null : (input.processing ?? (await defaultProcessing(orgId)));
+    return { settings: { ...DEFAULT_PROCESSING, method: "object", rotation: profile?.rotation ?? 0, autoDeskew: false, marginPct: 5 } };
+  }
   if (input.source === "IMPORT") return null;
   const settings = input.processing ?? (await defaultProcessing(orgId));
   return settings ? { settings } : null;
@@ -114,7 +122,7 @@ export async function registerCapture(principal: Principal, input: RegisterCaptu
   }
 
   const primary = input.files.find((f) => f.role === "PRIMARY");
-  const processing = await resolveProcessing(orgId, input);
+  const processing = await resolveProcessing(orgId, input, itemId);
 
   try {
     return await db.$transaction(async (tx) => {

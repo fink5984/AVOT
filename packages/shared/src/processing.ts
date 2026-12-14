@@ -20,6 +20,11 @@ export type BgSample = z.infer<typeof bgSampleSchema>;
 
 export const processingSettingsSchema = z.object({
   /**
+   * "object" = a three-dimensional item (silver, Judaica) on any backdrop, cut by the background-removal model.
+   * Absent = the green-screen cutting of books (left out rather than defaulted, so stored settings keep their fingerprint).
+   */
+  method: z.enum(["object"]).optional(),
+  /**
    * Clockwise rotation relative to the camera sensor (= the live view frame).
    * 180° is the default for a camera mounted above the table, facing down.
    */
