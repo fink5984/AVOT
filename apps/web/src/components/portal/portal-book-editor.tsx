@@ -194,6 +194,9 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
     );
   }
 
+  /* ───────── from the sale day, or sold: read only ───────── */
+  if (data.sale.locked) return <OfficialText text={data.official} />;
+
   /* ───────── editing ───────── */
   const approved = data.approval.approved;
   return (

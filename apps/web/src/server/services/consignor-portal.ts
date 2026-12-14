@@ -35,7 +35,8 @@ const photoUrl = (id: string, kind: "thumb" | "preview", v: string) => `/api/por
  * content); it lives in its own narrow module and returns only a version and a date, never a book row.
  */
 export { approveBook, approveBookSchema, bookPrice, myPriceSchema, setMyPrice, finalizeBook, finalizeSchema, saveBookText, saveTextSchema } from "./consignor-self-approval";
-import { bookPrice, returnToReview } from "./consignor-self-approval";
+import { assertOpenForConsignor, bookPrice, returnToReview } from "./consignor-self-approval";
+import { israelToday, saleDto, saleState } from "./consignor-sale-state";
 
 export type PortalBookState = "none" | "draft" | "submitted" | "in_review" | "approved" | "partially_approved" | "rejected";
 
@@ -68,6 +69,7 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
         title: true,
         author: true,
         catalogHeadline: true,
+        commercialStatus: true,
         assets: { where: { deletedAt: null, thumbKey: { not: null } }, orderBy: [{ isPrimary: "desc" }, { category: "asc" }, { sortOrder: "asc" }], take: 1, select: { id: true, rotation: true, updatedAt: true } },
       },
     }),
@@ -78,6 +80,7 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
     db.inventoryItem.findMany({ where: { id: { in: ids }, reviewStatus: "APPROVED" }, select: { id: true } }),
   ]);
   const approvedIds = new Set(approvedRows.map((r) => r.id));
+  const sales = new Map(await Promise.all(rows.map(async (r) => [r.id, saleDto(await saleState(p.organizationId, r))] as const)));
   const [drafts, requests] = await Promise.all([
     db.consignorEditDraft.findMany({ where: { inventoryItemId: { in: ids }, consignorId: p.consignorId }, select: { inventoryItemId: true, updatedAt: true } }),
     db.consignorChangeRequest.findMany({
@@ -111,6 +114,8 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
         state,
         /** the details are approved (by the consignor, or by the staff) */
         approved: approvedIds.has(r.id),
+        /** in which catalog the book is (or was, unsold / sold) */
+        sale: sales.get(r.id)!,
         /** when the last decision was made (approved / rejected) */
         decidedAt: !open && req?.decidedAt ? req.decidedAt.toISOString() : null,
       };
@@ -146,7 +151,9 @@ export async function getMyBook(p: PortalPrincipal, itemId: string) {
       byline: [item.author, item.printPlace, item.printYear].filter(Boolean).join(" · ") || null,
     },
     photos: assets.map((a) => ({ id: a.id, rotation: a.rotation, thumbUrl: photoUrl(a.id, "thumb", a.updatedAt.toISOString()), previewUrl: photoUrl(a.id, a.previewKey ? "preview" : "thumb", a.updatedAt.toISOString()) })),
-    /** the starting price of the book's lot; null = the book is in no catalog */
+    /** in which catalog the book is, and whether it is locked (from the sale day, or sold) */
+    sale: saleDto(await saleState(p.organizationId, item)),
+    /** the starting price (of the lot, or asked for while in stock); null = a lot shared with others */
     price: await bookPrice(p, item.id),
     official: textDto(official),
     officialVersion: item.detailsVersion,
@@ -214,9 +221,9 @@ export async function portalStamp(p: PortalPrincipal, itemId?: string) {
     itemId ? Promise.resolve(0) : db.consignorEditDraft.count({ where: { organizationId: p.organizationId, consignorId: p.consignorId } }),
   ]);
   // a starting price the staff set or changed
-  const prices = await db.lot.aggregate({ where: { organizationId: p.organizationId, members: { some: { isActive: true, removedAt: null, item: items } } }, _count: { _all: true }, _sum: { priceVersion: true } });
+  const prices = await db.lot.findMany({ where: { organizationId: p.organizationId, members: { some: { removedAt: null, item: items } } }, orderBy: { id: "asc" }, select: { priceVersion: true, commercialStatus: true, assignmentStatus: true, catalog: { select: { saleDate: true, status: true, updatedAt: true } } } });
   const reviews = await db.inventoryItem.groupBy({ by: ["reviewStatus"], where: items, _count: { _all: true } });
-  return [it._count._all, it._max.updatedAt?.getTime(), it._max.detailsVersion, reviews.map((r) => `${r.reviewStatus}${r._count._all}`).sort().join(","), ph._count._all, ph._max.updatedAt?.getTime(), rq._count._all, rq._max.updatedAt?.getTime(), dr, prices._count._all, prices._sum.priceVersion].join("|");
+  return [it._count._all, it._max.updatedAt?.getTime(), it._max.detailsVersion, reviews.map((r) => `${r.reviewStatus}${r._count._all}`).sort().join(","), ph._count._all, ph._max.updatedAt?.getTime(), rq._count._all, rq._max.updatedAt?.getTime(), dr, israelToday(), ...prices.map((l) => `${l.priceVersion}${l.commercialStatus}${l.assignmentStatus}${l.catalog.status}${l.catalog.saleDate?.getTime() ?? ""}${l.catalog.updatedAt.getTime()}`)].join("|");
 }
 
 export const saveDraftSchema = textInputSchema.extend({
@@ -231,6 +238,7 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
   const text = normalizeText(input);
   return db.$transaction(async (tx) => {
     const item = await ownBook(p, itemId, tx, true);
+    await assertOpenForConsignor(p, item, tx);
     const open = await tx.consignorChangeRequest.findFirst({ where: { inventoryItemId: item.id, status: { in: [...OPEN] } }, select: { id: true } });
     if (open) throw new AppError("CONFLICT", "השינויים נשלחו לאישור ונעולים לעריכה. אפשר לבטל את השליחה כל עוד העורך לא התחיל לטפל בה.", { code: "LOCKED" });
     const draft = await tx.consignorEditDraft.findUnique({ where: { inventoryItemId_consignorId: { inventoryItemId: item.id, consignorId: p.consignorId } } });

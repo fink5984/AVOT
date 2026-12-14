@@ -11,6 +11,8 @@ import { ItemReviewPanel } from "@/components/ai/item-review-panel";
 import { ItemVersionsPanel } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { serializeItemFormat } from "@/lib/rich-text";
+import { formatUsd } from "@/lib/money";
+import { fmt } from "@/i18n";
 import { consignorStamp, itemConsignorChanges } from "@/server/services/consignor-changes";
 import { photoReadiness } from "@/server/services/photo-readiness";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
@@ -74,6 +76,12 @@ export async function BookWorkspace({
       {/* source photos, close-ups, catalog pictures and the cover - one place */}
       <BookMedia key={`media-${item.id}`} itemId={item.id} source={gallery} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} />
       {pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
+      {item.ownerPriceAt && (
+        <p className="rounded-md border border-info/30 bg-info-soft px-4 py-3 text-[13px]" data-testid="owner-price" role="status">
+          <b>מחיר פתיחה שהמפקיד הגדיר{bookLabel ? ` (${bookLabel})` : ""}:</b> <span className="num">{formatUsd(item.ownerPrice?.toFixed(2) ?? null, "ביקש ללא מחיר")}</span>
+          <span className="text-muted"> · {fmt.dateTime(item.ownerPriceAt)} · יועבר לפריט בקטלוג בעת השיבוץ.</span>
+        </p>
+      )}
       {showNotes && <ReviewNotesPanel itemId={item.id} initial={notes.get(item.id) ?? []} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} bookLabel={bookLabel} />}
       {beforePanel}
       <ItemReviewPanel

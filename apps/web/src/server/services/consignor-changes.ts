@@ -396,5 +396,6 @@ export async function consignorStamp(orgId: string, itemId: string) {
     // the starting price (the consignor may set it from their own area)
     db.lotMember.findFirst({ where: { organizationId: orgId, inventoryItemId: itemId, isActive: true, removedAt: null }, select: { lot: { select: { priceVersion: true } } } }),
   ]);
-  return { price: member?.lot.priceVersion ?? 0, draft: draft._count._all ? (draft._max.updatedAt?.getTime() ?? 0) : 0, req: req ? `${req.id}:${req.status}:${req.updatedAt.getTime()}` : "" };
+  const owner = await db.inventoryItem.findFirst({ where: { id: itemId, organizationId: orgId }, select: { ownerPriceVersion: true } });
+  return { price: (member?.lot.priceVersion ?? 0) * 100_000 + (owner?.ownerPriceVersion ?? 0), draft: draft._count._all ? (draft._max.updatedAt?.getTime() ?? 0) : 0, req: req ? `${req.id}:${req.status}:${req.updatedAt.getTime()}` : "" };
 }

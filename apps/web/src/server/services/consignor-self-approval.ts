@@ -5,6 +5,8 @@ import { audit } from "../audit";
 import { changeStatus } from "./item-status";
 import { approveByConsignor } from "./item-review";
 import { money, setStartingPrice } from "./lot-pricing";
+import { SALE_LOCK_MESSAGE, saleState } from "./consignor-sale-state";
+import { parseUsd } from "@/lib/money";
 import { AppError } from "../errors";
 import { asJson } from "../json";
 import type { PortalPrincipal } from "../auth/principal";
@@ -35,6 +37,7 @@ export const finalizeSchema = textInputSchema.extend({
 export async function finalizeBook(p: PortalPrincipal, itemId: string, input: z.infer<typeof finalizeSchema>) {
   const text = normalizeText(input);
   const item = await ownBook(p, itemId);
+  await assertOpenForConsignor(p, item);
   const account = await db.user.findFirst({ where: { id: p.userId, organizationId: p.organizationId, consignorId: p.consignorId, role: "CONSIGNOR", status: "ACTIVE" }, select: { id: true } });
   if (!account) throw new AppError("FORBIDDEN", "החשבון אינו פעיל");
   if (!(await isConsignorManaged(p.organizationId, p.consignorId))) throw new AppError("FORBIDDEN", "ניהול עצמאי של תוכן קטלוגי אינו מופעל עבורכם. אפשר לשלוח שינויים לאישור צוות אבות.", { code: "NOT_SELF_MANAGED" });
@@ -103,6 +106,12 @@ async function activeAccount(p: PortalPrincipal) {
   if (!account) throw new AppError("FORBIDDEN", "החשבון אינו פעיל");
 }
 
+/** From the sale day (and once sold) nothing of the book is the consignor's to change (consignor-sale-state.ts). */
+export async function assertOpenForConsignor(p: PortalPrincipal, item: { id: string; commercialStatus: string }, tx: Tx = db) {
+  const s = await saleState(p.organizationId, item, tx);
+  if (s.locked) throw new AppError("CONFLICT", SALE_LOCK_MESSAGE[s.kind]!, { code: "SALE_LOCKED" });
+}
+
 export const saveTextSchema = textInputSchema.extend({
   /** the details version the page works on: a save over text the consignor never saw (an editor changed it meanwhile) is refused */
   expectedVersion: z.number().int().min(1),
@@ -119,6 +128,7 @@ export async function saveBookText(p: PortalPrincipal, itemId: string, input: z.
   const text = normalizeText(input);
   const item = await ownBook(p, itemId);
   await activeAccount(p);
+  await assertOpenForConsignor(p, item);
   if (item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING") throw new AppError("CONFLICT", "מתבצעת פעולת AI על הספר. אפשר לערוך אחרי שתסתיים.", { code: "AI_ACTIVE" });
   let returned = false;
   const saved = await updateItem(p, item.id, { catalogHeadline: text.headline, catalogDescription: text.description, textFormat: { catalogDescription: text.format ?? null } }, {
@@ -127,6 +137,7 @@ export async function saveBookText(p: PortalPrincipal, itemId: string, input: z.
     consignorEdit: true,
     auditData: { via: "portal", consignorId: p.consignorId },
     inTx: async (tx) => {
+      await assertOpenForConsignor(p, item, tx);
       const open = await tx.consignorChangeRequest.findMany({ where: { inventoryItemId: item.id, consignorId: p.consignorId, status: { in: [...OPEN] } }, select: { id: true } });
       for (const r of open) {
         await tx.consignorChangeRequest.update({ where: { id: r.id }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledById: p.userId } });
@@ -150,6 +161,7 @@ export const approveBookSchema = z.object({ expectedVersion: z.number().int().mi
 export async function approveBook(p: PortalPrincipal, itemId: string, input: z.infer<typeof approveBookSchema>) {
   const item = await ownBook(p, itemId);
   await activeAccount(p);
+  await assertOpenForConsignor(p, item);
   if (item.detailsVersion !== input.expectedVersion) throw new AppError("CONFLICT", "הנוסח עודכן בינתיים. רעננו את הדף ובדקו את הנוסח העדכני לפני האישור.", { code: "STALE_DETAILS" });
   await db.$transaction(async (tx) => {
     const cur = await tx.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { detailsVersion: true } });
@@ -165,25 +177,33 @@ export async function approveBook(p: PortalPrincipal, itemId: string, input: z.i
 }
 
 /*
- * "מחיר פתיחה" in the portal. The price is the LOT's (lot-pricing.ts): the consignor sees what the staff set and changes it
- * through the same write as a manager - version check, price history, audit - with the history row marked as the consignor's.
- * Only while the book is in a catalog and was not offered / sold yet, and only when every book of the lot is theirs.
+ * "מחיר פתיחה" in the portal.
+ *  - In a catalog the price is the LOT's (lot-pricing.ts): the consignor sees what the staff set and changes it through the
+ *    same write as a manager - version check, price history, audit - with the history row marked as the consignor's.
+ *  - In no catalog there is no lot yet: the price is kept on the book and goes into the lot at the next assignment
+ *    (assignments.ts), in the history under the consignor's name.
+ *  - Locked from the sale day and once sold; open again when the book was not sold.
  */
-async function priceLot(p: PortalPrincipal, itemId: string, tx: Tx = db) {
-  const member = await tx.lotMember.findFirst({
-    where: { inventoryItemId: itemId, organizationId: p.organizationId, isActive: true, removedAt: null, lot: { assignmentStatus: "ACTIVE", mergedIntoLotId: null } },
-    select: { lot: { select: { id: true, startingPrice: true, priceVersion: true, commercialStatus: true, catalog: { select: { status: true } } } } },
-  });
-  if (!member) return null;
-  const members = await tx.lotMember.findMany({ where: { lotId: member.lot.id, removedAt: null }, select: { item: { select: { consignorId: true } } } });
-  if (members.some((m) => m.item.consignorId !== p.consignorId)) return null;
-  return { lot: member.lot, books: members.length, open: member.lot.commercialStatus === "ASSIGNED" && member.lot.catalog.status !== "ARCHIVED" };
+async function priceOf(p: PortalPrincipal, itemId: string, tx: Tx = db) {
+  const item = await tx.inventoryItem.findFirstOrThrow({ where: { id: itemId, organizationId: p.organizationId }, select: { id: true, commercialStatus: true, ownerPrice: true, ownerPriceAt: true, ownerPriceVersion: true } });
+  const s = await saleState(p.organizationId, item, tx);
+  const lotIds = s.activeLot ?? s.lot;
+  const members = lotIds ? await tx.lotMember.findMany({ where: { lotId: lotIds.id, removedAt: null }, select: { item: { select: { consignorId: true } } } }) : [];
+  const shared = members.some((m) => m.item.consignorId !== p.consignorId);
+  if (s.activeLot) {
+    // a lot shared with another consignor's books has no price of this consignor's to see
+    if (shared) return null;
+    return { state: s, lot: s.activeLot, price: money(s.activeLot.startingPrice), version: s.activeLot.priceVersion, books: members.length };
+  }
+  // in stock: what the consignor asked for, or what the book's last catalog had (the price moves with the book)
+  const carried = members.length === 1 ? (s.lot?.startingPrice ?? null) : null;
+  return { state: s, lot: null, price: money(item.ownerPriceAt ? item.ownerPrice : carried), version: item.ownerPriceVersion, books: 1 };
 }
 
-/** What the portal shows about the price: null = the book is in no catalog (there is no price to set yet). Never a row. */
+/** What the portal shows about the price (never a row); null = a lot shared with others, nothing to show. */
 export async function bookPrice(p: PortalPrincipal, itemId: string) {
-  const r = await priceLot(p, itemId);
-  return r ? { price: money(r.lot.startingPrice), version: r.lot.priceVersion, editable: r.open, books: r.books } : null;
+  const r = await priceOf(p, itemId);
+  return r ? { price: r.price, version: r.version, editable: !r.state.locked, books: r.books } : null;
 }
 
 export const myPriceSchema = z.object({
@@ -192,20 +212,39 @@ export const myPriceSchema = z.object({
   expectedVersion: z.number().int().min(0),
 });
 
+const priceMoved = () => new AppError("CONFLICT", "המחיר עודכן בינתיים. רעננו את הדף ובדקו את המחיר הנוכחי.", { code: "PRICE_CONFLICT" });
+
 export async function setMyPrice(p: PortalPrincipal, itemId: string, input: z.infer<typeof myPriceSchema>) {
   await ownBook(p, itemId);
   await activeAccount(p);
-  const r = await priceLot(p, itemId);
-  if (!r) throw new AppError("CONFLICT", "הספר אינו משובץ בקטלוג, ולכן אי אפשר לקבוע לו כעת מחיר פתיחה.", { code: "NO_LOT" });
-  if (!r.open) throw new AppError("CONFLICT", "הפריט כבר הוצע למכירה, ולכן אי אפשר לשנות את המחיר.", { code: "PRICE_CLOSED" });
-  try {
-    const saved = await setStartingPrice(p, r.lot.id, { price: input.price, expectedVersion: input.expectedVersion }, { source: "consignor", consignorId: p.consignorId });
-    return { price: saved.startingPrice, version: saved.priceVersion };
-  } catch (e) {
-    // the staff's conflict message names who changed it: a consignor never learns staff names
-    if (e instanceof AppError && (e.details as { code?: string } | undefined)?.code === "PRICE_CONFLICT") {
-      throw new AppError("CONFLICT", "המחיר עודכן בינתיים. רעננו את הדף ובדקו את המחיר הנוכחי.", { code: "PRICE_CONFLICT" });
+  const r = await priceOf(p, itemId);
+  if (!r) throw new AppError("CONFLICT", "הפריט בקטלוג כולל ספרים נוספים, ולכן אי אפשר לקבוע לו מחיר מכאן.", { code: "SHARED_LOT" });
+  if (r.state.locked) throw new AppError("CONFLICT", SALE_LOCK_MESSAGE[r.state.kind]!, { code: "SALE_LOCKED" });
+
+  if (r.lot) {
+    try {
+      const saved = await setStartingPrice(p, r.lot.id, { price: input.price, expectedVersion: input.expectedVersion }, { source: "consignor", consignorId: p.consignorId });
+      return { price: saved.startingPrice, version: saved.priceVersion };
+    } catch (e) {
+      // the staff's conflict message names who changed it: a consignor never learns staff names
+      if (e instanceof AppError && (e.details as { code?: string } | undefined)?.code === "PRICE_CONFLICT") throw priceMoved();
+      throw e;
     }
-    throw e;
   }
+
+  let price: string | null;
+  try {
+    price = parseUsd(input.price);
+  } catch (e) {
+    throw new AppError("VALIDATION", (e as Error).message);
+  }
+  return db.$transaction(async (tx) => {
+    await ownBook(p, itemId, tx, true);
+    const now = await priceOf(p, itemId, tx);
+    // assigned to a catalog, or changed in another window, since the page was read
+    if (!now || now.lot || now.version !== input.expectedVersion) throw priceMoved();
+    const u = await tx.inventoryItem.update({ where: { id: itemId }, data: { ownerPrice: price, ownerPriceAt: new Date(), ownerPriceById: p.userId, ownerPriceVersion: { increment: 1 } } });
+    await audit(p, { action: "item.owner_price_set", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, data: { from: now.price, to: price, via: "portal" } }, tx);
+    return { price, version: u.ownerPriceVersion };
+  });
 }

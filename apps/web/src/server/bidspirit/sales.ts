@@ -108,6 +108,8 @@ export async function linkSale(user: UserPrincipal, catalogId: string, input: z.
   if (check.problems.length) throw new AppError("CONFLICT", check.problems.join(". "));
   if (!check.sale.currency && !input.declaredCurrency) throw new AppError("CONFIRMATION_REQUIRED", "ביטספיריט לא החזיר את מטבע המכירה. יש לאשר שהמכירה מוגדרת בדולר.", { code: "DECLARE_CURRENCY" });
   const categories = await onPlatform(connection.id, () => platformFor(connection, { writes: false }).platform.listCategories(check.sale.id)).catch(() => []);
+  // a sale already in front of the public locks the catalog at once
+  await db.catalog.updateMany({ where: { id: catalogId }, data: { publishedAt: check.sale.published ? new Date() : null } });
   const sale = await db.externalSale.create({
     data: {
       organizationId: user.organizationId,

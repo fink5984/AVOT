@@ -142,6 +142,7 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
     });
     // the price of a lot of several books belongs to the lot, not to one of them
     const carried = before && (await tx.lotMember.count({ where: { lotId: before.lotId, removedAt: null } })) === 1 ? before.lot : null;
+    const asked = await tx.inventoryItem.findUniqueOrThrow({ where: { id: itemId }, select: { ownerPrice: true, ownerPriceAt: true, ownerPriceById: true } });
     const next = await nextLotNumber(tx, catalog.id);
     const lotNumber = input.lotNumber ?? next.lotNumber;
     const clash = await tx.lot.findUnique({ where: { catalogId_lotNumber: { catalogId: catalog.id, lotNumber } }, select: { title: true } });
@@ -166,11 +167,15 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
         photoCount: item.photoCount,
         requirements: asJson(item.requirements),
         assignedById: user.userId,
-        startingPrice: carried?.startingPrice ?? null,
-        priceVersion: carried?.startingPrice ? 1 : 0,
+        startingPrice: asked.ownerPriceAt ? asked.ownerPrice : (carried?.startingPrice ?? null),
+        priceVersion: (asked.ownerPriceAt ? asked.ownerPrice : carried?.startingPrice) ? 1 : 0,
       },
     });
-    if (carried?.startingPrice) await recordPriceEvent(tx, user, lot, "SET", null, carried.startingPrice, { note: `המחיר עבר עם הספר מקטלוג ${carried.catalog.number}`, data: { fromLotId: carried.id } });
+    if (asked.ownerPriceAt) {
+      // the price the consignor asked for while the book was in stock: in the history under their name; used once
+      if (asked.ownerPrice) await recordPriceEvent(tx, { ...user, userId: asked.ownerPriceById ?? user.userId }, lot, "SET", null, asked.ownerPrice, { note: `המחיר הוגדר לפני השיבוץ (${asked.ownerPriceAt.toISOString().slice(0, 10)})`, data: { source: "consignor" } });
+      await tx.inventoryItem.update({ where: { id: itemId }, data: { ownerPrice: null, ownerPriceAt: null, ownerPriceById: null, ownerPriceVersion: { increment: 1 } } });
+    } else if (carried?.startingPrice) await recordPriceEvent(tx, user, lot, "SET", null, carried.startingPrice, { note: `המחיר עבר עם הספר מקטלוג ${carried.catalog.number}`, data: { fromLotId: carried.id } });
     const fromDraft = !input.description && !input.shortDescription && !!(item.catalogDescription || item.catalogHeadline);
     await addFounderMember(tx, lot);
     await tx.lotDescriptionVersion.create({

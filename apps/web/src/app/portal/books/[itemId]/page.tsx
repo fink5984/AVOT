@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { requirePortalPage } from "@/server/auth/principal";
 import { AppError } from "@/server/errors";
 import { getMyBook } from "@/server/services/consignor-portal";
+import { SaleLine } from "@/components/portal/sale-line";
 import { PortalPrice } from "@/components/portal/portal-price";
 import { PortalLive } from "@/components/portal/portal-live";
 import { PortalGallery } from "@/components/portal/portal-gallery";
@@ -38,6 +39,16 @@ export default async function PortalBookPage({ params }: { params: Promise<{ ite
           {data.book.byline && <> · {data.book.byline}</>}
           <span className="ms-2 text-faint">(שם הספר מוצג לעיון בלבד)</span>
         </p>
+      </div>
+
+      <div className="space-y-2">
+        <SaleLine sale={data.sale} className="text-[13.5px]" />
+        {data.sale.message && (
+          <p className="rounded-md bg-warn-soft px-3 py-2 text-[13px] text-[#6b4105]" role="status" data-testid="portal-sale-lock">
+            {data.sale.message}
+          </p>
+        )}
+        {data.sale.kind === "unsold" && <p className="text-[13px] text-ink-2">הספר לא נמכר, ואפשר שוב לערוך אותו ולשנות את המחיר.</p>}
       </div>
 
       <PortalStatusBar data={data} />

@@ -10,6 +10,7 @@ import { assignToCatalog, setLotCommercialStatus } from "@/server/services/assig
 import { mergeLots } from "@/server/services/lot-members";
 import { updateLot } from "@/server/services/lots";
 import { lotPriceHistory, setStartingPrice } from "@/server/services/lot-pricing";
+import { israelToday } from "@/server/services/consignor-sale-state";
 import { approveReview } from "@/server/services/item-review";
 import { acceptInvite, updateUser } from "@/server/services/users";
 import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive } from "@/server/services/consignor-access";
@@ -112,7 +113,7 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     });
     const list = await listMyBooks(portal, { q: "לבידוד" });
     expect(list.books.map((x) => x.id)).toEqual([a.id]);
-    expect(Object.keys(list.books[0]!).sort()).toEqual(["approved", "author", "decidedAt", "headline", "id", "inventoryNumber", "rotation", "state", "thumbUrl", "title"]);
+    expect(Object.keys(list.books[0]!).sort()).toEqual(["approved", "author", "decidedAt", "headline", "id", "inventoryNumber", "rotation", "sale", "state", "thumbUrl", "title"]);
     await expect(getMyBook(portal, b.id)).rejects.toThrow(/לא נמצא/);
     await expect(saveDraft(portal, b.id, { headline: "x", revision: null })).rejects.toThrow(/לא נמצא/);
     await expect(ownPhoto(portal, photo.id)).rejects.toThrow(/לא נמצא/);
@@ -370,31 +371,52 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     await expect(approveBook(portal, item.id, { expectedVersion: s1.detailsVersion })).rejects.toThrow(/עודכן בינתיים/);
   });
 
-  it("starting price: the consignor sees the staff's price and changes it; the history says it was the consignor", async () => {
+  it("starting price: set in stock and in a catalog; locked once published or from the sale day; open again when not sold", async () => {
     const item = await book(mine);
-    // not in a catalog: nothing to price
-    expect((await getMyBook(portal, item.id)).price).toBeNull();
-    await expect(setMyPrice(portal, item.id, { price: "100", expectedVersion: 0 })).rejects.toThrow(/אינו משובץ/);
+    const priceOf = async () => (await getMyBook(portal, item.id)).price!;
+    // in no catalog: kept on the book
+    expect((await getMyBook(portal, item.id)).sale.kind).toBe("none");
+    const stock = await setMyPrice(portal, item.id, { price: "90", expectedVersion: (await priceOf()).version });
+    expect(stock.price).toBe("90.00");
+    await expect(setMyPrice(portal, item.id, { price: "95", expectedVersion: 0 })).rejects.toThrow(/עודכן בינתיים/);
+    // at the assignment it goes into the lot, under the consignor's name
     const catalog = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `PR-${Date.now()}`, name: "קטלוג מחיר" });
     const lot = await assignToCatalog(ctx.editor, item.id, { catalogId: catalog.id });
+    expect((await lotPriceHistory(ctx.admin, lot.id))[0]).toMatchObject({ next: "90.00", byConsignor: true });
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).ownerPriceAt).toBeNull();
+    expect((await getMyBook(portal, item.id)).sale).toMatchObject({ kind: "upcoming", locked: false });
+    // the staff's price is seen and can be changed
     await setStartingPrice(ctx.admin, lot.id, { price: "150" });
-    const seen = (await getMyBook(portal, item.id)).price!;
+    const seen = await priceOf();
     expect(seen).toMatchObject({ price: "150.00", editable: true, books: 1 });
     const stamp = await portalStamp(portal, item.id);
     const mine2 = await setMyPrice(portal, item.id, { price: "220", expectedVersion: seen.version });
-    expect(mine2.price).toBe("220.00");
     expect(await portalStamp(portal, item.id)).not.toBe(stamp);
-    const history = await lotPriceHistory(ctx.admin, lot.id);
-    expect(history[0]).toMatchObject({ previous: "150.00", next: "220.00", byConsignor: true });
-    expect(history[1]).toMatchObject({ next: "150.00", byConsignor: false });
+    expect((await lotPriceHistory(ctx.admin, lot.id))[0]).toMatchObject({ previous: "150.00", next: "220.00", byConsignor: true });
     // a price the consignor never saw is not overwritten, and no staff name is told
     await setStartingPrice(ctx.admin, lot.id, { price: "300" });
     await expect(setMyPrice(portal, item.id, { price: "10", expectedVersion: mine2.version })).rejects.toThrow("המחיר עודכן בינתיים. רעננו את הדף ובדקו את המחיר הנוכחי.");
     await expect(setMyPrice(otherPortal, item.id, { price: "1", expectedVersion: 0 })).rejects.toThrow(/לא נמצא/);
-    // offered for sale: shown, not changeable
-    await setLotCommercialStatus(ctx.admin, lot.id, { status: "OFFERED" });
-    expect((await getMyBook(portal, item.id)).price).toMatchObject({ price: "300.00", editable: false });
-    await expect(setMyPrice(portal, item.id, { price: "400", expectedVersion: 3 })).rejects.toThrow(/הוצע למכירה/);
+
+    // published to the public: nothing of the book is the consignor's to change
+    const version0 = (await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).detailsVersion;
+    const locked = async () => {
+      expect((await getMyBook(portal, item.id)).sale).toMatchObject({ kind: "live", locked: true });
+      expect((await priceOf()).editable).toBe(false);
+      await expect(setMyPrice(portal, item.id, { price: "400", expectedVersion: (await priceOf()).version })).rejects.toThrow(/פורסם לציבור/);
+      await expect(saveBookText(portal, item.id, { headline: "אסור", expectedVersion: version0 })).rejects.toThrow(/פורסם לציבור/);
+      await expect(approveBook(portal, item.id, { expectedVersion: version0 })).rejects.toThrow(/פורסם לציבור/);
+    };
+    await db.catalog.update({ where: { id: catalog.id }, data: { publishedAt: new Date() } });
+    await locked();
+    // the sale day itself locks it too
+    await db.catalog.update({ where: { id: catalog.id }, data: { publishedAt: null, saleDate: new Date(`${israelToday()}T00:00:00Z`) } });
+    await locked();
+    // not sold: open again, even though the day passed
+    await setLotCommercialStatus(ctx.admin, lot.id, { status: "UNSOLD" });
+    expect((await getMyBook(portal, item.id)).sale).toMatchObject({ kind: "unsold", locked: false });
+    const again = await setMyPrice(portal, item.id, { price: "250", expectedVersion: (await priceOf()).version });
+    expect(again.price).toBe("250.00");
   });
 
   it("an approved book decided by an editor WITHOUT final approval: the text changes and the book stays in review (it was already returned to review by the draft; no bypass)", async () => {
@@ -452,8 +474,10 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
 
   it("a sold lot is never changed after the fact: only the book's own text is corrected", async () => {
     const { item, lot } = await inCatalog(mine, "ACTIVE");
-    await setLotCommercialStatus(ctx.editor, lot.id, { status: "SOLD" });
+    // sent before the sale; once sold the consignor can change nothing
     const { requestId } = await draftAndSubmit(portal, item.id, { headline: "תיקון אחרי מכירה" });
+    await setLotCommercialStatus(ctx.editor, lot.id, { status: "SOLD" });
+    await expect(saveBookText(portal, item.id, { headline: "אסור", expectedVersion: await version(item.id) })).rejects.toThrow(/נמכר/);
     expect((await itemConsignorChanges(ctx.editor, item.id))!.target).toMatchObject({ kind: "ended", commercialStatus: "SOLD" });
     await expect(decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" }, updateLotText: true })).rejects.toThrow(/אין נוסח ייעודי פתוח/);
     await decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } });

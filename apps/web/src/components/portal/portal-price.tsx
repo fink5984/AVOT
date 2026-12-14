@@ -48,11 +48,11 @@ export function PortalPrice({ bookId, data }: { bookId: string; data: { price: s
       <h2 className="border-b border-rule px-5 py-3 text-[15px] font-semibold">מחיר פתיחה</h2>
       <div className="space-y-2 px-5 py-4 text-[13px]">
         {!data ? (
-          <p className="text-muted">הספר עדיין לא שובץ בקטלוג. אפשר יהיה לקבוע מחיר פתיחה אחרי השיבוץ.</p>
+          <p className="text-muted">הפריט בקטלוג כולל ספרים נוספים, ולכן המחיר אינו מוצג כאן.</p>
         ) : !data.editable ? (
           <p>
             <span className="num text-lg font-semibold">{formatUsd(data.price)}</span>
-            <span className="ms-2 text-muted">הפריט כבר הוצע למכירה, ולכן המחיר אינו ניתן לשינוי.</span>
+            <span className="ms-2 text-muted">המחיר אינו ניתן לשינוי כעת.</span>
           </p>
         ) : (
           <form

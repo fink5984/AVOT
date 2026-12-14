@@ -3,6 +3,7 @@ import { BookOpen, ImageOff, Search } from "lucide-react";
 import { requirePortalPage } from "@/server/auth/principal";
 import { listMyBooks } from "@/server/services/consignor-portal";
 import { PortalLive } from "@/components/portal/portal-live";
+import { SaleLine } from "@/components/portal/sale-line";
 import { BookStateChip } from "@/components/portal/book-state";
 import { fmt } from "@/i18n";
 
@@ -66,6 +67,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
                 <div className="flex flex-1 flex-col gap-1 px-4 py-3">
                   <h2 className="line-clamp-2 text-[15px] font-semibold leading-snug">{b.title}</h2>
                   {b.headline ? <p className="line-clamp-2 text-[13px] leading-snug text-ink-2">{b.headline}</p> : <p className="text-[13px] text-faint">ללא כותרת קטלוגית</p>}
+                  <SaleLine sale={b.sale} className="pt-1" />
                   <div className="mt-auto flex items-center justify-between pt-2 text-[12px] text-muted">
                     <span className="num font-mono">{b.inventoryNumber}</span>
                     <span className="font-medium text-ink group-hover:underline">לבדיקה ועריכה ←</span>
