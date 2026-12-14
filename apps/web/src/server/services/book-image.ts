@@ -117,9 +117,10 @@ async function encode(
 }
 
 /** Oriented, rotated JPEG used by the correction editor (same orientation the server will process). */
-export async function editSourceJpeg(input: Buffer, rotation: Rotation, longEdge = 1400): Promise<Buffer> {
+export async function editSourceJpeg(input: Buffer, rotation: Rotation, longEdge = 1400, overExif = false): Promise<Buffer> {
   const meta = await sharp(input).metadata();
-  const res = residualRotation(meta.orientation, rotation);
+  // overExif: the rotation is on top of the EXIF-oriented picture (object photos), not against the sensor frame
+  const res = overExif ? rotation : residualRotation(meta.orientation, rotation);
   const raw = await readOriented(input, longEdge, res);
   return sharp(Buffer.from(raw.data.buffer, raw.data.byteOffset, raw.data.length), { raw: { width: raw.width, height: raw.height, channels: 3 } })
     .jpeg({ quality: 88 })

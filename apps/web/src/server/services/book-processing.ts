@@ -156,7 +156,7 @@ export async function editSource(orgId: string, assetId: string, rotation?: Rota
   const processing = parseProcessing(loaded.asset.processing);
   const rot = rotation ?? processing?.settings.rotation ?? (await defaultProcessing(orgId))?.rotation ?? DEFAULT_PROCESSING.rotation;
   try {
-    return await editSourceJpeg(await storage().getBuffer(loaded.primary.storageKey), rot, longEdge);
+    return await editSourceJpeg(await storage().getBuffer(loaded.primary.storageKey), rot, longEdge, processing?.settings.method === "object");
   } catch (err) {
     log.warn("edit source failed", { assetId, err });
     throw new AppError("INTERNAL", "לא ניתן לטעון את התמונה לעריכה");

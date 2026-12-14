@@ -1,6 +1,6 @@
 import "server-only";
 import sharp from "sharp";
-import { residualRotation, type PhotoProcessing } from "@avot/shared";
+import type { PhotoProcessing } from "@avot/shared";
 import { db } from "../db";
 import type { UserPrincipal } from "../auth/principal";
 import { resolveItemTarget } from "./inventory";
@@ -72,8 +72,9 @@ export async function finalizeObjectAsset(assetId: string, original: Buffer, pro
   const started = Date.now();
   const fp = processingFingerprint(processing);
   const s = processing.settings;
-  const meta = await sharp(original, { failOn: "error" }).metadata();
-  const residual = residualRotation(meta.orientation, s.rotation);
+  // a phone photo is turned the way its EXIF says (readOriented does that), plus what a person asked for. Unlike the
+  // books' camera profile, the rotation here is NOT against the sensor frame: that laid upright phone photos on their side
+  const residual = s.rotation;
 
   // the model sees a small copy of the oriented picture
   const mask = await maskFor(asset, s.rotation, async () => {

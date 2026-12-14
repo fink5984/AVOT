@@ -32,8 +32,8 @@ describe.skipIf(!hasDb || !hasModel)("object cut-out (real database, real model)
     return sharp(Buffer.from(svg)).jpeg({ quality: 95 }).toBuffer();
   }
 
-  async function importPhoto(itemId: string, asObject = true) {
-    const bytes = await photo();
+  async function importPhoto(itemId: string, asObject = true, given?: Buffer) {
+    const bytes = given ?? (await photo());
     const meta = await sharp(bytes).metadata();
     const reg = await registerCapture(ctx.admin, {
       captureId: randomUUID(),
@@ -104,6 +104,20 @@ describe.skipIf(!hasDb || !hasModel)("object cut-out (real database, real model)
     expect(again.imageState).toBe("DONE");
     expect((again.processingResult as { at: number }).at).toBeGreaterThan(before.at);
     expect(await db.cutoutRun.count({ where: { assetId } })).toBe(1);
+  });
+
+  it("keeps a phone photo upright: EXIF orientation 6 is honoured, not undone", async () => {
+    const { item } = await createBook(ctx.editor, { title: "צילום טלפון" });
+    // stored lying on its side with "turn me 90 degrees", exactly as a phone does
+    const upright = await photo();
+    const stored = await sharp(upright).rotate(270).withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer();
+    const { assetId } = await importPhoto(item.id, true, stored);
+    await releaseHeldPhotos(ctx.admin, item.id);
+    const done = await runCutJobs(assetId);
+    expect(done.imageState).toBe("DONE");
+    const up = await sharp(upright).metadata();
+    expect(up.height!).toBeGreaterThan(up.width!);
+    expect(done.processedHeight!).toBeGreaterThan(done.processedWidth!);
   });
 
   it("leaves an ordinary import as it was: never processed", async () => {
