@@ -293,7 +293,8 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const place = plan.show.placeYear ? [copy.placeHe, copy.yearHe].filter(Boolean).join(" ") : "";
     const detail = plan.show.subtitle ? copy.subtitleHe : null;
     const sub = detail ?? [plan.show.author ? copy.authorHe : null, place].filter(Boolean).join(" · ");
-    const english = both && !!copy.titleEn;
+    // a missing English name never hides the English big words and the lines under them
+    const english = both && !!(copy.titleEn || (copy.leadHe?.trim() && copy.leadEn?.trim()));
     const enKicker = english && plan.hook !== "none" ? copy.hookEn : null;
     const { sub: enSub, year: enYear } = englishLines(english && plan.show.subtitle ? copy.subtitleEn : null, copy.placeEn, both && plan.show.placeYear ? [copy.placeEn, copy.yearEn].filter(Boolean).join(" ") : "");
     const lines = (text: string, roomy = false) => titleLines(text, roomy).map((x) => `<span>${esc(x)}</span>`).join("");
@@ -307,7 +308,7 @@ export function buildHtml({ plan, copy, pictures, branding, fontsCss }: BuildInp
     const leadEn = lead && copy.leadEn?.trim() ? copy.leadEn : null;
     const lower = english
       ? leadEn
-        ? `<div class="te" data-fit style="font-size:${square ? 46 : wideLead ? 70 : 62}px">${lines(leadEn, wideLead)}</div><div class="fit se nmE">${esc(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
+        ? `<div class="te" data-fit style="font-size:${square ? 46 : wideLead ? 70 : 62}px">${lines(leadEn, wideLead)}</div>${copy.titleEn ? `<div class="fit se nmE">${esc(copy.titleEn)}</div>` : ""}${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
         : `${enKicker ? `<div class="fit ke">${esc(enKicker)}</div>` : ""}<div class="te" data-fit style="font-size:${square ? 46 : 62}px">${lines(copy.titleEn!)}</div>${enSub ? `<div class="fit se">${esc(enSub)}</div>` : ""}${enYear ? `<div class="fit sc">${esc(enYear)}</div>` : ""}`
       : `${detail && place ? `<div class="fit hy" dir="rtl">${esc(place)}</div>` : ""}${enYear ? `<div class="fit sc" dir="ltr">${esc(enYear)}</div>` : ""}`;
     const style = square ? `left:0;top:${H - panelH}px;width:${panelW}px;height:${panelH}px;flex-direction:row-reverse` : `left:${panelX}px;top:0;width:${panelW}px;height:${H}px`;

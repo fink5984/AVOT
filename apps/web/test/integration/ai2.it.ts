@@ -323,6 +323,14 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     expect(led.leadOptions!.map((o) => o.he)).toEqual(["חתימת רבי עקיבא איגר"]); // the name repeats the title and the third is not in the text
     expect([led.leadHe, led.leadEn]).toEqual(["חתימת רבי עקיבא איגר", "Signature of Rabbi Akiva Eger"]);
     expect(await ensureLeads(done.id)).toBe("have");
+    // a cover without an English name: the next call completes it and leaves the big words as they are
+    const unnamed = (await db.itemDesign.findUniqueOrThrow({ where: { id: done.id } })).copy as Record<string, unknown>;
+    await db.itemDesign.update({ where: { id: done.id }, data: { copy: { ...unnamed, titleEn: null } } });
+    fake.leadAnswer = { titleEn: "Faith of the Sages", leads: [] };
+    expect(await ensureLeads(done.id)).toBe("made");
+    const named = (await designView(ctx.admin, item.id, null)).design!.copy;
+    expect([named.titleEn, named.leadHe]).toEqual(["Faith of the Sages", "חתימת רבי עקיבא איגר"]);
+    expect(await ensureLeads(done.id)).toBe("have");
     // an editor adds a fact to the approved headline: the big words are asked for again, and the new fact leads
     const before = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id }, select: { catalogHeadline: true } });
     await db.inventoryItem.update({ where: { id: item.id }, data: { catalogHeadline: `${before.catalogHeadline} עותק נדיר עם השער המוזהב` } });

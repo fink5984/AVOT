@@ -533,6 +533,7 @@ async function publishedDesigns(organizationId: string, extra: Prisma.ItemDesign
  * The big words of the cover: made once per approved text, with the English and three alternatives, all about what is special
  * in the copy; every one checked against the text and not repeating another line of the cover. The first is the best by the
  * ranking and is the one on the cover; what a person chose by hand is kept. A failure of the AI leaves the cover as it was.
+ * An English name the cover does not have yet is completed by the same call.
  */
 export async function ensureLeads(designId: string, opts: { force?: boolean } = {}): Promise<"made" | "have" | "skipped"> {
   const design = await db.itemDesign.findUnique({ where: { id: designId } });
@@ -542,12 +543,21 @@ export async function ensureLeads(designId: string, opts: { force?: boolean } = 
   const copy = copyOf(design, subject);
   // the words are made for this text by these rules: new text, or new rules, make them again
   const hash = `${subjectHash(subject)}:v${LEADS_VERSION}`;
-  if (!opts.force && copy.leadsHash === hash && copy.leadOptions) return "have";
-  const settings = await getAiSettings(design.organizationId);
-  if (!settings.pipeline.enabled || !settings.pipeline.design.enabled) return "skipped";
-  const answer = await suggestLeads(design.organizationId, design.inventoryItemId, settings, null, { headline: subject.headline, description: subject.description });
   const text = { headline: subject.headline, description: subject.description, bookTitle: subject.bookTitle };
   const shown = verifyCopy(copy, text).copy;
+  const current = !opts.force && copy.leadsHash === hash && !!copy.leadOptions;
+  if (current && shown.titleEn) return "have";
+  const settings = await getAiSettings(design.organizationId);
+  if (!settings.pipeline.enabled || !settings.pipeline.design.enabled) return "skipped";
+  const answer = await suggestLeads(design.organizationId, design.inventoryItemId, settings, null, { name: shown.titleHe, headline: subject.headline, description: subject.description });
+  // the English name belongs to the Hebrew one that is shown
+  const named = !shown.titleEn && answer.titleEn ? { titleHe: shown.titleHe, titleEn: answer.titleEn } : {};
+  if (current) {
+    // the big words are already made for this text: only the name was missing
+    if (!named.titleEn) return "have";
+    await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(keepManual(copy, { ...copy, ...named })), updatedAt: new Date() } });
+    return "made";
+  }
   const full = `${subject.headline}
 ${subject.description}`;
   const years = yearConflict(subject.headline, subject.description);
@@ -562,7 +572,7 @@ ${subject.description}`;
   const options = rankLeads(answer.leads.filter((l) => l.he.length <= 60 && wordsSupported(full, l.he, PROSE_WORDS) && !repeatsLine(l.he, [shown.titleHe, shown.subtitleHe, shown.authorHe]) && !(years && yearsIn(l.he).length)))
     .slice(0, 7)
     .map((l) => ({ he: l.he, en: fitEn(l.en), quote: l.quote ? l.quote.slice(0, 400) : null }));
-  const next = keepManual(copy, { ...copy, leadOptions: options, leadsHash: hash, leadHe: options[0]?.he ?? null, leadEn: options[0]?.en ?? null });
+  const next = keepManual(copy, { ...copy, ...named, leadOptions: options, leadsHash: hash, leadHe: options[0]?.he ?? null, leadEn: options[0]?.en ?? null });
   await db.itemDesign.update({ where: { id: design.id }, data: { copy: asJson(next), updatedAt: new Date() } });
   return "made";
 }
