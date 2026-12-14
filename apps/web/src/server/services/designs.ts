@@ -275,7 +275,9 @@ export async function coverOwner(organizationId: string, itemId: string, lotId: 
 
 /** Does the lot use its book's design (see coverOwner)? */
 export function sharesBookCover(lot: { shortDescription: string | null; description: string | null; item: { catalogHeadline: string | null; catalogDescription: string | null }; catalog: { auctionHouse: { slug: string } } }, members: number): boolean {
-  const own = (t: string | null, book: string | null) => !!t?.trim() && t.trim() !== (book ?? "").trim();
+  // blank lines and spaces are not a text of its own: a lot that differs from its book only in them is still the book
+  const words = (t: string | null) => (t ?? "").replace(/[\s\u200e\u200f]+/g, "");
+  const own = (t: string | null, book: string | null) => !!words(t) && words(t) !== words(book);
   return members <= 1 && lot.catalog.auctionHouse.slug === "avot" && !own(lot.shortDescription, lot.item.catalogHeadline) && !own(lot.description, lot.item.catalogDescription);
 }
 
