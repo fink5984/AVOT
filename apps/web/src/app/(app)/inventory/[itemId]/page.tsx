@@ -91,6 +91,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
               context="page"
               subject={{
                 id: item.id,
+                uploaderId: user.userId,
                 inventoryNumber: item.inventoryNumber,
                 title: item.title,
                 physicalStatus: item.physicalStatus,
@@ -121,6 +122,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
               lot={{ id: item.id, lotNumber: Number(item.serial), catalogId: item.id, catalogNumber: "INV", title: item.title, name: item.inventoryNumber }}
               initialAssets={assets.map(toAssetDto)}
               initialCategory="ALL"
+              photographed={item.photoStatus === "COMPLETED"}
               progress={progress}
               siblings={[]}
               userId={user.userId}

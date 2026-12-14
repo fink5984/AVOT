@@ -2,9 +2,11 @@
 
 import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookUp, Camera, Gavel, Images, Library, MapPin, MoreHorizontal, PackageOpen, Pencil, Printer, Tag, Trash2 } from "lucide-react";
+import { BookUp, Camera, Gavel, Library, MapPin, MoreHorizontal, PackageOpen, Pencil, Printer, Tag, Trash2 } from "lucide-react";
 import type { CommercialStatus, PhysicalStatus } from "@avot/shared";
 import { IconButton, IconButtonLink } from "@/components/ui/button";
+import { ObjectPhotosButton } from "@/components/capture/object-photos-button";
+import { addObjectPhotos } from "@/lib/capture/object-upload";
 import { Menu, type MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
 import { AssignDialog } from "@/components/inventory/assign-dialog";
@@ -18,6 +20,8 @@ import { AiAnalyzeButton, type AiButtonState } from "@/components/ai/ai-button";
 import { LegacySaleDialog } from "@/components/sales/legacy-sale-dialog";
 
 export interface ItemActionsSubject {
+  /** the signed-in user: set on the item page, where object photos can be added */
+  uploaderId?: string;
   id: string;
   inventoryNumber: string;
   title: string;
@@ -94,6 +98,11 @@ export function InventoryItemActions({ subject, perms, context }: { subject: Ite
   const [del, setDel] = useState(false);
   const [legacy, setLegacy] = useState(false);
   const size = context === "table" ? "sm" : "md";
+  async function addObjects(files: FileList) {
+    const { added, skipped } = await addObjectPhotos(files, { userId: subject.uploaderId!, lotId: subject.id, catalogId: subject.id, label: subject.inventoryNumber });
+    if (skipped.length) toast.warning(`רק קובצי JPEG, PNG או WebP נתמכים. דולגו: ${skipped.join(", ")}`);
+    if (added) toast.success(`${added} תמונות נוספו`, { detail: "הסרת הרקע תתחיל אחרי \"סיום פריט\"." });
+  }
   const sold = subject.commercialStatus === "SOLD" || subject.physicalStatus === "SHIPPED";
 
   /** every deliberate click prints a label: no lock on the button (a retry of the SAME request is deduplicated by its key on the server) */
@@ -173,10 +182,11 @@ export function InventoryItemActions({ subject, perms, context }: { subject: Ite
             <Camera className="text-accent" />
           </IconButtonLink>
         )}
-        {perms.capture && context === "page" && (
-          <IconButtonLink href={`/capture/${subject.id}/upload`} label={`תמונות חפצים ${subject.inventoryNumber}`} size={size}>
-            <Images />
-          </IconButtonLink>
+        {perms.capture && context === "page" && subject.uploaderId && (
+          <ObjectPhotosButton
+            iconLabel={`תמונות חפצים ${subject.inventoryNumber}`}
+            onFiles={(files) => void addObjects(files)}
+          />
         )}
         {perms.label && (
           <IconButton label={`הדפסת תווית ${subject.inventoryNumber}`} size={size} onClick={() => void printLabel()}>

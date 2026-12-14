@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   DndContext,
@@ -29,6 +29,8 @@ import { fmt, t } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { MaskEditorDialog } from "@/components/capture/mask-editor";
+import { addObjectPhotos } from "@/lib/capture/object-upload";
+import { ObjectPhotosButton } from "@/components/capture/object-photos-button";
 import { outbox, sha256Hex, storageHealth } from "@/lib/capture/outbox";
 import { uploader } from "@/lib/capture/uploader";
 import type { AssetDto } from "@/server/services/asset-dto";
@@ -67,7 +69,10 @@ export function Gallery({
   siblings,
   userId,
   perms,
+  photographed = false,
 }: {
+  /** photography already marked done: finishing again only starts the cutting */
+  photographed?: boolean;
   /** a catalog lot, or an inventory book (id = inventory id, `name` = its inventory number) */
   lot: { id: string; lotNumber: number; catalogId: string; catalogNumber: string; title: string; name?: string };
   initialAssets: AssetDto[];
@@ -220,8 +225,36 @@ export function Gallery({
     }
   }
 
-  // while a cut is being made, look again every few seconds
-  const cutting = assets.some(isCutting);
+  async function addObjects(files: FileList | File[] | null) {
+    const { added, skipped } = await addObjectPhotos(files, { userId, lotId: lot.id, catalogId: lot.catalogId, label: lot.name ?? `${lot.catalogNumber}/${lot.lotNumber}` });
+    if (skipped.length) toast.warning(`רק קובצי JPEG, PNG או WebP נתמכים. דולגו: ${skipped.join(", ")}`);
+    if (added) toast.success(`${added} תמונות נוספו`, { detail: "הסרת הרקע תתחיל אחרי \"סיום פריט\"." });
+  }
+
+  // photos added from the header button or here appear as soon as they are uploaded
+  useEffect(() => uploader.subscribe((e) => e.stage === "VERIFIED" && void refresh()), [refresh]);
+
+  /** "finish item": cutting starts; the first time also marks the photography done and queues the label */
+  const [finishing, setFinishing] = useState(false);
+  const finishOp = useRef(crypto.randomUUID());
+  const waiting = assets.filter((a) => a.processed?.held).length;
+  async function finishItem() {
+    setFinishing(true);
+    try {
+      await api(`/api/lots/${lot.id}/release-objects`, { method: "POST" });
+      if (!photographed && perms.mark) await api(`/api/lots/${lot.id}/finish-capture`, { method: "POST", json: { status: "COMPLETED", opId: finishOp.current } });
+      toast.success("הפריט הסתיים. התמונות בעיבוד.");
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setFinishing(false);
+      await refresh();
+      router.refresh();
+    }
+  }
+
+  // while a cut is being made (or a preview is still being prepared), look again every few seconds
+  const cutting = assets.some((a) => isCutting(a) || (!!a.processed?.held && !a.thumbUrl));
   useEffect(() => {
     if (!cutting) return;
     const id = setInterval(() => void refresh(), 5000);
@@ -312,7 +345,8 @@ export function Gallery({
     };
   });
 
-  const canDrop = perms.capture && tab !== "ALL";
+  // on "all photos" a drop adds object photos; inside a category it imports into that category, as before
+  const canDrop = perms.capture;
 
   return (
     <section className="card min-w-0">
@@ -383,11 +417,7 @@ export function Gallery({
               {tab === "ALL" ? "הורדת הספר (ZIP)" : "הורדת הקטגוריה (ZIP)"}
             </Button>
           )}
-          {perms.capture && (
-            <ButtonLink href={`/capture/${lot.id}/upload`} size="sm" variant="secondary" icon={<Images />}>
-              תמונות חפצים
-            </ButtonLink>
-          )}
+          {perms.capture && <ObjectPhotosButton onFiles={(f) => void addObjects(f)} size="sm" />}
           {perms.capture && tab !== "ALL" && (
             <label className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-stone hover:text-ink">
               <FolderInput className="size-3.5" />
@@ -413,6 +443,19 @@ export function Gallery({
         </div>
       </div>
 
+      {waiting > 0 && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-rule bg-warn-soft px-4 py-2.5 text-[13.5px]" data-testid="object-finish">
+          <span>
+            <span className="num font-semibold">{waiting}</span> תמונות ממתינות להסרת רקע. אפשר להוסיף עוד, ובסוף ללחוץ סיום.
+          </span>
+          {perms.capture && (
+            <Button size="sm" variant="primary" className="ms-auto" icon={<Check />} loading={finishing} onClick={() => void finishItem()}>
+              סיום פריט
+            </Button>
+          )}
+        </div>
+      )}
+
       {importing && (
         <p className="mx-5 mt-4 rounded-md bg-info-soft px-3 py-2 text-[13px] text-info" role="status">
           שומר לתור ההעלאה… <span className="num">{importing.done}/{importing.total}</span>
@@ -433,7 +476,7 @@ export function Gallery({
           if (!canDrop) return;
           e.preventDefault();
           setDropping(false);
-          void importFiles(e.dataTransfer.files, tab);
+          void (tab === "ALL" ? addObjects(e.dataTransfer.files) : importFiles(e.dataTransfer.files, tab));
         }}
       >
         {dropping && (
@@ -455,11 +498,7 @@ export function Gallery({
                 {tab === "ALL" ? "התחלת צילום" : `צילום ${t.category[tab]}`}
               </ButtonLink>
             )}
-            {perms.capture && (
-              <ButtonLink href={`/capture/${lot.id}/upload`} variant="secondary" icon={<Images />} className="mt-5 ms-2">
-                תמונות חפצים
-              </ButtonLink>
-            )}
+            {perms.capture && <ObjectPhotosButton onFiles={(f) => void addObjects(f)} className="mt-5 ms-2" />}
           </div>
         ) : (
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
