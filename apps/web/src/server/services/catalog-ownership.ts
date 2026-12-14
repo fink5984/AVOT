@@ -1,6 +1,7 @@
 import "server-only";
 import { db, type Tx } from "../db";
 import { AppError } from "../errors";
+import { assertBookNotPublished, assertLotNotPublished } from "./publish-lock";
 
 /*
  * "ניהול עצמאי של תוכן קטלוגי": when the setting is on for a consignor, only the consignor (in the portal) and a system
@@ -54,12 +55,14 @@ export async function isLotManaged(orgId: string, lotId: string, tx: Db = db) {
 const refuse = (message = CATALOG_MANAGED_MESSAGE) => new AppError("FORBIDDEN", message, { code: "CATALOG_MANAGED_BY_CONSIGNOR" });
 
 /** Throws unless this person may change the book's catalog headline / description: a system ADMIN, or nobody is restricted. */
-export async function assertBookCatalogEditable(user: { role: string; organizationId: string }, itemId: string, tx: Db = db) {
+export async function assertBookCatalogEditable(user: { role: string; organizationId: string; userId?: string }, itemId: string, tx: Db = db) {
+  await assertBookNotPublished(user, itemId, tx);
   if (user.role === "ADMIN") return;
   if (await isBookManaged(user.organizationId, itemId, tx)) throw refuse();
 }
 
-export async function assertLotCatalogEditable(user: { role: string; organizationId: string }, lotId: string, tx: Db = db) {
+export async function assertLotCatalogEditable(user: { role: string; organizationId: string; userId?: string }, lotId: string, tx: Db = db) {
+  await assertLotNotPublished(user, lotId, tx);
   if (user.role === "ADMIN") return;
   if (await isLotManaged(user.organizationId, lotId, tx)) throw refuse();
 }

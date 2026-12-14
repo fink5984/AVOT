@@ -10,6 +10,8 @@ import { AiResearchSection } from "@/components/ai/ai-research-section";
 import { ItemReviewPanel } from "@/components/ai/item-review-panel";
 import { ItemVersionsPanel } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
+import { PublishLockBar } from "@/components/publish-lock-bar";
+import { PUBLISH_LOCK_MESSAGE, publishLockOfBook } from "@/server/services/publish-lock";
 import { serializeItemFormat } from "@/lib/rich-text";
 import { formatUsd } from "@/lib/money";
 import { fmt } from "@/i18n";
@@ -52,7 +54,7 @@ export async function BookWorkspace({
   bookLabel?: string;
 }) {
   const { item } = detail;
-  const [notes, stamp, summary, consignorChanges, approveGate, managed, approver, consignorDraft, consignorLive] = await Promise.all([
+  const [notes, stamp, summary, consignorChanges, approveGate, managed, approver, consignorDraft, consignorLive, publishLock] = await Promise.all([
     listReviewNotes(user.organizationId, [item.id]),
     noteStamp(user.organizationId, item.id),
     buildReviewSummary(detail),
@@ -64,6 +66,8 @@ export async function BookWorkspace({
     item.approvedById && item.reviewStatus === "APPROVED" ? db.user.findUnique({ where: { id: item.approvedById }, select: { role: true } }) : Promise.resolve(null),
     item.consignorId ? db.consignorEditDraft.count({ where: { inventoryItemId: item.id, consignorId: item.consignorId } }) : Promise.resolve(0),
     consignorStamp(user.organizationId, item.id),
+    // "הקטלוג פורסם": locked for everybody until a manager opens it
+    publishLockOfBook(user, item.id),
   ]);
   const canEdit = can(user.role, "inventory.edit");
   const openNotes = (notes.get(item.id) ?? []).filter((n) => n.status === "OPEN").length;
@@ -73,6 +77,7 @@ export async function BookWorkspace({
       {/* "המפקיד הציע שינויים": at the top of the page, linking to the panel (open and prominent below the photos) */}
       {pendingChange && <ConsignorChangesBanner status={pendingChange.status} consignor={pendingChange.consignor.name} bookLabel={bookLabel} />}
       <AiActivity bookLabel={bookLabel} itemId={item.id} initial={{ aiStatus: ai.aiStatus, aiError: ai.aiError, detailsVersion: item.detailsVersion, photoStatus: item.photoStatus, reviewStatus: item.reviewStatus, consignor: consignorLive, notes: stamp, activity: ai.activity }} currentUserId={user.userId} />
+      {publishLock && <PublishLockBar {...publishLock} bookLabel={bookLabel} />}
       {/* source photos, close-ups, catalog pictures and the cover - one place */}
       <BookMedia key={`media-${item.id}`} itemId={item.id} source={gallery} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} />
       {pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
@@ -123,7 +128,7 @@ export async function BookWorkspace({
         canApply={can(user.role, "ai.apply")}
         openNotes={openNotes}
         approveBlock={approveGate.reason}
-        catalogLock={managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
+        catalogLock={publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
         consignorManaged={managed ? { state: item.reviewStatus !== "APPROVED" ? "pending" : approver?.role === "CONSIGNOR" ? "approved_by_consignor" : "approved", draftPending: consignorDraft > 0 } : null}
       />
       {/* highlight, categories and the estimate: collapsed until opened */}

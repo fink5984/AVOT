@@ -1,8 +1,7 @@
 import "server-only";
 import { db } from "../db";
 import { log } from "../log";
-import { noteConnectionError, platformFor } from "./connection";
-import { PlatformError } from "./platform";
+import { platformFor } from "./connection";
 import { onPlatform } from "./sales";
 
 /*
@@ -26,15 +25,24 @@ export async function refreshPublication(now = new Date()): Promise<void> {
     where: { unlinkedAt: null, catalog: { status: { not: "ARCHIVED" }, OR: [{ saleDate: null }, { saleDate: { gte: new Date(now.getTime() - 24 * 3600_000) } }] } },
     include: { connection: true },
   });
-  for (const sale of sales) {
+  // ONE list request per connection, however many catalogs it has; a sale's own page only if the list does not say
+  const byConnection = new Map<string, typeof sales>();
+  for (const s of sales) byConnection.set(s.connectionId, [...(byConnection.get(s.connectionId) ?? []), s]);
+  for (const group of byConnection.values()) {
+    const connection = group[0]!.connection;
     // a connection that needs a person (code, password) is not hammered
-    if (["AUTH_FAILED", "MFA_REQUIRED", "STALE_CLIENT"].includes(sale.connection.status)) continue;
+    if (["AUTH_FAILED", "MFA_REQUIRED", "STALE_CLIENT"].includes(connection.status)) continue;
     try {
-      const remote = await onPlatform(sale.connectionId, () => platformFor(sale.connection, { writes: false }).platform.getSale(sale.externalId));
-      if (remote) await recordPublication(sale.catalogId, remote.published);
+      await onPlatform(connection.id, async () => {
+        const { platform } = platformFor(connection, { writes: false });
+        const list = new Map((await platform.listSales()).map((s) => [s.id, s]));
+        for (const sale of group) {
+          const published = list.get(sale.externalId)?.published ?? (await platform.getSale(sale.externalId))?.published ?? null;
+          await recordPublication(sale.catalogId, published);
+        }
+      });
     } catch (err) {
-      if (err instanceof PlatformError) await noteConnectionError(sale.connectionId, err);
-      log.warn("bidspirit publication check failed", { saleId: sale.id, err: err instanceof Error ? err.message : String(err) });
+      log.warn("bidspirit publication check failed", { connectionId: connection.id, err: err instanceof Error ? err.message : String(err) });
     }
   }
 }

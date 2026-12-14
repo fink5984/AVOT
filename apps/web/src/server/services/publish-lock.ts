@@ -1,0 +1,76 @@
+import "server-only";
+import { z } from "zod";
+import { db, type Tx } from "../db";
+import { AppError, notFound } from "../errors";
+import { audit } from "../audit";
+import type { UserPrincipal } from "../auth/principal";
+import { assertHouse } from "../auth/houses";
+import { verifyPassword } from "../auth/password";
+import { assertFailureBudget, recordFailure } from "../rate-limit";
+import { israelToday } from "./consignor-sale-state";
+
+/*
+ * A lot in front of the public is locked for EVERYBODY - its text and its starting price: published on Bidspirit
+ * (Catalog.publishedAt), or from the sale day on. A manager (ADMIN) opens ONE lot for the person at the screen by
+ * typing their own email and password, for half an hour; logged. Sold / unsold lots are after-sale work and not locked here.
+ * The synchronization and the recording of sale results do not pass through this guard.
+ */
+
+export const PUBLISH_LOCK_MESSAGE = "הקטלוג פורסם לציבור: התוכן והמחיר נעולים. מנהל יכול לפתוח את הפריט לעריכה באימות סיסמה.";
+export const UNLOCK_MINUTES = 30;
+
+type Who = { organizationId: string; userId?: string };
+const locked = (lot: { commercialStatus: string; catalog: { publishedAt: Date | null; saleDate: Date | null } }) => {
+  const day = lot.catalog.saleDate?.toISOString().slice(0, 10);
+  return (lot.commercialStatus === "ASSIGNED" || lot.commercialStatus === "OFFERED") && (!!lot.catalog.publishedAt || (!!day && day <= israelToday()));
+};
+
+const select = { id: true, commercialStatus: true, assignmentStatus: true, unlockedUntil: true, unlockedForId: true, catalog: { select: { publishedAt: true, saleDate: true, auctionHouseId: true } } } as const;
+
+/** null = not locked; otherwise whether this person holds an unexpired opening, and until when */
+export async function publishLockOfLot(user: Who, lotId: string, tx: Tx = db) {
+  const lot = await tx.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId, assignmentStatus: "ACTIVE" }, select });
+  if (!lot || !locked(lot)) return null;
+  const open = !!user.userId && lot.unlockedForId === user.userId && !!lot.unlockedUntil && lot.unlockedUntil > new Date();
+  return { lotId: lot.id, open, until: open ? lot.unlockedUntil!.toISOString() : null };
+}
+
+export async function publishLockOfBook(user: Who, itemId: string, tx: Tx = db) {
+  const m = await tx.lotMember.findFirst({ where: { inventoryItemId: itemId, organizationId: user.organizationId, isActive: true, removedAt: null }, select: { lotId: true } });
+  return m ? publishLockOfLot(user, m.lotId, tx) : null;
+}
+
+const refuse = () => new AppError("FORBIDDEN", PUBLISH_LOCK_MESSAGE, { code: "PUBLISHED_LOCKED" });
+
+export async function assertLotNotPublished(user: Who, lotId: string, tx: Tx = db) {
+  const l = await publishLockOfLot(user, lotId, tx);
+  if (l && !l.open) throw refuse();
+}
+
+export async function assertBookNotPublished(user: Who, itemId: string, tx: Tx = db) {
+  const l = await publishLockOfBook(user, itemId, tx);
+  if (l && !l.open) throw refuse();
+}
+
+export const unlockSchema = z.object({ approval: z.object({ email: z.string().trim().toLowerCase().max(200), password: z.string().min(1).max(200) }) });
+
+export async function unlockPublishedLot(user: UserPrincipal, lotId: string, input: z.infer<typeof unlockSchema>) {
+  const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId }, select });
+  if (!lot) throw notFound("הפריט");
+  assertHouse(user, lot.catalog.auctionHouseId);
+  const window = 15 * 60_000;
+  const keys = [`publish-unlock:user:${user.userId}`, `publish-unlock:email:${input.approval.email}`];
+  for (const k of keys) assertFailureBudget(k, 5, window);
+  const approver = await db.user.findUnique({ where: { email: input.approval.email } });
+  const ok = !!approver?.passwordHash && (await verifyPassword(input.approval.password, approver.passwordHash));
+  if (!ok || !approver || approver.organizationId !== user.organizationId || approver.status !== "ACTIVE" || approver.role !== "ADMIN") {
+    for (const k of keys) recordFailure(k, window);
+    await audit(user, { action: "lot.unlock_denied", entityType: "lot", entityId: lotId, lotId, data: { approverEmail: input.approval.email } });
+    // 403, not 401: a failed approval must not log the requesting user out
+    throw new AppError("FORBIDDEN", "אימות המנהל נכשל: אימייל או סיסמה שגויים, או שהמשתמש אינו מנהל.");
+  }
+  const until = new Date(Date.now() + UNLOCK_MINUTES * 60_000);
+  await db.lot.update({ where: { id: lotId }, data: { unlockedUntil: until, unlockedForId: user.userId } });
+  await audit(user, { action: "lot.unlocked", entityType: "lot", entityId: lotId, lotId, data: { approvedById: approver.id, approvedBy: approver.name, until: until.toISOString() } });
+  return { until: until.toISOString() };
+}

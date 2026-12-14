@@ -27,6 +27,8 @@ import { LotMenu, LotNotes } from "../lot-client";
 import { BooksPanel, type LotBook } from "./books-panel";
 import { CombinedGallery, type GalleryAsset } from "./combined-gallery";
 import { readTextFormat } from "@/lib/rich-text";
+import { PublishLockBar } from "@/components/publish-lock-bar";
+import { PUBLISH_LOCK_MESSAGE, publishLockOfLot } from "@/server/services/publish-lock";
 import { LotTextPanel } from "./lot-text";
 import { LotMedia } from "./lot-media";
 import { lotApprovalBlock } from "@/server/services/lot-approval";
@@ -125,7 +127,9 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
       : null;
   const canEdit = can(user.role, "lot.edit");
   // "ניהול עצמאי": the shared text of a combined lot of a self-managed consignor is read-only for everybody but an admin
-  const textLock = user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, composition.members[0]?.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
+  const managedLock = user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, composition.members[0]?.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
+  const publishLock = await publishLockOfLot(user, composition.members[0]!.lotId);
+  const textLock = publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managedLock;
   const canCapture = can(user.role, "photo.capture");
   const sold = lot.commercialStatus === "SOLD";
   const pagerBtn = "h-9 gap-1 px-2.5";
@@ -293,6 +297,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
               }
               cover={<LotDesignPanel key={`design-${approvalHash}-${approved}`} lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} combined />}
             />
+            {publishLock && <PublishLockBar {...publishLock} />}
             <LotTextPanel
               lotId={lot.id}
               title={lot.title}
@@ -313,7 +318,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
           </div>
           <div className="space-y-4">
             {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}`} />}
-            <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} canSuggest={can(user.role, "valuation.view")} />
+            <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit") && !(publishLock && !publishLock.open)} ended={lot.assignmentStatus === "ENDED"} canSuggest={can(user.role, "valuation.view")} />
             <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
             {sold && <FulfilmentCard lotId={lot.id} />}
             <LotNotes lotId={lot.id} initial={lot.internalNotes ?? ""} canEdit={canEdit} />

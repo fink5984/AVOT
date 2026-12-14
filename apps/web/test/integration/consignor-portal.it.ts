@@ -10,6 +10,8 @@ import { assignToCatalog, setLotCommercialStatus } from "@/server/services/assig
 import { mergeLots } from "@/server/services/lot-members";
 import { updateLot } from "@/server/services/lots";
 import { lotPriceHistory, setStartingPrice } from "@/server/services/lot-pricing";
+import { unlockPublishedLot } from "@/server/services/publish-lock";
+import { hashPassword } from "@/server/auth/password";
 import { israelToday } from "@/server/services/consignor-sale-state";
 import { approveReview } from "@/server/services/item-review";
 import { acceptInvite, updateUser } from "@/server/services/users";
@@ -307,36 +309,6 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
 
   /* ───────────── books that were already approved ───────────── */
 
-  it("an approved book: the first real edit by the consignor returns it to review at once (official text untouched); the decision never approves it again", async () => {
-    const item = await book(mine);
-    await approveReview(ctx.admin, item.id, { detailsVersion: await version(item.id) });
-    const approved = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    expect(approved.reviewStatus).toBe("APPROVED");
-    const stamp0 = await consignorStamp(ctx.admin.organizationId, item.id);
-    // a save that changes nothing leaves the approval alone
-    const same = await saveDraft(portal, item.id, { headline: approved.catalogHeadline, description: approved.catalogDescription, revision: null, seen: await seenOf(item.id) });
-    expect(same.returnedToReview).toBe(false);
-    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).reviewStatus).toBe("APPROVED");
-    // the first real change: back to review, the official text and version stay
-    const changed = await saveDraft(portal, item.id, { headline: "תיקון לספר מאושר", description: approved.catalogDescription, revision: same.revision });
-    expect(changed.returnedToReview).toBe(true);
-    const mid = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    expect(mid).toMatchObject({ reviewStatus: "PENDING_REVIEW", catalogHeadline: approved.catalogHeadline, detailsVersion: approved.detailsVersion });
-    // everybody's shared poll sees it: the editors' stamp moved, the consignor's own page shows the state
-    expect(await consignorStamp(ctx.admin.organizationId, item.id)).not.toEqual(stamp0);
-    expect((await getMyBook(portal, item.id)).approval.approved).toBe(false);
-    const ev = await db.inventoryStatusEvent.findFirstOrThrow({ where: { inventoryItemId: item.id, dimension: "REVIEW" }, orderBy: { createdAt: "desc" } });
-    expect(ev).toMatchObject({ fromStatus: "APPROVED", toStatus: "PENDING_REVIEW", refType: "consignor_draft" });
-    expect(await db.auditLog.count({ where: { inventoryItemId: item.id, action: "item_review.invalidated" } })).toBe(1);
-    // the request and its decision: the text changes, the book stays in review until somebody approves it again
-    const { requestId } = await submitDraft(portal, item.id, { revision: changed.revision });
-    const r = await decide(approver, requestId, { expectedDetailsVersion: mid.detailsVersion, headline: { action: "approve" } });
-    expect(r.review).not.toBe("kept_approved");
-    const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
-    expect(after).toMatchObject({ reviewStatus: "IN_REVIEW", catalogHeadline: "תיקון לספר מאושר" });
-    expect(after.detailsVersion).toBe(mid.detailsVersion + 1);
-  });
-
   it("direct editing: the consignor's text goes straight into the book, an approved book returns to review, an editor sees who changed it, both can approve", async () => {
     const item = await book(mine);
     await approveReview(ctx.admin, item.id, { detailsVersion: await version(item.id) });
@@ -419,12 +391,58 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     expect(again.price).toBe("250.00");
   });
 
-  it("an approved book decided by an editor WITHOUT final approval: the text changes and the book stays in review (it was already returned to review by the draft; no bypass)", async () => {
+  it("a published catalog locks the staff too (text and price), until a manager's password opens one lot for one person", async () => {
+    const item = await book(mine);
+    const catalog = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `PL-${Date.now()}`, name: "קטלוג מפורסם" });
+    const lot = await assignToCatalog(ctx.editor, item.id, { catalogId: catalog.id });
+    await setStartingPrice(ctx.editor, lot.id, { price: "10" });
+    await db.catalog.update({ where: { id: catalog.id }, data: { publishedAt: new Date() } });
+    for (const who of [ctx.editor, ctx.admin]) {
+      await expect(setStartingPrice(who, lot.id, { price: "20" })).rejects.toThrow(/נעולים/);
+      await expect(updateItem(who, item.id, { catalogHeadline: "אסור" })).rejects.toThrow(/נעולים/);
+      await expect(updateItem(who, item.id, { author: "מחבר אחר" })).rejects.toThrow(/נעולים/);
+      await expect(updateLot(who, lot.id, { description: "אסור" })).rejects.toThrow(/נעולים/);
+      await expect(updateLot(who, lot.id, { title: "שם אחר" })).rejects.toThrow(/נעולים/);
+    }
+    // internal things stay open
+    await updateItem(ctx.editor, item.id, { internalNotes: "הערה פנימית" });
+    await expect(unlockPublishedLot(ctx.editor, lot.id, { approval: { email: ctx.admin.email, password: "wrong-password" } })).rejects.toThrow(/אימות המנהל נכשל/);
+    await db.user.update({ where: { id: ctx.admin.userId }, data: { passwordHash: await hashPassword("Admin-Pass-2026!") } });
+    await unlockPublishedLot(ctx.editor, lot.id, { approval: { email: (await db.user.findUniqueOrThrow({ where: { id: ctx.admin.userId } })).email, password: "Admin-Pass-2026!" } });
+    await setStartingPrice(ctx.editor, lot.id, { price: "20" });
+    await updateItem(ctx.editor, item.id, { catalogHeadline: "תיקון באישור מנהל" });
+    // for that person only, and only for half an hour
+    await expect(setStartingPrice(ctx.admin, lot.id, { price: "30" })).rejects.toThrow(/נעולים/);
+    await db.lot.update({ where: { id: lot.id }, data: { unlockedUntil: new Date(Date.now() - 1000) } });
+    await expect(setStartingPrice(ctx.editor, lot.id, { price: "30" })).rejects.toThrow(/נעולים/);
+  });
+
+  it("an approved book: the consignor's draft and request leave the approval alone; a final approver keeps it approved at the new version", async () => {
+    const item = await book(mine);
+    await approveReview(ctx.admin, item.id, { detailsVersion: await version(item.id) });
+    const approved = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(approved.reviewStatus).toBe("APPROVED");
+    const { requestId } = await draftAndSubmit(portal, item.id, { headline: "תיקון לספר מאושר" });
+    const mid = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(mid).toMatchObject({ reviewStatus: "APPROVED", approvedVersion: approved.approvedVersion, catalogHeadline: approved.catalogHeadline });
+    const r = await decide(approver, requestId, { expectedDetailsVersion: mid.detailsVersion, headline: { action: "approve" } });
+    expect(r.review).toBe("kept_approved");
+    const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(after).toMatchObject({ reviewStatus: "APPROVED", approvedVersion: after.detailsVersion, approvedById: approver.userId, catalogHeadline: "תיקון לספר מאושר" });
+    expect(after.detailsVersion).toBe(mid.detailsVersion + 1);
+    // the previous approval is on record
+    const ev = await db.inventoryStatusEvent.findFirstOrThrow({ where: { inventoryItemId: item.id, dimension: "REVIEW" }, orderBy: { createdAt: "desc" } });
+    expect(ev).toMatchObject({ fromStatus: "APPROVED", toStatus: "APPROVED", refType: "consignor_change", refId: requestId });
+    const reapproved = await db.auditLog.findFirstOrThrow({ where: { inventoryItemId: item.id, action: "item_review.reapproved" } });
+    expect(reapproved.data).toMatchObject({ previousApprovedVersion: approved.approvedVersion, previousApprovedById: ctx.admin.userId });
+  });
+
+  it("an approved book decided by an editor WITHOUT final approval: the text changes and the approval is withdrawn (no bypass)", async () => {
     const item = await book(mine);
     await approveReview(ctx.admin, item.id, { detailsVersion: await version(item.id) });
     const { requestId } = await draftAndSubmit(portal, item.id, { headline: "תיקון בלי מאשר סופי" });
     const r = await decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } });
-    expect(r.review).toBe("review_started");
+    expect(r.review).toBe("approval_withdrawn");
     const after = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
     expect(after.reviewStatus).toBe("IN_REVIEW");
     expect(after.approvedVersion).toBeNull();

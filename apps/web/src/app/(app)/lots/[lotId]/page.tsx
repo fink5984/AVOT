@@ -26,6 +26,7 @@ import { LotControls, LotDetails, LotMenu, LotNotes } from "./lot-client";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { LotDisplayPanel } from "./lot-display";
 import { LotPricePanel } from "@/components/lot-price-panel";
+import { publishLockOfLot } from "@/server/services/publish-lock";
 import { SalePanel } from "@/components/sales/sale-panel";
 import { locationInclude, locationLabel } from "@/server/services/location-label";
 import { ITEM_FORMAT_FIELDS, readTextFormat, segmentsFor } from "@/lib/rich-text";
@@ -80,7 +81,8 @@ export default async function LotPage({ params, searchParams }: { params: Promis
   ]);
 
   const unmet = progress.filter((p) => !p.satisfied).map((p) => t.category[p.category]);
-  const textLock = isAiBusy(lot.item.aiStatus) ? AI_TEXT_LOCK_MESSAGE : user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
+  const publishLock = await publishLockOfLot(user, lot.id);
+  const textLock = publishLock && !publishLock.open ? "הקטלוג פורסם לציבור: התוכן והמחיר נעולים. אפשר לפתוח לעריכה באישור מנהל (למעלה בעמוד)." : isAiBusy(lot.item.aiStatus) ? AI_TEXT_LOCK_MESSAGE : user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
   const canCapture = can(user.role, "photo.capture");
   const canEdit = can(user.role, "lot.edit");
   const initialCategory = PHOTO_CATEGORIES.includes(category as PhotoCategory) ? (category as PhotoCategory) : "ALL";
@@ -226,7 +228,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
 
         <div className="space-y-4">
           {canUser(user, "bidspirit.view") && <BidspiritLotPanel lotId={lot.id} stamp={`${lot.updatedAt.getTime()}-${lot.item.updatedAt.getTime()}`} />}
-          <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit")} ended={lot.assignmentStatus === "ENDED"} canSuggest={canUser(user, "valuation.view")} />
+          <LotPricePanel lotId={lot.id} price={lot.startingPrice?.toFixed(2) ?? null} version={lot.priceVersion} canEdit={can(user.role, "lot.price.edit") && !(publishLock && !publishLock.open)} ended={lot.assignmentStatus === "ENDED"} canSuggest={canUser(user, "valuation.view")} />
           <SalePanel user={user} itemId={lot.inventoryItemId} lotId={lot.id} lotNumber={lot.lotNumber} commercialStatus={lot.commercialStatus} lotEnded={lot.assignmentStatus === "ENDED"} />
           <LotDetails lot={formValue} catalogId={lot.catalogId} canEdit={canEdit} hideCatalogText />
           <LotNotes lotId={lot.id} initial={lot.internalNotes ?? ""} canEdit={canEdit} />

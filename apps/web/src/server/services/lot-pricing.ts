@@ -7,6 +7,7 @@ import { audit } from "../audit";
 import type { Principal, UserPrincipal } from "../auth/principal";
 import { assertHouse } from "../auth/houses";
 import { parseUsd } from "@/lib/money";
+import { assertLotNotPublished } from "./publish-lock";
 
 /*
  * The starting price (USD) belongs to the catalog LOT, never to the book in stock. null = not set (never 0).
@@ -63,6 +64,7 @@ export async function setStartingPrice(user: UserPrincipal, lotId: string, raw: 
   const head = await db.lot.findFirst({ where: { id: lotId, organizationId: user.organizationId }, include: { catalog: true } });
   if (!head) throw notFound("הפריט");
   assertHouse(user, head.catalog.auctionHouseId);
+  await assertLotNotPublished(user, lotId);
 
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Lot" WHERE id = ${lotId}::uuid FOR UPDATE`;

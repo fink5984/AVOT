@@ -35,7 +35,7 @@ const photoUrl = (id: string, kind: "thumb" | "preview", v: string) => `/api/por
  * content); it lives in its own narrow module and returns only a version and a date, never a book row.
  */
 export { approveBook, approveBookSchema, bookPrice, myPriceSchema, setMyPrice, finalizeBook, finalizeSchema, saveBookText, saveTextSchema } from "./consignor-self-approval";
-import { assertOpenForConsignor, bookPrice, returnToReview } from "./consignor-self-approval";
+import { assertOpenForConsignor, bookPrice } from "./consignor-self-approval";
 import { israelToday, saleDto, saleState } from "./consignor-sale-state";
 
 export type PortalBookState = "none" | "draft" | "submitted" | "in_review" | "approved" | "partially_approved" | "rejected";
@@ -233,7 +233,7 @@ export const saveDraftSchema = textInputSchema.extend({
   seen: z.object({ headline: z.string().nullable(), description: z.string().nullable(), format: z.array(z.any()).nullable() }).optional(),
 });
 
-/** Autosave of the draft. Never touches the official text, never creates a request (but an approved book returns to review). */
+/** Autosave of the draft. Never touches the official text or the approval, never creates a request. */
 export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.infer<typeof saveDraftSchema>) {
   const text = normalizeText(input);
   return db.$transaction(async (tx) => {
@@ -248,8 +248,7 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
         where: { id: draft.id },
         data: { headline: text.headline, description: text.description, format: formatJson(text.format) ?? Prisma.DbNull, revision: { increment: 1 }, updatedById: p.userId },
       });
-      const returned = item.reviewStatus === "APPROVED" && (await returnToReview(tx, p, item, officialOf(item), text));
-      return { revision: u.revision, updatedAt: u.updatedAt.toISOString(), returnedToReview: returned };
+      return { revision: u.revision, updatedAt: u.updatedAt.toISOString() };
     }
     if (input.revision !== null) throw new AppError("CONFLICT", "הטיוטה כבר נשלחה או בוטלה בינתיים. רעננו את הדף.", { code: "STALE_DRAFT" });
     // the first save starts the draft from the CURRENT official text, which must be the text the page showed
@@ -274,8 +273,7 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
         updatedById: p.userId,
       },
     });
-    const returned = item.reviewStatus === "APPROVED" && (await returnToReview(tx, p, item, official, text));
-    return { revision: created.revision, updatedAt: created.updatedAt.toISOString(), returnedToReview: returned };
+    return { revision: created.revision, updatedAt: created.updatedAt.toISOString() };
   });
 }
 
