@@ -42,7 +42,7 @@ function baseOf(rgba: Buffer, width: number, height: number, band: number): { x:
     }
   }
   if (bottom < 0) return null;
-  const rx = Math.max(4, (right - left) * 0.6);
+  const rx = Math.max(4, (right - left) * 0.52);
   return { x: (left + right) / 2, y: bottom - band * 0.3, rx, ry: Math.max(3, rx * 0.16) };
 }
 
@@ -129,7 +129,9 @@ export async function composeObject(img: Oriented, alpha: Uint8Array, processing
       for (let x = 0; x < cw; x++) {
         const i = y * cw + x;
         const d = base ? ((x - base.x) / base.rx) ** 2 + ((y - base.y) / base.ry) ** 2 : 9;
-        const shade = d < 6 ? 1 - SHADOW_STRENGTH * Math.exp(-1.2 * d) : 1;
+        // it fades out before the picture's edge, so the frame never cuts it into a straight line
+        const inside = Math.min(1, Math.min(x, y, cw - 1 - x, ch - 1 - y) / Math.max(1, pad));
+        const shade = d < 4 ? 1 - SHADOW_STRENGTH * inside * Math.exp(-2 * d) : 1;
         const a = rgba[i * 4 + 3]! / 255;
         flat[i * 3] = Math.round(rgba[i * 4]! * a + r * shade * (1 - a));
         flat[i * 3 + 1] = Math.round(rgba[i * 4 + 1]! * a + g * shade * (1 - a));

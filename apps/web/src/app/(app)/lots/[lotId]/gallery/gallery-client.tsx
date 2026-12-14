@@ -13,7 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { AlertTriangle, ArrowRightLeft, Camera, Check, CircleSlash, Columns2, Download, FolderInput, GripVertical, ImageOff, MoreHorizontal, Pencil, RotateCcw, RotateCw, Star, Trash2, Upload, X, Eraser, Scissors } from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, Camera, Check, CircleSlash, Columns2, Download, FolderInput, GripVertical, ImageOff, MoreHorizontal, Pencil, RotateCcw, RotateCw, Star, Trash2, Upload, X, Eraser, Scissors, Images } from "lucide-react";
 import { PHOTO_CATEGORIES, type PhotoCategory } from "@avot/shared";
 import { Button, ButtonLink, IconButton } from "@/components/ui/button";
 import { UploadBadge } from "@/components/ui/badge";
@@ -47,7 +47,7 @@ interface CategoryProgress {
 
 const IMPORT_ACCEPT = "image/jpeg,image/png,image/webp,image/tiff,.cr3,.cr2,.dng";
 
-const isCutting = (a: AssetDto) => a.processed?.settings?.method === "object" && (a.processed.state === "QUEUED" || a.processed.state === "PREVIEW_READY");
+const isCutting = (a: AssetDto) => a.processed?.settings?.method === "object" && !a.processed.held && (a.processed.state === "QUEUED" || a.processed.state === "PREVIEW_READY");
 
 function cropStyle(a: AssetDto): React.CSSProperties {
   const style: React.CSSProperties = {};
@@ -383,6 +383,11 @@ export function Gallery({
               {tab === "ALL" ? "הורדת הספר (ZIP)" : "הורדת הקטגוריה (ZIP)"}
             </Button>
           )}
+          {perms.capture && (
+            <ButtonLink href={`/capture/${lot.id}/upload`} size="sm" variant="secondary" icon={<Images />}>
+              תמונות חפצים
+            </ButtonLink>
+          )}
           {perms.capture && tab !== "ALL" && (
             <label className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-stone hover:text-ink">
               <FolderInput className="size-3.5" />
@@ -448,6 +453,11 @@ export function Gallery({
             {perms.capture && (
               <ButtonLink href={`/capture/${lot.id}${tab !== "ALL" ? `?category=${tab}` : ""}`} variant="capture" icon={<Camera />} className="mt-5">
                 {tab === "ALL" ? "התחלת צילום" : `צילום ${t.category[tab]}`}
+              </ButtonLink>
+            )}
+            {perms.capture && (
+              <ButtonLink href={`/capture/${lot.id}/upload`} variant="secondary" icon={<Images />} className="mt-5 ms-2">
+                תמונות חפצים
               </ButtonLink>
             )}
           </div>
@@ -679,6 +689,7 @@ function Tile({
           />
         </label>
 
+        {a.processed?.held && <span className="absolute bottom-2 end-2 rounded-full bg-paper/90 px-2 py-0.5 text-[11px] font-medium text-muted shadow-card">ממתינה לסיום פריט</span>}
         {isCutting(a) && <span className="absolute bottom-2 end-2 rounded-full bg-paper/90 px-2 py-0.5 text-[11px] font-medium text-ink shadow-card">חותך…</span>}
         {a.processed?.settings?.method === "object" && a.processed.state === "FAILED" && (
           <span className="absolute bottom-2 end-2 rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn">החיתוך נכשל</span>
@@ -722,7 +733,7 @@ function Tile({
                 ) : (
                   a.uploadStatus === "VERIFIED" &&
                   a.processingStatus === "DONE" && (
-                    <TileAction label="חיתוך כלי כסף / יודאיקה" onClick={onCut}>
+                    <TileAction label="הסרת רקע (חפץ)" onClick={onCut}>
                       <Scissors />
                     </TileAction>
                   )

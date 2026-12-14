@@ -2,9 +2,9 @@
 
 import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookUp, Camera, Gavel, Library, MapPin, MoreHorizontal, PackageOpen, Pencil, Printer, Tag, Trash2 } from "lucide-react";
+import { BookUp, Camera, Gavel, Images, Library, MapPin, MoreHorizontal, PackageOpen, Pencil, Printer, Tag, Trash2 } from "lucide-react";
 import type { CommercialStatus, PhysicalStatus } from "@avot/shared";
-import { IconButton, IconButtonLink } from "@/components/ui/button";
+import { ButtonLink, IconButton, IconButtonLink } from "@/components/ui/button";
 import { Menu, type MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
 import { AssignDialog } from "@/components/inventory/assign-dialog";
@@ -172,6 +172,11 @@ export function InventoryItemActions({ subject, perms, context }: { subject: Ite
           <IconButtonLink href={subject.captureHref ?? `/capture/${subject.id}`} label={`צילום ${subject.inventoryNumber}`} size={size}>
             <Camera className="text-accent" />
           </IconButtonLink>
+        )}
+        {perms.capture && context === "page" && (
+          <ButtonLink href={`/capture/${subject.id}/upload`} size="sm" variant="secondary" icon={<Images />}>
+            תמונות חפצים
+          </ButtonLink>
         )}
         {perms.label && (
           <IconButton label={`הדפסת תווית ${subject.inventoryNumber}`} size={size} onClick={() => void printLabel()}>

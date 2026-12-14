@@ -16,6 +16,8 @@ export interface ProcessedDto {
   warnings: string[];
   settings: ProcessingSettings | null;
   edits: ManualEdits | null;
+  /** an object photo waiting for "finish item" before it is cut */
+  held: boolean;
 }
 
 export interface AssetDto {
@@ -147,6 +149,7 @@ export function toAssetDto(a: AssetRow): AssetDto {
             warnings: result?.warnings ?? [],
             settings: proc?.settings ?? null,
             edits: proc?.edits ?? null,
+            held: !!proc?.held,
           },
     uploadStatus: a.files.length ? status : "PENDING",
     files: a.files.map((f) => ({ ...f, sizeBytes: Number(f.sizeBytes) })),

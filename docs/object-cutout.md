@@ -1,7 +1,8 @@
 # Cutting silver / Judaica photos
 
-Photos of items whose type is `JUDAICA` are cut from any backdrop by the BiRefNet model, in their own job (`CUTOUT`,
-one at a time). Books are unchanged (green screen). Nothing is redrawn: the item keeps the camera's pixels and
+Photos added on the object photos screen (`/capture/<id>/upload`, reached from the camera chooser or the item's photos)
+are cut from any backdrop by the BiRefNet model, in their own job (`CUTOUT`, one at a time), only after "finish item".
+The camera screen of books is unchanged (green screen). Nothing is redrawn: the item keeps the camera's pixels and
 proportions; only the backdrop, one equal brightness gain and a contact shadow are added. The original is never touched.
 
 ## Environment

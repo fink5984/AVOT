@@ -2,6 +2,9 @@ import "server-only";
 import sharp from "sharp";
 import { residualRotation, type PhotoProcessing } from "@avot/shared";
 import { db } from "../db";
+import type { UserPrincipal } from "../auth/principal";
+import { resolveItemTarget } from "./inventory";
+import { getLotForUser } from "./lots";
 import { log } from "../log";
 import { notFound } from "../errors";
 import { keys, storage } from "../storage";
@@ -10,7 +13,7 @@ import { exclusive, readOriented } from "./book-image";
 import { composeObject, photoAlpha } from "../cutout/compose";
 import { engineName, requestMask } from "../cutout/engine";
 import { storeCutout } from "../design/cutout";
-import { deriveImages, flattenColor, parseProcessing, processingFingerprint, type ProcessingResultInfo } from "./derivatives";
+import { deriveImages, enqueueFinalStage, flattenColor, parseProcessing, processingFingerprint, type ProcessingResultInfo } from "./derivatives";
 
 /** The model's mask for this photo at this rotation: computed once, measured, and kept. */
 async function maskFor(asset: { id: string; organizationId: string }, rotation: number, oriented: () => Promise<Buffer>): Promise<Buffer> {
@@ -34,6 +37,24 @@ async function maskFor(asset: { id: string; organizationId: string }, rotation: 
       .catch((e) => log.warn("cutout run not recorded", { assetId: asset.id, err: e }));
     throw err;
   }
+}
+
+/** "Finish item": every photo of the book that waits for it goes to the cutting queue. */
+export async function releaseHeldPhotos(user: UserPrincipal, targetId: string): Promise<{ released: number }> {
+  const target = await resolveItemTarget(user.organizationId, targetId);
+  if (!target) throw notFound("הספר");
+  if (target.lot) await getLotForUser(user, targetId);
+  const assets = await db.photoAsset.findMany({ where: { inventoryItemId: target.itemId, deletedAt: null, imageState: "QUEUED" }, select: { id: true, processing: true } });
+  let released = 0;
+  for (const a of assets) {
+    const processing = parseProcessing(a.processing);
+    if (!processing?.held) continue;
+    const { held: _held, ...next } = processing;
+    await db.photoAsset.update({ where: { id: a.id }, data: { processing: next as object, imageState: "PREVIEW_READY" } });
+    await enqueueFinalStage(user.organizationId, a.id);
+    released++;
+  }
+  return { released };
 }
 
 /** The stored mask of a photo, for the correction editor. */

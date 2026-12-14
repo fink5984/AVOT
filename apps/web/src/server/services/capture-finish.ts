@@ -6,6 +6,7 @@ import { audit } from "../audit";
 import { log } from "../log";
 import type { UserPrincipal } from "../auth/principal";
 import { changeStatus } from "./item-status";
+import { releaseHeldPhotos } from "./object-processing";
 import { resolveItemTarget } from "./inventory";
 import { getLotForUser } from "./lots";
 import { createPrintJobs } from "./printing";
@@ -31,6 +32,9 @@ export async function finishCapture(user: UserPrincipal, targetId: string, input
   // opened from a catalog: the caller must be allowed to see that house, exactly as before
   if (target.lot) await getLotForUser(user, targetId);
   const itemId = target.itemId;
+
+  // "finish item" from any screen also sends the object photos that wait for it to be cut
+  await releaseHeldPhotos(user, targetId);
 
   const changed = await db.$transaction((tx) => changeStatus(tx, user, itemId, "PHOTO", input.status, { refType: "capture-finish", refId: input.opId }));
   if (changed) await audit(user, { action: "inventory.capture_finished", entityType: "inventory", entityId: itemId, inventoryItemId: itemId, lotId: target.lot?.id ?? null, data: { status: input.status } });

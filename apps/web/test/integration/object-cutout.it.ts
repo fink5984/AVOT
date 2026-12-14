@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { DEFAULT_PROCESSING } from "@avot/shared";
 import { existsSync, readFileSync } from "node:fs";
 import sharp from "sharp";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -8,11 +9,12 @@ import { runJob } from "@/server/jobs/worker";
 import { keys, storage } from "@/server/storage";
 import { registerCapture, uploadFileContent } from "@/server/services/captures";
 import { reprocessAsset } from "@/server/services/book-processing";
+import { releaseHeldPhotos } from "@/server/services/object-processing";
 import { cutoutReport } from "@/server/services/cutout-report";
 import { createBook, hasDb, makeOrg } from "./helpers";
 
 /*
- * Silver / Judaica: a phone photo imported into a JUDAICA item is cut by the real model in its own job, measured, and
+ * Object photos (silver, Judaica): an upload from the object screen waits for "finish item", is then cut by the real model in its own job, measured, and
  * a brush correction is made without running the model again. Needs the model file (CUTOUT_MODEL_DIR or .data/models);
  * CUTOUT_IT_PHOTO may point at a real photo, otherwise a drawn one is used.
  */
@@ -30,7 +32,7 @@ describe.skipIf(!hasDb || !hasModel)("object cut-out (real database, real model)
     return sharp(Buffer.from(svg)).jpeg({ quality: 95 }).toBuffer();
   }
 
-  async function importPhoto(itemId: string) {
+  async function importPhoto(itemId: string, asObject = true) {
     const bytes = await photo();
     const meta = await sharp(bytes).metadata();
     const reg = await registerCapture(ctx.admin, {
@@ -38,6 +40,7 @@ describe.skipIf(!hasDb || !hasModel)("object cut-out (real database, real model)
       inventoryItemId: itemId,
       category: "COVER",
       source: "IMPORT",
+      processing: asObject ? { ...DEFAULT_PROCESSING, method: "object", rotation: 0, autoDeskew: false, marginPct: 5 } : undefined,
       capturedAt: new Date().toISOString(),
       files: [{ role: "PRIMARY", originalFilename: "a.jpg", mimeType: "image/jpeg", sizeBytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), width: meta.width, height: meta.height }],
     });
@@ -57,9 +60,17 @@ describe.skipIf(!hasDb || !hasModel)("object cut-out (real database, real model)
     throw new Error("the cut never finished");
   }
 
-  it("cuts an imported Judaica photo, records the run, and corrects it without the model", async () => {
-    const { item } = await createBook(ctx.editor, { title: "מחזיק בשמים", itemType: "JUDAICA" });
+  it("waits for finish item, then cuts, records the run, and corrects without the model", async () => {
+    const { item } = await createBook(ctx.editor, { title: "מחזיק בשמים" });
     const { assetId, width, height } = await importPhoto(item.id);
+
+    // uploaded and nothing else: no cutting before "finish item"
+    for (let i = 0; i < 40 && (await asset(assetId)).processingStatus !== "DONE"; i++) await new Promise((r) => setTimeout(r, 250));
+    expect((await asset(assetId)).imageState).toBe("QUEUED");
+    expect((await asset(assetId)).processing).toMatchObject({ held: true });
+    expect(await db.job.count({ where: { type: "CUTOUT", payload: { path: ["assetId"], equals: assetId } } })).toBe(0);
+    expect(await releaseHeldPhotos(ctx.admin, item.id)).toEqual({ released: 1 });
+    expect(await releaseHeldPhotos(ctx.admin, item.id)).toEqual({ released: 0 });
 
     const done = await runCutJobs(assetId);
     expect(done.imageState).toBe("DONE");
@@ -95,9 +106,9 @@ describe.skipIf(!hasDb || !hasModel)("object cut-out (real database, real model)
     expect(await db.cutoutRun.count({ where: { assetId } })).toBe(1);
   });
 
-  it("leaves an imported photo of a book as it was: never processed", async () => {
-    const { item } = await createBook(ctx.editor, { title: "ספר", itemType: "BOOK" });
-    const { assetId } = await importPhoto(item.id);
+  it("leaves an ordinary import as it was: never processed", async () => {
+    const { item } = await createBook(ctx.editor, { title: "ספר" });
+    const { assetId } = await importPhoto(item.id, false);
     expect((await asset(assetId)).processing).toBeNull();
   });
 });

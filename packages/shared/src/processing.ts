@@ -88,6 +88,8 @@ export type ManualEdits = z.infer<typeof manualEditsSchema>;
 export const photoProcessingSchema = z.object({
   settings: processingSettingsSchema,
   edits: manualEditsSchema.optional(),
+  /** an object photo waiting for "finish item": uploaded, not cut yet */
+  held: z.boolean().optional(),
 });
 export type PhotoProcessing = z.infer<typeof photoProcessingSchema>;
 

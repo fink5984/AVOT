@@ -216,7 +216,7 @@ export async function processAssetDerivatives(assetId: string): Promise<void> {
         processingStatus: "DONE",
         quality: quality as object,
         ...(isObject
-          ? { imageState: "PREVIEW_READY" as const }
+          ? { imageState: processing?.held ? ("QUEUED" as const) : ("PREVIEW_READY" as const) }
           : processing
           ? book
             ? { imageState: book.status === "NEEDS_REVIEW" ? "NEEDS_REVIEW" : "PREVIEW_READY", processingResult: resultInfo(book, processing) as object }
@@ -233,7 +233,7 @@ export async function processAssetDerivatives(assetId: string): Promise<void> {
       },
     });
     // the full-resolution pass runs in the background; the preview above is already usable
-    if (book || isObject) await enqueueFinalStage(asset.organizationId, asset.id);
+    if (book || (isObject && !processing?.held)) await enqueueFinalStage(asset.organizationId, asset.id);
   } catch (err) {
     log.warn("derivative processing failed", { assetId, err });
     await db.photoAsset.update({
