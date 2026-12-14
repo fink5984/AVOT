@@ -7,6 +7,7 @@ import { storage } from "../storage";
 import { runExportJob } from "../services/exports";
 import { processAssetDerivatives, enqueueFinalStage } from "../services/derivatives";
 import { finalizeProcessedAsset, markFinalFailed } from "../services/book-processing";
+import { wakeWaitingAnalysis } from "../services/object-processing";
 import { purgeExpiredTrash } from "../services/assets";
 import { resumeStalledDeletions, runDeleteCatalogsJob, runDeleteItemsJob } from "../services/deletion";
 import { recoverOrphanRuns, runAiAnalysisJob } from "../services/ai-analysis";
@@ -110,7 +111,12 @@ export async function runJob(job: Job) {
     if (retry) await retryJob(job, 30_000 * job.attempts, message);
     else await finishJob(job, "FAILED", message);
     if (!retry && job.type === "EXTERNAL_SYNC") await failRun((job.payload as { runId: string }).runId, "הסנכרון נקטע שוב ושוב").catch(() => undefined);
-    if (!retry && (job.type === "PROCESS_FINAL" || job.type === "CUTOUT")) await markFinalFailed((job.payload as { assetId: string }).assetId, message).catch(() => undefined);
+    if (!retry && (job.type === "PROCESS_FINAL" || job.type === "CUTOUT")) {
+      const { assetId } = job.payload as { assetId: string };
+      await markFinalFailed(assetId, message).catch(() => undefined);
+      const asset = await db.photoAsset.findUnique({ where: { id: assetId }, select: { inventoryItemId: true } }).catch(() => null);
+      if (asset) await wakeWaitingAnalysis(asset.inventoryItemId).catch(() => undefined);
+    }
   } finally {
     clearInterval(beat);
   }

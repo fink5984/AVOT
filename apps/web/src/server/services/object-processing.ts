@@ -2,6 +2,7 @@ import "server-only";
 import sharp from "sharp";
 import type { PhotoProcessing } from "@avot/shared";
 import { db } from "../db";
+import { kickQueue } from "../jobs/queue";
 import type { UserPrincipal } from "../auth/principal";
 import { resolveItemTarget } from "./inventory";
 import { getLotForUser } from "./lots";
@@ -37,6 +38,22 @@ async function maskFor(asset: { id: string; organizationId: string }, rotation: 
       .catch((e) => log.warn("cutout run not recorded", { assetId: asset.id, err: e }));
     throw err;
   }
+}
+
+/** photos of the item still on their way to being cut (waiting in the queue or being cut now) */
+export async function cuttingPending(itemId: string): Promise<number> {
+  const rows = await db.photoAsset.findMany({ where: { inventoryItemId: itemId, deletedAt: null, imageState: { in: ["QUEUED", "PREVIEW_READY"] } }, select: { processing: true } });
+  return rows.filter((r) => {
+    const p = parseProcessing(r.processing);
+    return p?.settings.method === "object" && !p.held;
+  }).length;
+}
+
+/** The last cut of an item is over (done or given up): an analysis that waits for it starts now, not at its next look. */
+export async function wakeWaitingAnalysis(itemId: string): Promise<void> {
+  if (await cuttingPending(itemId)) return;
+  const woken = await db.job.updateMany({ where: { type: "AI_ANALYZE", status: "QUEUED", payload: { path: ["itemId"], equals: itemId } }, data: { runAfter: new Date() } });
+  if (woken.count) kickQueue();
 }
 
 /** "Finish item": every photo of the book that waits for it goes to the cutting queue. */
@@ -111,6 +128,7 @@ export async function finalizeObjectAsset(assetId: string, original: Buffer, pro
   });
   if (!made) {
     await db.photoAsset.update({ where: { id: assetId }, data: { imageState: "NEEDS_REVIEW", processingResult: result("NEEDS_REVIEW", asset.width ?? 0, asset.height ?? 0) as object } });
+    await wakeWaitingAnalysis(asset.inventoryItemId);
     return;
   }
 
@@ -137,4 +155,5 @@ export async function finalizeObjectAsset(assetId: string, original: Buffer, pro
       processingResult: result("DONE", made.width, made.height) as object,
     },
   });
+  await wakeWaitingAnalysis(asset.inventoryItemId);
 }

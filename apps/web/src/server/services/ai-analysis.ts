@@ -1,3 +1,4 @@
+import { cuttingPending } from "./object-processing";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -77,8 +78,8 @@ export class AiRunFailed extends Error {
  * queue and is looked at again. The worker (and the inline runner) re-queue the job after `retryAfterMs`.
  */
 export class AiDeferred extends JobDeferred {
-  constructor(retryAfterMs: number) {
-    super(retryAfterMs, "הניתוח ממתין לסיום העלאת ועיבוד התמונות");
+  constructor(retryAfterMs: number, reason = "הניתוח ממתין לסיום העלאת ועיבוד התמונות") {
+    super(retryAfterMs, reason);
   }
 }
 
@@ -86,6 +87,10 @@ export { RunContext };
 /** an automatic run that waited this long for its photos is closed as failed (a person can start it by hand) */
 const AUTO_WAIT_MAX_MS = 20 * 60 * 1000;
 const AUTO_RETRY_MS = 20_000;
+/** cutting object photos is one at a time for the whole system, so its queue can be long; the last cut wakes the run */
+const CUT_RETRY_MS = 60_000;
+const CUT_WAIT_MAX_MS = 6 * 60 * 60 * 1000;
+export const CUT_WAIT_REASON = "הניתוח יתחיל אחרי סיום חיתוך כל התמונות";
 const PENDING_CODES = ["UPLOADS_PENDING", "PROCESSING_PENDING"];
 
 /* ───────────────────────── values ───────────────────────── */
@@ -481,7 +486,9 @@ export async function runAnalysis(analysisId: string, job: Job | null = null) {
     const autoRun = (run.input as { auto?: boolean } | null)?.auto === true;
     const gate = await photoReadiness(run.inventoryItemId, db, { ignoreSession: autoRun });
     if (!gate.ready) {
-      if (autoRun && PENDING_CODES.includes(gate.code ?? "") && Date.now() - run.createdAt.getTime() < AUTO_WAIT_MAX_MS) {
+      const age = Date.now() - run.createdAt.getTime();
+      if (autoRun && gate.code === "PROCESSING_PENDING" && age < CUT_WAIT_MAX_MS && (await cuttingPending(run.inventoryItemId))) throw new AiDeferred(CUT_RETRY_MS, CUT_WAIT_REASON);
+      if (autoRun && PENDING_CODES.includes(gate.code ?? "") && age < AUTO_WAIT_MAX_MS) {
         // photos still uploading / processing: back to the queue, nothing sent, nothing charged
         throw new AiDeferred(AUTO_RETRY_MS);
       }
@@ -511,7 +518,7 @@ export async function runAnalysis(analysisId: string, job: Job | null = null) {
 }
 
 async function requeueRun(run: InventoryAnalysis, token: string, deferred: JobDeferred) {
-  const waiting = deferred instanceof AiDeferred ? "images" : /מכסת|429|מקבילית|דקה/.test(deferred.waitReason) ? "quota" : "retry";
+  const waiting = deferred.waitReason === CUT_WAIT_REASON ? "cutting" : deferred instanceof AiDeferred ? "images" : /מכסת|429|מקבילית|דקה/.test(deferred.waitReason) ? "quota" : "retry";
   const r = await db.inventoryAnalysis.updateMany({
     where: { id: run.id, lockToken: token },
     data: { status: "QUEUED", startedAt: null, progress: asJson({ stage: waiting, detail: deferred.waitReason, waitingUntil: new Date(Date.now() + deferred.retryAfterMs).toISOString(), at: new Date().toISOString() }) },

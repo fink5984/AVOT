@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_PROCESSING } from "@avot/shared";
+import { wakeWaitingAnalysis } from "@/server/services/object-processing";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
@@ -135,6 +137,29 @@ describe.skipIf(!hasDb)("AI analysis (real database, fake provider)", () => {
     for (const r of ["EDITOR", "PHOTOGRAPHER", "WAREHOUSE", "VIEWER"] as const) expect(can(r, "ai.reanalyze.approve")).toBe(false);
     expect(can("EDITOR", "item.review")).toBe(true);
     expect(can("PHOTOGRAPHER", "item.review")).toBe(false);
+  });
+
+  it("an automatic run waits for the object photos to be cut, however long, and the last cut wakes it", async () => {
+    const { item } = await createBook(ctx.photographer, { title: "מחזיק בשמים" });
+    const photo = await addPhoto(item.id, "EXTERIOR", 1);
+    await db.photoAsset.update({ where: { id: photo.id }, data: { imageState: "PREVIEW_READY", processing: { settings: { ...DEFAULT_PROCESSING, method: "object" } } } });
+    const r = await requestAnalysis(ctx.photographer, item.id, { requestKey: randomUUID() }, { auto: { trigger: "capture-finish" } });
+    // long after the ordinary wait for photos would have given up
+    await db.inventoryAnalysis.update({ where: { id: r.runId }, data: { createdAt: new Date(Date.now() - 60 * 60 * 1000) } });
+    await runAnalysis(r.runId).catch(() => undefined);
+    const waiting = await db.inventoryAnalysis.findUniqueOrThrow({ where: { id: r.runId } });
+    expect(waiting.status).toBe("QUEUED");
+    expect(waiting.progress).toMatchObject({ stage: "cutting" });
+    expect(fake.requests).toHaveLength(0);
+
+    const job = await db.job.findFirstOrThrow({ where: { type: "AI_ANALYZE", payload: { path: ["itemId"], equals: item.id } } });
+    await db.job.update({ where: { id: job.id }, data: { status: "QUEUED", runAfter: new Date(Date.now() + 3_600_000) } });
+    await db.photoAsset.update({ where: { id: photo.id }, data: { imageState: "DONE" } });
+    await wakeWaitingAnalysis(item.id);
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).runAfter.getTime()).toBeLessThanOrEqual(Date.now());
+    await db.job.update({ where: { id: job.id }, data: { status: "SUCCEEDED" } });
+    await runAnalysis(r.runId).catch(() => undefined);
+    expect((await db.inventoryAnalysis.findUniqueOrThrow({ where: { id: r.runId } })).status).toBe("COMPLETED");
   });
 
   it("first run: fields filled, catalog draft saved, NOT_STARTED → PENDING_REVIEW, cost and audit recorded", async () => {
