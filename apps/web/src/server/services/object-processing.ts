@@ -13,21 +13,16 @@ import { rasterizeStrokes } from "@/lib/imaging/segment";
 import { exclusive, readOriented } from "./book-image";
 import { composeObject, photoAlpha } from "../cutout/compose";
 import { engineName, requestMask } from "../cutout/engine";
+import { openHoles, type Picture } from "../cutout/holes";
 import { storeCutout } from "../design/cutout";
 import { deriveImages, enqueueFinalStage, flattenColor, parseProcessing, processingFingerprint, type ProcessingResultInfo } from "./derivatives";
 
-/** The model's mask for this photo at this rotation: computed once, measured, and kept. */
-async function maskFor(asset: { id: string; organizationId: string }, rotation: number, oriented: () => Promise<Buffer>): Promise<Buffer> {
-  const store = storage();
-  const key = keys.objectMask(asset.organizationId, asset.id, rotation);
-  const kept = await store.getBuffer(key).catch(() => null);
-  if (kept) return kept;
-  const picture = await oriented();
+/** One run of the model, measured: every run counts in the cost report, a close look too. */
+async function measuredRun(asset: { id: string; organizationId: string }, picture: Buffer): Promise<Buffer> {
   const started = Date.now();
   const run = { organizationId: asset.organizationId, assetId: asset.id };
   try {
     const { mask, metrics, engine } = await requestMask(picture);
-    await store.putBuffer(key, mask, "image/png");
     await db.cutoutRun.create({ data: { ...run, engine, ok: true, ms: metrics.ms, cpuMs: metrics.cpuMs, peakMb: metrics.peakMb } });
     return mask;
   } catch (err) {
@@ -38,6 +33,27 @@ async function maskFor(asset: { id: string; organizationId: string }, rotation: 
       .catch((e) => log.warn("cutout run not recorded", { assetId: asset.id, err: e }));
     throw err;
   }
+}
+
+/** The mask of this photo at this rotation: computed once (the whole picture, then close looks at openings) and kept. */
+async function maskFor(asset: { id: string; organizationId: string }, rotation: number, oriented: () => Promise<Picture>): Promise<Buffer> {
+  const store = storage();
+  const key = keys.objectMask(asset.organizationId, asset.id, rotation);
+  const kept = await store.getBuffer(key).catch(() => null);
+  if (kept) return kept;
+  const picture = await oriented();
+  const jpeg = await sharp(Buffer.from(picture.data.buffer, picture.data.byteOffset, picture.data.length), { raw: { width: picture.width, height: picture.height, channels: 3 } })
+    .jpeg({ quality: 95 })
+    .toBuffer();
+  let mask = await measuredRun(asset, jpeg);
+  try {
+    mask = (await openHoles(picture, mask, (crop) => measuredRun(asset, crop))).mask;
+  } catch (err) {
+    // the first mask is still good; a person can correct it
+    log.warn("close look failed", { assetId: asset.id, err });
+  }
+  await store.putBuffer(key, mask, "image/png");
+  return mask;
 }
 
 /** photos of the item still on their way to being cut (waiting in the queue or being cut now) */
@@ -93,13 +109,8 @@ export async function finalizeObjectAsset(assetId: string, original: Buffer, pro
   // books' camera profile, the rotation here is NOT against the sensor frame: that laid upright phone photos on their side
   const residual = s.rotation;
 
-  // the model sees a small copy of the oriented picture
-  const mask = await maskFor(asset, s.rotation, async () => {
-    const r = await readOriented(original, 2048, residual);
-    return sharp(Buffer.from(r.data.buffer, r.data.byteOffset, r.data.length), { raw: { width: r.width, height: r.height, channels: 3 } })
-      .jpeg({ quality: 95 })
-      .toBuffer();
-  });
+  // the model sees a smaller copy of the oriented picture
+  const mask = await maskFor(asset, s.rotation, () => readOriented(original, 2048, residual));
 
   const made = await exclusive(async () => {
     const full = await readOriented(original, null, residual);
