@@ -20,7 +20,7 @@ import { runLotCoverJob } from "../services/lot-cover";
 import { resolvePipelineSettings } from "../ai/pipeline-settings";
 import { failRun, processRun, recoverSyncRuns } from "../bidspirit/sync";
 import { AUTO_INTERVAL_MS, pokeAutoSync, retryLater, sweepAutoSync } from "../bidspirit/auto";
-import { PUBLICATION_INTERVAL_MS, refreshPublication } from "../bidspirit/publication";
+import { refreshPublication } from "../bidspirit/publication";
 import { concurrencyFromEnv, LANES, laneOf, maxAttempts, MAX_SYNC_DEFERRALS, type Concurrency, type Lane } from "./lanes";
 import { claimLane, deferJob, enqueueJob, finishJob, heartbeatJob, HEARTBEAT_MS, JobDeferred, LeaseLost, onEnqueue, recoverStaleJobs, retryJob, WORKER_ID } from "./queue";
 
@@ -229,9 +229,10 @@ export function startJobWorker() {
   setInterval(() => void tick(), POLL_MS).unref();
   setInterval(() => void recoverStaleJobs().catch((err) => log.error("job recovery failed", { err })), RECOVER_MS).unref();
   setInterval(maintenance, MAINTENANCE_MS).unref();
-  const publication = () => void refreshPublication().catch((err) => log.error("bidspirit publication check failed", { err }));
-  setInterval(publication, PUBLICATION_INTERVAL_MS).unref();
-  setTimeout(publication, 20_000).unref();
+  // the hourly safety look: which catalogs were published (one request per connection), and what waits to be sent
+  const publication = () => void refreshPublication().catch((err) => log.error("bidspirit publication look failed", { err }));
+  setInterval(publication, AUTO_INTERVAL_MS).unref();
+  setTimeout(publication, 30_000).unref();
   setInterval(() => void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err })), AUTO_INTERVAL_MS).unref();
   setTimeout(maintenance, 15_000).unref();
   // whatever waited while the server was down or being replaced goes now, not in an hour

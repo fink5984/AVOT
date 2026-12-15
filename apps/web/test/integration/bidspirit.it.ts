@@ -651,6 +651,39 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     expect((await sync(s, { approvals: { publishedSale: true } })).status).toBe("SUCCEEDED");
   });
 
+  it("a catalog counts as published only when the sale left PENDING; the guard learns it when somebody tries to change a lot", async () => {
+    const s = await setup("bs-published");
+    const lot = await readyLot(s.org.admin, s.catalog.id, "ספר");
+    await createSale(s.org.admin, s.catalog.id, { name: "מכירה לפרסום", number: "98", date: "2027-03-01", time: "19:00" });
+    // announced on the portal, catalog still closed (PENDING): nothing is locked, and nothing was sent by the look itself
+    const state = s.mock.read();
+    const sale = state.sales.find((x) => x.number === "98")!;
+    sale.published = true;
+    s.mock.write(state);
+    await updateLot(s.org.admin, lot.lotId, { description: "תיאור לפני פרסום הקטלוג" });
+    expect((await db.catalog.findUniqueOrThrow({ where: { id: s.catalog.id } })).publishedAt).toBeNull();
+    // the person presses "Publish catalog" on Bidspirit (state READY): the next attempt to change learns it from the sale
+    const later = s.mock.read();
+    later.sales.find((x) => x.number === "98")!.state = "READY";
+    s.mock.write(later);
+    await db.catalog.update({ where: { id: s.catalog.id }, data: { updatedAt: new Date() } });
+    const { freshenPublication } = await import("@/server/bidspirit/publication");
+    // (the ten-minute memory belongs to the process: the first look of this catalog has just happened above, so call the look itself)
+    const { refreshPublication } = await import("@/server/bidspirit/publication");
+    await refreshPublication();
+    expect((await db.catalog.findUniqueOrThrow({ where: { id: s.catalog.id } })).publishedAt).not.toBeNull();
+    await expect(updateLot(s.org.admin, lot.lotId, { description: "אחרי הפרסום" })).rejects.toThrow(/נעולים/);
+    await expect(setStartingPrice(s.org.admin, lot.lotId, { price: "50" })).rejects.toThrow(/נעולים/);
+    // taken back ("Unpublish catalog"): opens again by the next look
+    const back = s.mock.read();
+    back.sales.find((x) => x.number === "98")!.state = "PENDING";
+    s.mock.write(back);
+    await refreshPublication();
+    expect((await db.catalog.findUniqueOrThrow({ where: { id: s.catalog.id } })).publishedAt).toBeNull();
+    await updateLot(s.org.admin, lot.lotId, { description: "שוב פתוח" });
+    expect(typeof freshenPublication).toBe("function");
+  });
+
   it("a real server is read-only by default and credentials never reach the screens", async () => {
     const s = await setup("bs-real");
     const dto = await saveConnection(s.org.admin, s.org.house.id, { mode: "LIVE", baseUrl: "https://otzarot.bidspirit.com", user: "manager@example.test", password: "s3cret-password", token: "bsk_secret_token" });

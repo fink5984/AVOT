@@ -107,8 +107,13 @@ async function activeAccount(p: PortalPrincipal) {
 }
 
 /** From the sale day (and once sold) nothing of the book is the consignor's to change (consignor-sale-state.ts). */
-export async function assertOpenForConsignor(p: PortalPrincipal, item: { id: string; commercialStatus: string }, tx: Tx = db) {
-  const s = await saleState(p.organizationId, item, tx);
+export async function assertOpenForConsignor(p: PortalPrincipal, item: { id: string; commercialStatus: string }, tx?: Tx) {
+  if (!tx) {
+    // outside a transaction: a catalog published a moment ago is learned from Bidspirit first (at most once in ten minutes)
+    const m = await db.lotMember.findFirst({ where: { inventoryItemId: item.id, organizationId: p.organizationId, isActive: true, removedAt: null }, select: { lot: { select: { catalogId: true } } } });
+    if (m) await (await import("../bidspirit/publication")).freshenPublication(m.lot.catalogId);
+  }
+  const s = await saleState(p.organizationId, item, tx ?? db);
   if (s.locked) throw new AppError("CONFLICT", SALE_LOCK_MESSAGE[s.kind]!, { code: "SALE_LOCKED" });
 }
 

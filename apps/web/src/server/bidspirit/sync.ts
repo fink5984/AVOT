@@ -223,7 +223,7 @@ export async function queueRun(target: RunTarget, input: z.infer<typeof startSch
   if (!remote) throw new AppError("CONFLICT", `מכירה ${link.externalId} לא נמצאה בביטספיריט`);
   if (remote.currency && remote.currency.toUpperCase() !== AVOT_CURRENCY) throw new AppError("CONFLICT", `המכירה מוגדרת במטבע ${remote.currency}, ומחירי אבות בדולר`);
   if (!remote.currency && link.currency !== AVOT_CURRENCY) throw new AppError("CONFLICT", "מטבע המכירה אינו ידוע");
-  await recordPublication(catalog.id, remote.published);
+  await recordPublication(catalog.id, remote.catalogPublished);
   const published = remote.published === true || (remote.published === null && connection.mode === "LIVE");
   if (published && !approvals.publishedSale) {
     throw new AppError("CONFIRMATION_REQUIRED", remote.published ? "המכירה כבר מפורסמת לציבור. כל שינוי ייראה מיד לקונים." : "לא ניתן לדעת אם המכירה מפורסמת לציבור.", { code: "PUBLISHED_SALE" });

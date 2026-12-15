@@ -38,6 +38,12 @@ export interface RemoteSale {
   /** null = the answer did not say */
   published: boolean | null;
   state: string | null;
+  /**
+   * The CATALOG is published: the admin console's "Publish catalog" button moves the sale from PENDING to READY (and onward to
+   * LIVE / ENDED). "published" above is only the announcement on the portal, which is on while the catalog is still closed.
+   * null = the answer did not say.
+   */
+  catalogPublished: boolean | null;
   date: string | null;
 }
 

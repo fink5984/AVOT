@@ -51,6 +51,7 @@ export function parseSale(raw: unknown): RemoteSale | null {
     name: text(raw.name) ?? text(raw.mainLangName),
     currency: currency ? currencyCode(currency) : null,
     published,
+    catalogPublished: state === null ? null : state !== "PENDING",
     state,
     date: text(raw.date) ?? (day ? (text(day.startDate) ?? text(day.date)) : null),
   };

@@ -42,13 +42,26 @@ export async function publishLockOfBook(user: Who, itemId: string, tx: Tx = db) 
 
 const refuse = () => new AppError("FORBIDDEN", PUBLISH_LOCK_MESSAGE, { code: "PUBLISHED_LOCKED" });
 
-export async function assertLotNotPublished(user: Who, lotId: string, tx: Tx = db) {
-  const l = await publishLockOfLot(user, lotId, tx);
+/** Before a change is allowed: if the catalog is linked and not known to be published, the sale is read (at most once in ten minutes). Not inside a transaction. */
+async function freshen(orgId: string, lotId: string) {
+  const lot = await db.lot.findFirst({ where: { id: lotId, organizationId: orgId }, select: { catalogId: true } });
+  if (!lot) return;
+  const { freshenPublication } = await import("../bidspirit/publication");
+  await freshenPublication(lot.catalogId);
+}
+
+export async function assertLotNotPublished(user: Who, lotId: string, tx?: Tx) {
+  if (!tx) await freshen(user.organizationId, lotId);
+  const l = await publishLockOfLot(user, lotId, tx ?? db);
   if (l && !l.open) throw refuse();
 }
 
-export async function assertBookNotPublished(user: Who, itemId: string, tx: Tx = db) {
-  const l = await publishLockOfBook(user, itemId, tx);
+export async function assertBookNotPublished(user: Who, itemId: string, tx?: Tx) {
+  if (!tx) {
+    const m = await db.lotMember.findFirst({ where: { inventoryItemId: itemId, organizationId: user.organizationId, isActive: true, removedAt: null }, select: { lotId: true } });
+    if (m) await freshen(user.organizationId, m.lotId);
+  }
+  const l = await publishLockOfBook(user, itemId, tx ?? db);
   if (l && !l.open) throw refuse();
 }
 

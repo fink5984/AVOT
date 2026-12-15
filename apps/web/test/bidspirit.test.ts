@@ -276,6 +276,11 @@ describe("bidspirit client", () => {
     expect(sale("PENDING", false)).toMatchObject({ number: "7", name: "ניסוי", published: false, date: "2026-07-30" });
     expect(sale("PENDING", true).published).toBe(true);
     expect(sale("ARCHIVED", false).published).toBe(true);
+    // the CATALOG is published only when the "Publish catalog" button moved the sale out of PENDING (an announced sale is still PENDING)
+    expect(sale("PENDING", true).catalogPublished).toBe(false);
+    expect(sale("READY", true).catalogPublished).toBe(true);
+    expect(sale("ENDED", true).catalogPublished).toBe(true);
+    expect(parseSale({ id: 1, publishedToPortal: true })!.catalogPublished).toBeNull();
   });
 
   it("moves an item with the platform's own move, and refuses two items with one number", async () => {
