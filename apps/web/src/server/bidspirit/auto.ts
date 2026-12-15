@@ -14,7 +14,7 @@ import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
 import { evaluate, storageIssues } from "./readiness";
 import { catalogContext } from "./sales";
-import { ACTIVE_RUN, currentLots, goneLots, isPending, publishedCoverLots, queueRun, waitingForCombined } from "./sync";
+import { ACTIVE_RUN, currentLots, goneLots, isPending, LIGHT_ROW, queueRun, sentFactsOf, waitingForCombined } from "./sync";
 
 /*
  * Automatic synchronization. The server looks at every catalog that has it switched on and starts an ordinary run for
@@ -54,7 +54,7 @@ export function autoPaused(connection: PlatformConnection, catalog: Pick<Catalog
   return STOPPED_CONNECTION[connection.status] ?? writeBlockers(connection)[0] ?? null;
 }
 
-async function failedTooOften(row: ExternalLot, hash: string): Promise<boolean> {
+async function failedTooOften(row: Pick<ExternalLot, "id" | "status">, hash: string): Promise<boolean> {
   if (row.status !== "ERROR" && row.status !== "CONFLICT") return false;
   const items = await db.syncRunItem.findMany({ where: { externalLotId: row.id, status: { in: ["FAILED", "CONFLICT"] } }, orderBy: { finishedAt: "desc" }, take: MAX_FAILURES, select: { payload: true, action: true, finishedAt: true } });
   const same = items.filter((i) => i.action !== "HIDE" && payloadHash(i.payload as unknown as LotPayload) === hash);
@@ -103,11 +103,12 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     return null;
   }
 
-  const rows = await db.externalLot.findMany({ where: { saleId: sale.id } });
+  // without the four large columns: this look comes every hour for every sale, and asks only what is pending
+  const rows = await db.externalLot.findMany({ where: { saleId: sale.id }, omit: LIGHT_ROW });
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
   const all = await currentLots(connection, sale, sale.organizationId, catalog.id);
   const pending = all.filter((l) => isPending(rowOf.get(l.source.lotId), l.hash));
-  const blocked = new Set((await evaluate(pending, all, { publishedCover: publishedCoverLots(rows) })).filter((i) => i.blocking).map((i) => i.lotId));
+  const blocked = new Set((await evaluate(pending, all, { publishedCover: (await sentFactsOf(sale.id)).cover })).filter((i) => i.blocking).map((i) => i.lotId));
   // the files are looked up only for lots that would otherwise go: a catalog being prepared has hundreds of pictures
   for (const i of await storageIssues(pending.filter((l) => !blocked.has(l.source.lotId)))) blocked.add(i.lotId);
   const ready: string[] = [];
@@ -124,12 +125,14 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
     : [];
   const hideNow = hide.filter((r) => !waiting.some((w) => w.externalLotId === r.id));
   if (!ready.length && !hideNow.length) return null;
+  // only the few lots to hide are read in full (what each was sent as is needed to hide it)
+  const hideFull = hideNow.length ? await db.externalLot.findMany({ where: { id: { in: hideNow.map((r) => r.id) } } }) : [];
   if ((heldBack.get(sale.id) ?? 0) > Date.now()) return null;
 
   // given in advance by switching automatic synchronization on; a lot that AVOT did not create is still never taken over
   const approvals: Approvals = { removeImages: !writeBlockers(connection, ["removeImage"]).length, overwriteRemote: true, publishedSale: true };
   try {
-    const run = await queueRun({ organizationId: sale.organizationId, userId: sale.autoSyncById, catalog, connection, link: sale }, { kind: "CHANGES", approvals }, approvals, { lotIds: ready, hide: hideNow });
+    const run = await queueRun({ organizationId: sale.organizationId, userId: sale.autoSyncById, catalog, connection, link: sale }, { kind: "CHANGES", approvals }, approvals, { lotIds: ready, hide: hideFull });
     return run.runId;
   } catch (err) {
     if (err instanceof PlatformError) await noteConnectionError(connection.id, err);

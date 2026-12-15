@@ -93,7 +93,11 @@ export async function currentLots(connection: PlatformConnection | null, sale: E
  * Uploaded items that were combined into a lot of this catalog that cannot go up yet (not approved, its cover still being
  * made...). They stay as they are until it can, so the sale never shows less than was approved.
  */
-export async function waitingForCombined(catalogId: string, rows: ExternalLot[], loaded: LoadedLot[], load: (lotIds: string[]) => Promise<LoadedLot[]>): Promise<ExternalLot[]> {
+/** a row without its four large columns (what the lot was sent as, the platform's copy, the check): what the hourly look and the status line read */
+export type LightExternalLot = Omit<ExternalLot, "originalSnapshot" | "syncedSnapshot" | "remoteBaseline" | "verification">;
+export const LIGHT_ROW = { originalSnapshot: true, syncedSnapshot: true, remoteBaseline: true, verification: true } as const;
+
+export async function waitingForCombined<R extends LightExternalLot>(catalogId: string, rows: R[], loaded: LoadedLot[], load: (lotIds: string[]) => Promise<LoadedLot[]>): Promise<R[]> {
   const uploaded = rows.filter((r) => r.externalId && !r.hiddenAt);
   if (!uploaded.length) return [];
   const absorbed = await db.lot.findMany({ where: { id: { in: uploaded.map((r) => r.lotId) }, mergedIntoLotId: { not: null } }, select: { id: true, mergedIntoLotId: true } });
@@ -109,16 +113,24 @@ export async function waitingForCombined(catalogId: string, rows: ExternalLot[],
   return uploaded.filter((r) => waiting.has(r.lotId));
 }
 
+/** which lots were sent, and which of them were sent with a designed cover: answered by the database, so the large copies are not read */
+export async function sentFactsOf(saleId: string) {
+  const rows = await db.$queryRaw<{ lotId: string; sent: boolean; cover: boolean }[]>`
+    SELECT "lotId", ("syncedSnapshot" IS NOT NULL) AS sent, COALESCE(("syncedSnapshot"->'images') @> '[{"kind":"cover"}]'::jsonb, false) AS cover
+    FROM "ExternalLot" WHERE "saleId" = ${saleId}::uuid`;
+  return { sent: new Set(rows.filter((r) => r.sent).map((r) => r.lotId)), cover: new Set(rows.filter((r) => r.cover).map((r) => r.lotId)) };
+}
+
 export const publishedCoverLots = (rows: ExternalLot[]) => new Set(rows.filter((r) => (r.syncedSnapshot as LotPayload | null)?.images.some((i) => i.kind === "cover")).map((r) => r.lotId));
 
 /** Is anything different from what was last verified on the platform? */
-export const isPending = (row: ExternalLot | undefined, hash: string) => !row || !!row.hiddenAt || row.status !== "SYNCED" || row.syncedHash !== hash;
+export const isPending = (row: LightExternalLot | undefined, hash: string) => !row || !!row.hiddenAt || row.status !== "SYNCED" || row.syncedHash !== hash;
 
 /**
  * Uploaded items whose lot was removed, moved to another catalog or merged away. A lot that ended because it was sold,
  * or not sold and its books went nowhere, is the result of the sale, not a removal, and stays.
  */
-export async function goneLots(saleId: string, catalogId: string, rows: ExternalLot[], canDelete = true): Promise<ExternalLot[]> {
+export async function goneLots<R extends LightExternalLot>(saleId: string, catalogId: string, rows: R[], canDelete = true): Promise<R[]> {
   const uploaded = rows.filter((r) => r.saleId === saleId && r.externalId);
   if (!uploaded.length) return [];
   const lots = await db.lot.findMany({ where: { id: { in: uploaded.map((r) => r.lotId) } }, select: { id: true, catalogId: true, assignmentStatus: true, commercialStatus: true, mergedIntoLotId: true } });

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
+import { onPersonBack, personIsHere } from "@/lib/active-polling";
 import { stageText, type StageProgress } from "@/lib/ai-stages";
 
 /*
@@ -41,7 +42,7 @@ const KIND_TEXT: Record<Kind, string> = {
 };
 
 const ACTIVE_POLL_MS = 3000;
-const IDLE_POLL_MS = 6000;
+const IDLE_POLL_MS = 12_000;
 
 export function AiActivity({ itemId, initial, currentUserId, bookLabel }: { itemId: string; initial: AiActivityState; currentUserId: string; /** a combined lot: which book the banner is about */ bookLabel?: string }) {
   const router = useRouter();
@@ -62,7 +63,7 @@ export function AiActivity({ itemId, initial, currentUserId, bookLabel }: { item
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      if (document.visibilityState === "visible") {
+      if (personIsHere()) {
         try {
           const s = await api<AiActivityState>(`/api/inventory/${itemId}/ai?lite=1`);
           if (stop) return;
@@ -108,10 +109,13 @@ export function AiActivity({ itemId, initial, currentUserId, bookLabel }: { item
       }
     };
     document.addEventListener("visibilitychange", onVisible);
+    // a page left alone is not asked about; the first touch afterwards asks at once
+    const stopBack = onPersonBack(onVisible);
     return () => {
       stop = true;
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      stopBack();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId]);

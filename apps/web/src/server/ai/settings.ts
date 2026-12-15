@@ -266,13 +266,27 @@ export async function getAiSettings(organizationId: string, version?: number | n
     if (!v) throw new AppError("INTERNAL", `גרסת ההגדרות ${version} של הרצה זו לא נמצאה`);
     return resolveSettings(fromRow(v), version);
   }
-  const row = await db.aiSettings.findUnique({ where: { organizationId } });
+  const row = await currentRow(organizationId);
   return resolveSettings(fromRow(row), row && row.version > 0 ? row.version : null);
+}
+
+/**
+ * The organization's current settings row (it holds long prompts, and nearly every request reads it): kept for a minute.
+ * A save here empties it at once; a save from another process is seen within the minute.
+ */
+const rowCache = new Map<string, { at: number; row: Awaited<ReturnType<typeof db.aiSettings.findUnique>> }>();
+const ROW_TTL_MS = 60_000;
+async function currentRow(organizationId: string) {
+  const hit = rowCache.get(organizationId);
+  if (hit && Date.now() - hit.at < ROW_TTL_MS) return hit.row;
+  const row = await db.aiSettings.findUnique({ where: { organizationId } });
+  rowCache.set(organizationId, { at: Date.now(), row });
+  return row;
 }
 
 /** The settings version a new run is started with (null = the built-in defaults). */
 export async function currentSettingsVersion(organizationId: string): Promise<number | null> {
-  const row = await db.aiSettings.findUnique({ where: { organizationId }, select: { version: true } });
+  const row = await currentRow(organizationId);
   return row && row.version > 0 ? row.version : null;
 }
 
@@ -299,7 +313,7 @@ export async function saveAiSettings(user: UserPrincipal, raw: unknown, opts: { 
     pipeline: input.pipeline ?? null,
   };
   validateSettings(values);
-  return db.$transaction(async (tx) => {
+  const saved = await db.$transaction(async (tx) => {
     const prev = await tx.aiSettings.findUnique({ where: { organizationId: user.organizationId } });
     const before = fromRow(prev);
     // a save that does not carry the AI 2.0 settings keeps them (the older parts of the screen do not know them)
@@ -329,6 +343,9 @@ export async function saveAiSettings(user: UserPrincipal, raw: unknown, opts: { 
     await audit(user, { action: "ai.settings_changed", entityType: "settings", entityId: user.organizationId, data: asJson({ version, changed, provider: values.provider, model: values.model, reasoning: values.reasoning, research: { enabled: values.researchEnabled, maxSources: values.researchMaxSources, timeoutSeconds: values.researchTimeoutSeconds, maxSearches: values.researchMaxSearches, maxCostUsd: values.researchMaxCostUsd, provider: values.researchProvider } }) }, tx);
     return { version, changed };
   });
+  // the next read sees what was saved
+  rowCache.delete(user.organizationId);
+  return saved;
 }
 
 /** Saves only the AI 2.0 settings (pipeline column) as a new version; everything else stays as it is. */

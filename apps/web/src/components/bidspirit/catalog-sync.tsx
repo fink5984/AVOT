@@ -17,6 +17,7 @@ import { CONNECTION_STATUS_LABEL, ITEM_STATUS_LABEL, RUN_KIND_LABEL, RUN_STATUS_
 import type { CatalogSyncOverview, LotSyncView, RunDetail, RunSummary } from "@/server/bidspirit/views";
 import { ConflictDialog, SyncStateBadge, useStartSync } from "./shared";
 import { SaleLinkPanel } from "./sale-link";
+import { pollWhileHere } from "@/lib/active-polling";
 
 type Tab = "readiness" | "lots" | "history";
 
@@ -38,12 +39,9 @@ export function CatalogSync({ initial, canManageConnection }: { initial: Catalog
   const auto = !!data.link?.autoSync;
   useEffect(() => {
     // with automatic synchronization a change made elsewhere appears here by itself
-    const every = working || onItsWay ? 3000 : auto ? 10_000 : 0;
+    const every = working || onItsWay ? 3000 : auto ? 30_000 : 0;
     if (!every) return;
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void refresh().catch(() => undefined);
-    }, every);
-    return () => clearInterval(timer);
+    return pollWhileHere(() => void refresh().catch(() => undefined), every);
   }, [working, onItsWay, auto, refresh]);
   useEffect(() => {
     const onFocus = () => void refresh().catch(() => undefined);

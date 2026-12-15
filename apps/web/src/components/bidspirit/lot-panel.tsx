@@ -9,6 +9,7 @@ import { fmt } from "@/i18n";
 import { ITEM_STATUS_LABEL } from "@/lib/bidspirit-labels";
 import type { LotSyncDetail } from "@/server/bidspirit/views";
 import { ConflictDialog, DiffTable, SyncStateBadge, useStartSync } from "./shared";
+import { pollWhileHere } from "@/lib/active-polling";
 
 /**
  * The lot's one synchronization status, what changed since it was sent, and a focused update. Shown only for lots of a
@@ -27,10 +28,8 @@ export function BidspiritLotPanel({ lotId, stamp }: { lotId: string; stamp: stri
     // a catalog that is not published anywhere is not asked again and again
     if (unlinked) return;
     // edits on this page are saved in place, so the status is re-read quietly
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, syncing ? 2000 : auto ? 4000 : 10_000);
-    return () => clearInterval(timer);
+    // (only while the person is here: a page left open all day does not ask thousands of times)
+    return pollWhileHere(() => void load(), syncing ? 3000 : auto ? 20_000 : 60_000);
   }, [load, stamp, syncing, unlinked, auto]);
 
   const sync = useStartSync(data?.catalogId ?? "", !!(data?.linked && data.perms.approve), () => void load());

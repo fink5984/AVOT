@@ -219,6 +219,9 @@ describe.skipIf(!hasDb)("bidspirit: first upload", () => {
     expect(remote[0]!.mainLangDesc).toContain("<br />שורה שנייה עם &quot;מירכאות&quot;");
     const overview = await catalogOverview(s.org.admin, s.catalog.id);
     expect(overview.counts).toMatchObject({ total: 3, synced: 3, failed: 0, changed: 0 });
+    // the light reading says the same when everything is up to date
+    const lightDone = await catalogOverview(s.org.admin, s.catalog.id, { light: true });
+    expect(lightDone.counts).toEqual(overview.counts);
     expect(overview.link!.firstSyncCompletedAt).not.toBeNull();
     expect(done.summary).toMatchObject({ avotLots: 3, remoteLots: 3, missingRemote: [], duplicateNumbers: [] });
   });
@@ -603,6 +606,10 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     await setLotApproval(s.org.admin, lots[0]!.id, { approve: true });
     await db.itemDesign.updateMany({ where: { lotId: lots[0]!.id }, data: { plainChosen: true } });
     const overview = await catalogOverview(s.org.admin, s.catalog.id);
+    // the light reading (the status line, polled often) says the same about every lot, without reading what each was sent as
+    const light = await catalogOverview(s.org.admin, s.catalog.id, { light: true });
+    expect(light.counts).toEqual(overview.counts);
+    expect(light.lots.map((l) => [l.lotId, l.state, l.syncedAt])).toEqual(overview.lots.map((l) => [l.lotId, l.state, l.syncedAt]));
     // the absorbed lot stays on the platform and is reported; nothing there is deleted
     expect(overview.removed.map((r) => r.number)).toEqual(["2"]);
     const run = await sync(s);

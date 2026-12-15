@@ -5,6 +5,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { RUN_STATUS_LABEL } from "@/lib/bidspirit-labels";
+import { pollWhileHere } from "@/lib/active-polling";
 import type { CatalogSyncOverview } from "@/server/bidspirit/views";
 
 /** One line on the catalog screen: where it is linked and how many lots are up to date. Loaded after the page. */
@@ -12,11 +13,11 @@ export function BidspiritStrip({ catalogId }: { catalogId: string }) {
   const [data, setData] = useState<CatalogSyncOverview | null>(null);
   const onItsWay = data?.lots.filter((l) => l.state === "SYNCING").length ?? 0;
   useEffect(() => {
-    const load = () => void api<CatalogSyncOverview>(`/api/catalogs/${catalogId}/bidspirit`).then(setData, () => undefined);
+    // the line needs the counts only: the light reading leaves out what every lot was sent as
+    const load = () => void api<CatalogSyncOverview>(`/api/catalogs/${catalogId}/bidspirit?light=1`).then(setData, () => undefined);
     load();
     if (!onItsWay) return;
-    const timer = setInterval(load, 4000);
-    return () => clearInterval(timer);
+    return pollWhileHere(load, 5000);
   }, [catalogId, onItsWay]);
   if (!data?.link) return null;
   const { counts, link, runs } = data;
