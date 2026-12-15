@@ -916,9 +916,12 @@ export async function editDesign(user: UserPrincipal, itemId: string, lotId: str
   }
   if (input.action === "plan") {
     const known = new Set((await designPictures(user.organizationId, subject.itemIds)).map((p) => p.ref));
-    const stored = input.plan.alternatives.flatMap((a) => a.images.map((i) => i.ref));
-    if ([...planRefs(input.plan), ...stored].some((r) => !known.has(r))) throw new AppError("VALIDATION", "העיצוב מפנה לתמונה שאינה שייכת לספר");
-    await db.itemDesign.update({ where: { id }, data: { plan: asJson(input.plan), planSource: "MANUAL", profile: input.plan.profile, plainChosen: false, ...changed } });
+    if (planRefs(input.plan).some((r) => !known.has(r))) throw new AppError("VALIDATION", "העיצוב מפנה לתמונה שאינה שייכת לספר");
+    // the other compositions kept beside the layout may still point at a photo that was deleted since (the object photos a
+    // person tried and removed): they lose that picture, or go entirely when nothing is left, and never stop the save
+    const alternatives = input.plan.alternatives.map((a) => ({ ...a, images: a.images.filter((i) => known.has(i.ref)) })).filter((a) => a.images.length > 0);
+    const plan = { ...input.plan, alternatives };
+    await db.itemDesign.update({ where: { id }, data: { plan: asJson(plan), planSource: "MANUAL", profile: plan.profile, plainChosen: false, ...changed } });
   } else if (input.action === "variation") {
     const pictures = await designPictures(user.organizationId, subject.itemIds);
     const current = planSchema.safeParse(design.plan);

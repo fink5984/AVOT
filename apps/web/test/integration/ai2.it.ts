@@ -563,6 +563,18 @@ describe.skipIf(!hasDb)("AI 2.0 pipeline", () => {
     const plan = { ...view.design!.plan!, images: [{ ...view.design!.plan!.images[0]!, ref: `a:${otherAsset}` }] };
     await expect(editDesign(ctx.editor, item.id, null, { action: "plan", plan })).rejects.toThrow(/אינה שייכת/);
 
+    // a composition kept beside the layout that points at a photo deleted since does not stop the save: it is dropped
+    const gone = await db.photoAsset.create({ data: { organizationId: ctx.org.id, inventoryItemId: item.id, category: "EXTERIOR", captureId: crypto.randomUUID(), source: "IMPORT", sequence: 9000, sortOrder: 9000, capturedAt: new Date(), deletedAt: new Date() } });
+    const own = view.design!.plan!;
+    const stale = { arrangement: "x", images: [{ ...own.images[0]!, ref: `a:${gone.id}` }] };
+    const mixed = { arrangement: "y", images: [{ ...own.images[0]!, ref: `a:${gone.id}` }, own.images[0]!] };
+    const saved = await editDesign(ctx.editor, item.id, null, { action: "plan", plan: { ...own, alternatives: [...own.alternatives, stale, mixed] } });
+    expect(saved.design!.plan!.alternatives).toHaveLength(own.alternatives.length + 1);
+    expect(saved.design!.plan!.alternatives.at(-1)).toMatchObject({ arrangement: "y" });
+    expect(saved.design!.plan!.alternatives.at(-1)!.images).toHaveLength(1);
+    // the others stay as they were, for the "another variation" below
+    await editDesign(ctx.editor, item.id, null, { action: "plan", plan: own });
+
     const copy = { ...view.design!.copy, hookHe: "נדיר ביותר!", badges: ["RARE" as const] };
     const edited = await editDesign(ctx.editor, item.id, null, { action: "copy", copy });
     // what a person writes by hand is shown as written (the person vouches for it), and remembered as theirs
