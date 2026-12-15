@@ -103,7 +103,7 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
         )}
       </div>
 
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-6">
           <Panel title="רכישות">
             <div className="flex flex-wrap gap-2 border-b border-rule px-4 py-3">
@@ -253,7 +253,7 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
           </Panel>
         </div>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <Panel title="פרטים">
             <dl className="space-y-2 px-4 py-3 text-[13.5px]">
               <Row k="אימייל" v={c.email} ltr />
@@ -261,10 +261,10 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
               <Row k="כתובות" v={c.addresses.map((a) => [a.label ? `${a.label}:` : null, a.name, a.line1, a.city, a.zip, a.country].filter(Boolean).join(" ")).join(" | ") || null} />
               <Row k="מזהים חיצוניים" v={c.identities.map((i) => `${i.system} ${i.kind === "BUYER_ID" ? "מזהה קונה" : "מספר מציע במכירה"}: ${i.externalId}`).join(" | ") || null} />
               {c.bidspirit.map((b) => (
-                <div key={b.bidspiritId} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
+                <div key={b.bidspiritId} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
                   <span className="text-muted">ביטספיריט</span>
                   <Badge tone={bsApproval(b.approval).tone}>{bsApproval(b.approval).label}</Badge>
-                  <span className="text-muted">
+                  <span className="min-w-0 break-words text-muted">
                     {[b.userNumber ? `מס׳ לקוח ${b.userNumber}` : null, b.joinedAt ? `הצטרף ${fmt.date(b.joinedAt)}` : null, b.origin ? `מקור: ${b.origin}` : null, `נמשך ${fmt.date(b.syncedAt)}`].filter(Boolean).join(" · ")}
                   </span>
                 </div>
@@ -280,9 +280,9 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
                 {Object.entries(b.details as Record<string, unknown>)
                   .filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && v.length === 0))
                   .map(([k, v]) => (
-                    <div key={k} className="flex gap-2">
-                      <dt className="w-44 shrink-0 text-muted" dir="ltr">{k}</dt>
-                      <dd className="min-w-0 flex-1 break-words">{typeof v === "object" ? <span dir="ltr" className="font-mono text-[11.5px]">{JSON.stringify(v)}</span> : String(v)}</dd>
+                    <div key={k} className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
+                      <dt className="break-all text-muted sm:w-44 sm:shrink-0" dir="ltr">{k}</dt>
+                      <dd className="min-w-0 flex-1 break-all">{typeof v === "object" ? <span dir="ltr" className="font-mono text-[11.5px]">{JSON.stringify(v)}</span> : String(v)}</dd>
                     </div>
                   ))}
               </dl>
@@ -311,8 +311,8 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
 
 function Row({ k, v, ltr }: { k: string; v: string | null | undefined; ltr?: boolean }) {
   return (
-    <div className="flex gap-3">
-      <dt className="w-28 shrink-0 text-muted">{k}</dt>
+    <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+      <dt className="text-muted sm:w-28 sm:shrink-0">{k}</dt>
       <dd className="min-w-0 flex-1 break-words" dir={ltr ? "ltr" : undefined}>
         <span className={ltr ? "block text-start" : undefined}>{v || "—"}</span>
       </dd>
