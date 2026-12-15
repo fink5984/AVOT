@@ -41,11 +41,11 @@ import { israelToday, saleDto, saleState } from "./consignor-sale-state";
 export type PortalBookState = "none" | "draft" | "submitted" | "in_review" | "approved" | "partially_approved" | "rejected";
 
 /** "הספרים שלי": the consignor's books, newest first, searchable by name / headline / inventory number. */
-export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: number }) {
+export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: number; /** only books that are in a catalog now */ inCatalog?: boolean; /** rows a page: a list shows more than cards */ pageSize?: number }) {
   const q = normalizeQuery(o.q ?? "").slice(0, 100);
-  const where = bookWhere(
-    p,
-    q
+  const pageSize = [24, 50, 100].includes(o.pageSize ?? 0) ? o.pageSize! : PAGE_SIZE;
+  const where = bookWhere(p, {
+    ...(q
       ? {
           OR: [
             { title: { contains: q, mode: "insensitive" } },
@@ -53,16 +53,18 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
             { inventoryNumber: { contains: q, mode: "insensitive" } },
           ],
         }
-      : {},
-  );
+      : {}),
+    // in a catalog = a lot of an active assignment (not yet sold, not taken out)
+    ...(o.inCatalog ? { lotMemberships: { some: { isActive: true, removedAt: null, lot: { assignmentStatus: "ACTIVE", mergedIntoLotId: null } } } } : {}),
+  });
   const page = Math.max(1, Math.min(10_000, Math.floor(o.page ?? 1)));
   const [total, rows] = await Promise.all([
     db.inventoryItem.count({ where }),
     db.inventoryItem.findMany({
       where,
       orderBy: [{ receivedAt: "desc" }, { serial: "desc" }],
-      skip: (page - 1) * PAGE_SIZE,
-      take: PAGE_SIZE,
+      skip: (page - 1) * pageSize,
+      take: pageSize,
       select: {
         id: true,
         inventoryNumber: true,
@@ -95,7 +97,7 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
   return {
     total,
     page,
-    pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+    pages: Math.max(1, Math.ceil(total / pageSize)),
     /** "ניהול עצמאי": the consignor edits and approves the text alone (no request to the staff) */
     selfManaged,
     books: rows.map((r) => {

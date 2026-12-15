@@ -343,6 +343,23 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     await expect(approveBook(portal, item.id, { expectedVersion: s1.detailsVersion })).rejects.toThrow(/עודכן בינתיים/);
   });
 
+  it("the list can show only the books that are in a catalog now (a book taken out or not assigned is not), and a page can hold more rows", async () => {
+    const inside = await book(mine, { title: "ספר בקטלוג לסינון" });
+    const outside = await book(mine, { title: "ספר מחוץ לקטלוג לסינון" });
+    const catalog = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `FL-${Date.now()}`, name: "קטלוג סינון" });
+    await assignToCatalog(ctx.editor, inside.id, { catalogId: catalog.id });
+    const all = await listMyBooks(portal, { q: "לסינון" });
+    expect(all.books.map((b) => b.id).sort()).toEqual([inside.id, outside.id].sort());
+    const only = await listMyBooks(portal, { q: "לסינון", inCatalog: true });
+    expect(only.books.map((b) => b.id)).toEqual([inside.id]);
+    expect(only.total).toBe(1);
+    // another consignor's catalog books never show here
+    expect((await listMyBooks(otherPortal, { q: "לסינון", inCatalog: true })).total).toBe(0);
+    // rows a page: only the offered sizes
+    expect((await listMyBooks(portal, { pageSize: 50 })).pages).toBeGreaterThanOrEqual(1);
+    expect((await listMyBooks(portal, { pageSize: 7 })).pages).toBe((await listMyBooks(portal, {})).pages);
+  });
+
   it("starting price: set in stock and in a catalog; locked once published or from the sale day; open again when not sold", async () => {
     const item = await book(mine);
     const priceOf = async () => (await getMyBook(portal, item.id)).price!;
