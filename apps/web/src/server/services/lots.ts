@@ -17,7 +17,7 @@ import { createItemTx, findItemByOpId, itemProgress, setItemCategoryNote, type C
 import { locationInclude, locationLabel } from "./location-label";
 import { openNoteCounts } from "./review-notes";
 import { assertLotCatalogEditable } from "./catalog-ownership";
-import { assertLotNotPublished } from "./publish-lock";
+import { assertLotNotPublished, assertCatalogOrderNotPublished } from "./publish-lock";
 import { CATALOG_INTAKE_BLOCKED } from "@/lib/photo-gate";
 import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
@@ -228,6 +228,7 @@ export async function moveLotToCatalog(user: UserPrincipal, lotId: string, targe
 /** Applies a new display order for lots in a catalog (drag & drop / custom sort). */
 export async function reorderLots(user: UserPrincipal, catalogId: string, orderedIds: string[]) {
   await getCatalog(user, catalogId);
+  await assertCatalogOrderNotPublished(user, catalogId);
   const lots = await db.lot.findMany({ where: { catalogId }, select: { id: true } });
   const valid = new Set(lots.map((l) => l.id));
   if (orderedIds.some((id) => !valid.has(id))) throw new AppError("VALIDATION", "רשימת הפריטים אינה תואמת לקטלוג");

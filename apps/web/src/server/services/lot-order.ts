@@ -4,6 +4,7 @@ import { AppError, notFound } from "../errors";
 import { audit } from "../audit";
 import type { UserPrincipal } from "../auth/principal";
 import { getCatalogForUser } from "./catalogs";
+import { assertCatalogOrderNotPublished } from "./publish-lock";
 
 /*
  * A lot dragged to another place in the catalog: it takes that number and the lots between shift by one, exactly as the
@@ -13,6 +14,7 @@ import { getCatalogForUser } from "./catalogs";
 export async function moveLotInCatalog(user: UserPrincipal, catalogId: string, lotId: string, toNumber: number, expectedNumber: number) {
   const catalog = await getCatalogForUser(user, catalogId);
   if (catalog.status === "ARCHIVED" || catalog.saleFinishedAt) throw new AppError("CONFLICT", "הקטלוג סגור: אי אפשר לשנות את סדר הלוטים");
+  await assertCatalogOrderNotPublished(user, catalogId);
 
   const result = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Catalog" WHERE id = ${catalogId}::uuid FOR UPDATE`;

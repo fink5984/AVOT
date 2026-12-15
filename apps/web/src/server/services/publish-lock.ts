@@ -65,6 +65,17 @@ export async function assertBookNotPublished(user: Who, itemId: string, tx?: Tx)
   if (l && !l.open) throw refuse();
 }
 
+export const ORDER_LOCK_MESSAGE = "הקטלוג פורסם לציבור: סדר הפריטים והמספרים נעול ואי אפשר לשנות אותו.";
+
+/** The order and numbers of a published catalog (or from its sale day) cannot be changed by anybody; no opening for a manager. */
+export async function assertCatalogOrderNotPublished(user: Who, catalogId: string) {
+  await (await import("../bidspirit/publication")).freshenPublication(catalogId);
+  const c = await db.catalog.findFirst({ where: { id: catalogId, organizationId: user.organizationId }, select: { publishedAt: true, saleDate: true } });
+  if (!c) return;
+  const day = c.saleDate?.toISOString().slice(0, 10);
+  if (c.publishedAt || (day && day <= israelToday())) throw new AppError("FORBIDDEN", ORDER_LOCK_MESSAGE, { code: "ORDER_LOCKED" });
+}
+
 export const unlockSchema = z.object({ approval: z.object({ email: z.string().trim().toLowerCase().max(200), password: z.string().min(1).max(200) }) });
 
 export async function unlockPublishedLot(user: UserPrincipal, lotId: string, input: z.infer<typeof unlockSchema>) {
