@@ -27,7 +27,7 @@ import type { Branding, EmbeddedPicture } from "../design/html";
 import { brandMarks, renderCover, RendererUnavailable } from "../design/render";
 import { cutCrop, pixelBox, sourceFileOf, sourceFingerprint, defaultSourceKind, type SourceKind } from "./crops";
 import type { Box } from "../ai/composition";
-import { activeLotOfItem } from "./lot-members";
+import { activeLotOfItem, memberItemIds } from "./lot-members";
 
 /*
  * Designed covers. A design = a layout plan (placement only) + the source texts; the image is rendered from them and
@@ -285,6 +285,17 @@ export const findDesign = async (organizationId: string, itemId: string, lotId: 
   const owner = await coverOwner(organizationId, itemId, lotId);
   return db.itemDesign.findFirst({ where: { organizationId, ...(owner.lotId ? { lotId: owner.lotId } : { inventoryItemId: owner.itemId, lotId: null }) } });
 };
+
+/**
+ * The book's own cover screen must edit the picture that is PUBLISHED: a book that sits alone in a catalog lot with a text of its
+ * own publishes that lot's design, not the book's. Returns that lot (coverOwner then decides between the book's cover and the lot's),
+ * or null when the book is in no catalog or in a combined lot (the lot's own screen edits that one).
+ */
+export async function lotForBookCover(organizationId: string, itemId: string): Promise<string | null> {
+  const lot = await activeLotOfItem(itemId);
+  if (!lot || lot.organizationId !== organizationId) return null;
+  return (await memberItemIds(lot.id)).length === 1 ? lot.id : null;
+}
 
 /** The design whose picture a lot publishes (its own, or its book's). */
 export async function designOfLot(lotId: string): Promise<ItemDesign | null> {
