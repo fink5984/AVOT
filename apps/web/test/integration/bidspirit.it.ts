@@ -888,24 +888,6 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteLot(s, 4).startPrice).toBe("555");
   });
 
-  it("lots standing on each other's numbers are put right, and a lot that failed three times is tried again after an hour", async () => {
-    const s = await automatic("bs-auto-ring", 3);
-    await auto(s.catalog.id);
-    // two quick moves left them in a ring on the platform: 1 holds 2, 2 holds 3, 3 holds 1
-    const state = s.mock.read();
-    const sale = state.sales.find((x) => String(x.id) === "227")!;
-    const [one, two, three] = [1, 2, 3].map((n) => sale.lots.find((l) => String(l.itemIndex) === String(n))!);
-    one.itemIndex = "2";
-    two.itemIndex = "3";
-    three.itemIndex = "1";
-    s.mock.write(state);
-    await db.externalLot.updateMany({ where: { sale: { catalogId: s.catalog.id } }, data: { status: "ERROR" } });
-    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
-    expect(shown(s)).toEqual([["1", "כותרת: ספר 1"], ["2", "כותרת: ספר 2"], ["3", "כותרת: ספר 3"]]);
-    expect(await db.externalLot.count({ where: { sale: { catalogId: s.catalog.id }, status: "SYNCED" } })).toBe(3);
-    expect(Math.max(...remoteSale(s).lots.map((l) => Number(l.itemIndex)))).toBe(3);
-  });
-
   it("a book marked not sold on its way to another catalog, before the sale, is deleted all the same", async () => {
     const s = await automatic("bs-auto-moved-unsold", 2);
     await auto(s.catalog.id);

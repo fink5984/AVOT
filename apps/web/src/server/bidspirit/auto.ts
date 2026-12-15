@@ -34,7 +34,6 @@ const MIN_GAP_MS = 5_000;
 /** a version that failed is tried again after a while, and only a few times: then it waits for a change or a person */
 const RETRY_AFTER_MS = 15 * 60_000;
 const MAX_FAILURES = 3;
-const RETRY_LONG_AFTER_MS = 60 * 60_000;
 
 /** sales whose run could not even start: left alone for a while */
 const heldBack = new Map<string, number>();
@@ -60,10 +59,7 @@ async function failedTooOften(row: ExternalLot, hash: string): Promise<boolean> 
   const items = await db.syncRunItem.findMany({ where: { externalLotId: row.id, status: { in: ["FAILED", "CONFLICT"] } }, orderBy: { finishedAt: "desc" }, take: MAX_FAILURES, select: { payload: true, action: true, finishedAt: true } });
   const same = items.filter((i) => i.action !== "HIDE" && payloadHash(i.payload as unknown as LotPayload) === hash);
   if (!same.length) return false;
-  // a version that keeps failing is not given up: the platform or the rest of the catalog may have changed, so it is tried
-  // again, less often
-  const since = Date.now() - (same[0]!.finishedAt?.getTime() ?? 0);
-  return since < (same.length >= MAX_FAILURES ? RETRY_LONG_AFTER_MS : RETRY_AFTER_MS);
+  return same.length >= MAX_FAILURES || Date.now() - (same[0]!.finishedAt?.getTime() ?? 0) < RETRY_AFTER_MS;
 }
 
 /**
