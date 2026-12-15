@@ -1143,7 +1143,7 @@ model LotAiRun {
   appliedVersion           Int?
   discardedAt              DateTime?
 
-  lot Lot? @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  lot Lot @relation(fields: [lotId], references: [id], onDelete: Cascade)
 
   @@index([lotId, createdAt])
   @@index([organizationId, createdAt])
