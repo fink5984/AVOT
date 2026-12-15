@@ -277,7 +277,8 @@ export async function getAiSettings(organizationId: string, version?: number | n
 const rowCache = new Map<string, { at: number; row: Awaited<ReturnType<typeof db.aiSettings.findUnique>> }>();
 const ROW_TTL_MS = 60_000;
 async function currentRow(organizationId: string) {
-  const hit = rowCache.get(organizationId);
+  // (tests change the database directly and expect to see it at once)
+  const hit = process.env.NODE_ENV === "test" ? undefined : rowCache.get(organizationId);
   if (hit && Date.now() - hit.at < ROW_TTL_MS) return hit.row;
   const row = await db.aiSettings.findUnique({ where: { organizationId } });
   rowCache.set(organizationId, { at: Date.now(), row });
