@@ -150,6 +150,8 @@ async function deleteOneItem(job: Job, itemId: string) {
       if (stillShared) throw new AppError("CONFLICT", `הספר ${item.inventoryNumber} נמצא בלוט משולב - הסירו אותו מהלוט לפני המחיקה`);
       // the book's memberships (history rows included) go with it; lots cascade to LotDisplayAsset / LotDescriptionVersion / LotCategoryNote / LotMember
       await tx.lotMember.deleteMany({ where: { inventoryItemId: itemId } });
+      // the shared-description runs of a lot go with it (their lot link cannot be emptied)
+      await tx.lotAiRun.deleteMany({ where: { lot: { inventoryItemId: itemId } } });
       await tx.lot.deleteMany({ where: { inventoryItemId: itemId } });
       // assets cascade to PhotoFile / LotDisplayAsset
       await tx.photoAsset.deleteMany({ where: { inventoryItemId: itemId } });
@@ -256,6 +258,8 @@ async function deleteCatalogRows(job: Job, catalogId: string) {
   const principal = { kind: "user", userId: job.createdById, organizationId: job.organizationId, role: "ADMIN" } as unknown as UserPrincipal;
   await db.$transaction(
     async (tx) => {
+      // the shared-description runs of a lot go with it (their lot link cannot be emptied)
+      await tx.lotAiRun.deleteMany({ where: { lot: { catalogId } } });
       await tx.lot.deleteMany({ where: { catalogId } });
       await tx.catalog.delete({ where: { id: catalogId } });
       for (const itemId of itemIds) {
@@ -326,6 +330,8 @@ export async function removeLotsFromCatalog(user: UserPrincipal, catalogId: stri
       continue;
     }
     await db.$transaction(async (tx) => {
+      // the shared-description runs of a lot go with it (their lot link cannot be emptied)
+      await tx.lotAiRun.deleteMany({ where: { lotId: lot.id } });
       await tx.lot.delete({ where: { id: lot.id } });
       for (const itemId of bookIds.length ? bookIds : [lot.inventoryItemId]) await syncItemCommercial(tx, user, itemId, { reason: `השיוך לקטלוג ${catalog.number} הוסר` });
       await compactLotNumbers(tx, catalogId);

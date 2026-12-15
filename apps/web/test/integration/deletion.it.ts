@@ -189,7 +189,9 @@ describe.skipIf(!hasDb)("permanent deletion of books and catalogs (real database
       const plain = await bookWithPhotos("פשוט", 1);
       const sold = await bookWithPhotos("נמכר", 1);
       const alsoElsewhere = await bookWithPhotos("היסטוריה", 1);
-      await assignToCatalog(ctx.editor, plain.item.id, { catalogId: cat.id });
+      const plainLot = await assignToCatalog(ctx.editor, plain.item.id, { catalogId: cat.id });
+      // a lot that has the history of a shared description (its link to the lot cannot be emptied) is deleted too
+      await db.lotAiRun.create({ data: { organizationId: ctx.org.id, lotId: plainLot.id, compositionVersion: 1, members: [] } });
       const soldLot = await assignToCatalog(ctx.editor, sold.item.id, { catalogId: cat.id });
       await db.lot.update({ where: { id: soldLot.id }, data: { commercialStatus: "SOLD", assignmentStatus: "ENDED", endedAt: new Date() } });
       await db.inventoryItem.update({ where: { id: sold.item.id }, data: { commercialStatus: "SOLD", physicalStatus: "SHIPPED" } });
@@ -205,6 +207,7 @@ describe.skipIf(!hasDb)("permanent deletion of books and catalogs (real database
 
       expect(await db.catalog.count({ where: { id: cat.id } })).toBe(0);
       expect(await db.lot.count({ where: { catalogId: cat.id } })).toBe(0);
+      expect(await db.lotAiRun.count({ where: { lotId: plainLot.id } })).toBe(0);
       for (const b of [plain, sold, alsoElsewhere]) {
         expect(await db.inventoryItem.count({ where: { id: b.item.id } })).toBe(1);
         expect(await db.photoAsset.count({ where: { inventoryItemId: b.item.id } })).toBe(1);

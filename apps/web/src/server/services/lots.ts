@@ -250,6 +250,8 @@ export async function deleteLot(user: UserPrincipal, lotId: string) {
   await db.$transaction(async (tx) => {
     // a mistaken assignment disappears, but what its price was stays in the history
     if (lot.startingPrice) await recordPriceEvent(tx, user, lot, "DELETED", lot.startingPrice, null, { note: "השיוך לקטלוג נמחק" });
+    // the shared-description runs of a lot go with it (their lot link cannot be emptied)
+    await tx.lotAiRun.deleteMany({ where: { lotId } });
     await tx.lot.delete({ where: { id: lotId } });
     await syncItemCommercial(tx, user, lot.inventoryItemId, { reason: `השיוך לקטלוג ${lot.catalog.number} נמחק` });
     await compactLotNumbers(tx, lot.catalogId);
