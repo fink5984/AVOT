@@ -224,9 +224,11 @@ export async function queueRun(target: RunTarget, input: z.infer<typeof startSch
   if (remote.currency && remote.currency.toUpperCase() !== AVOT_CURRENCY) throw new AppError("CONFLICT", `המכירה מוגדרת במטבע ${remote.currency}, ומחירי אבות בדולר`);
   if (!remote.currency && link.currency !== AVOT_CURRENCY) throw new AppError("CONFLICT", "מטבע המכירה אינו ידוע");
   await recordPublication(catalog.id, remote.catalogPublished);
-  const published = remote.published === true || (remote.published === null && connection.mode === "LIVE");
+  // "published" = the catalog was published (the sale left PENDING). A sale only announced on the portal, with its catalog still
+  // closed, shows nothing to buyers: no question is asked
+  const published = remote.catalogPublished === true || (remote.catalogPublished === null && connection.mode === "LIVE");
   if (published && !approvals.publishedSale) {
-    throw new AppError("CONFIRMATION_REQUIRED", remote.published ? "המכירה כבר מפורסמת לציבור. כל שינוי ייראה מיד לקונים." : "לא ניתן לדעת אם המכירה מפורסמת לציבור.", { code: "PUBLISHED_SALE" });
+    throw new AppError("CONFIRMATION_REQUIRED", remote.catalogPublished ? "הקטלוג כבר פורסם לציבור. כל שינוי ייראה מיד לקונים." : "לא ניתן לדעת אם הקטלוג פורסם לציבור.", { code: "PUBLISHED_SALE" });
   }
   const categories = await platform.listCategories(link.externalId).catch(() => null);
   const sale = categories ? await db.externalSale.update({ where: { id: link.id }, data: { categories: asJson(categories) } }) : link;
@@ -516,6 +518,7 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
   await db.syncRunItem.updateMany({ where: { runId, status: "RUNNING" }, data: { status: "PENDING" } });
   await renumber(run, platform, listLots);
   await settleRenumbered(run, listLots);
+  await untangle(run, platform, listLots);
   for (;;) {
     const state = await db.syncRun.findUniqueOrThrow({ where: { id: runId }, select: { cancelRequestedAt: true, status: true } });
     if (state.status !== "RUNNING") return;
@@ -614,6 +617,69 @@ async function settleRenumbered(run: RunWithSale, listLots: (fresh?: boolean) =>
       },
     });
     await finishItem(item, { status: "NOOP", action: "NOOP", externalId: row.externalId, error: null, errorKind: null, imagesDone: payload.images.length });
+  }
+}
+
+/**
+ * Lots standing on each other's numbers on the platform - two moves one after the other can leave three of them in a
+ * ring - cannot be put right one by one: each wanted number is held by the next. One steps aside (a number far above the
+ * catalog), the others take their places, and it comes back. Only lots of this run are moved; a number held by
+ * anything else is left to the ordinary save, which reports it.
+ */
+async function untangle(run: RunWithSale, platform: SalesPlatform, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+  try {
+    const items = await db.syncRunItem.findMany({ where: { runId: run.id, status: "PENDING", attempts: 0, OR: [{ action: null }, { action: { not: "HIDE" } }] }, select: { externalLotId: true, payload: true } });
+    if (items.length < 2) return;
+    const rows = await db.externalLot.findMany({ where: { id: { in: items.map((i) => i.externalLotId) }, externalId: { not: null }, hiddenAt: null } });
+    const rowOfId = new Map(rows.map((r) => [r.externalId!, r]));
+    const wanted = new Map<string, number>();
+    for (const item of items) {
+      const row = rows.find((r) => r.id === item.externalLotId);
+      const n = Number((item.payload as unknown as LotPayload | null)?.fields?.itemIndex);
+      if (row && Number.isInteger(n) && n > 0) wanted.set(row.externalId!, n);
+    }
+    const remote = await listLots(true);
+    const at = new Map(remote.map((l) => [l.id, Number(l.itemIndex)]));
+    const heldBy = new Map(remote.map((l) => [Number(l.itemIndex), l.id]));
+    const moving = [...wanted].filter(([id, n]) => at.has(id) && at.get(id) !== n);
+    // a ring or chain: every number wanted is held by another lot that is moving too
+    const inRun = new Set(moving.map(([id]) => id));
+    const blocked = moving.filter(([, n]) => heldBy.has(n) && !inRun.has(heldBy.get(n)!));
+    if (moving.length < 2 || blocked.length) return;
+    if (!moving.some(([, n]) => heldBy.has(n))) return;
+    let park = 9700;
+    while (heldBy.has(park)) park++;
+    const now = new Map(at);
+    const free = (n: number) => ![...now.values()].includes(n);
+    const set = async (id: string, n: number) => {
+      const lot = await platform.getLot(run.sale.externalId, id, String(now.get(id)));
+      if (!lot) throw new PlatformError("contract", "הפריט לא נמצא בקריאה חוזרת", { operation: "getLot" });
+      await platform.saveLot(run.sale.externalId, { itemIndex: String(n) }, lot);
+      now.set(id, n);
+      const row = rowOfId.get(id)!;
+      const base = row.remoteBaseline as Baseline | null;
+      // the number is ours now: a later change must not take it for one made on the platform
+      if (base) await db.externalLot.update({ where: { id: row.id }, data: { remoteBaseline: asJson({ ...base, fields: { ...base.fields, itemIndex: normalizeValue("itemIndex", String(n)) } }) } });
+    };
+    const left = new Map(moving);
+    let parked: string | null = null;
+    for (let guard = 0; guard < moving.length * 3 + 3 && left.size; guard++) {
+      const ready = [...left].find(([, n]) => free(n));
+      if (ready) {
+        await set(ready[0], ready[1]);
+        left.delete(ready[0]);
+        continue;
+      }
+      if (parked) break;
+      parked = [...left.keys()][0]!;
+      await set(parked, park);
+      left.set(parked, wanted.get(parked)!);
+    }
+    log.info("bidspirit numbers untangled", { runId: run.id, lots: moving.length });
+    await listLots(true);
+  } catch (err) {
+    // the ordinary save reports whatever is still wrong
+    if (!(err instanceof PlatformError)) log.error("bidspirit untangling failed", { runId: run.id, err });
   }
 }
 
