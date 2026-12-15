@@ -895,6 +895,21 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteLot(s, 4).startPrice).toBe("555");
   });
 
+  it("a lot that stands at its number on the platform and has nothing else new is confirmed from the one reading, whatever its record said", async () => {
+    const s = await automatic("bs-auto-settle-same", 4);
+    await auto(s.catalog.id);
+    await moveLotInCatalog(s.org.admin, s.catalog.id, s.lots[0]!.lotId, 4, 1);
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    // the record of every lot is made to look out of date, although the platform and the lots are as they should be
+    await db.externalLot.updateMany({ where: { sale: { catalogId: s.catalog.id } }, data: { syncedHash: "stale" } });
+    const single = calls(s, "getItemInfoByIndex");
+    const saves = calls(s, "saveAuctionLot");
+    const run = (await auto(s.catalog.id))!;
+    expect(run.status).toBe("SUCCEEDED");
+    expect([calls(s, "getItemInfoByIndex") - single, calls(s, "saveAuctionLot") - saves]).toEqual([0, 0]);
+    expect(await auto(s.catalog.id)).toBeNull();
+  });
+
   it("a book marked not sold on its way to another catalog, before the sale, is deleted all the same", async () => {
     const s = await automatic("bs-auto-moved-unsold", 2);
     await auto(s.catalog.id);

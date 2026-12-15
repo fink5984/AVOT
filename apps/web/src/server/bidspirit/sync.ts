@@ -580,9 +580,10 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
 }
 
 /**
- * Lots whose ONLY change is their number, and that already stand at it on the platform (the move did it), are confirmed
- * together from one reading of the sale: moving one lot far is then seconds, not a reading of every lot it passed.
- * Anything else about a lot changed, or a number not where it should be: it goes the ordinary way.
+ * Lots whose ONLY change is their number (or nothing at all), and that already stand at it on the platform (the move did
+ * it), are confirmed together from one reading of the sale: moving one lot far is then seconds, not a reading of every lot
+ * it passed. A lot with any other change waits its turn and goes the ordinary way, alone; so does a number not where it
+ * should be.
  */
 async function settleRenumbered(run: RunWithSale, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
   const items = await db.syncRunItem.findMany({ where: { runId: run.id, status: "PENDING", attempts: 0, OR: [{ action: null }, { action: { not: "HIDE" } }] } });
@@ -594,7 +595,8 @@ async function settleRenumbered(run: RunWithSale, listLots: (fresh?: boolean) =>
     const payload = item.payload as unknown as LotPayload;
     const was = row?.syncedSnapshot as LotPayload | null | undefined;
     const number = payload.fields.itemIndex;
-    if (!row || !was || !number || was.fields.itemIndex === number) return [];
+    // (a lot whose record already has this number is settled too: nothing at all differs, and reading it lot by lot would find nothing)
+    if (!row || !was || !number) return [];
     const same = payloadHash({ ...was, fields: { ...was.fields, itemIndex: number } }) === payloadHash(payload);
     return same ? [{ item, row, payload, number }] : [];
   });
