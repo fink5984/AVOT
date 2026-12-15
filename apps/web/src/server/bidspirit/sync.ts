@@ -74,7 +74,8 @@ export async function currentLots(connection: PlatformConnection | null, sale: E
   // while a combined lot waits, the platform keeps its numbers: AVOT's closed-up ones are still held there
   let numbers: Map<string, string> | null = null;
   if (sale?.autoSync) {
-    const rows = await db.externalLot.findMany({ where: { saleId: sale.id, externalId: { not: null }, hiddenAt: null } });
+    // (without the four large columns: this runs for every lot a run handles, and read all of them each time)
+    const rows = await db.externalLot.findMany({ where: { saleId: sale.id, externalId: { not: null }, hiddenAt: null }, omit: LIGHT_ROW });
     const waiting = await waitingForCombined(catalogId, rows, loaded, async (ids) => (await loadCatalogLots(organizationId, catalogId, settingsOf(connection), ids)).map(withSeller));
     if (waiting.length) numbers = new Map(rows.flatMap((r) => (r.externalIndex ? [[r.lotId, r.externalIndex] as const] : [])));
   }

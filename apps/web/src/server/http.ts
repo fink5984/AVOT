@@ -67,6 +67,17 @@ export function assertSameOrigin(req: Request) {
 
 type Handler<C> = (req: Request, ctx: C) => Promise<Response>;
 
+/**
+ * Requests that change nothing that is sent to the auction site: the print agent and the station agent ask the server
+ * every few seconds ("is there a label to print?", "I am here"), and a lot dragged to another place has its own wait
+ * (the sale is looked at once, after the dragging stops). Each such request used to start a look at every sale.
+ */
+const QUIET_PATHS = [/^\/api\/print\/agent\//, /^\/api\/agent\//, /^\/api\/catalogs\/[^/]+\/lots\/move$/];
+export function changesNothingForSale(req: Request): boolean {
+  const path = new URL(req.url).pathname;
+  return QUIET_PATHS.some((p) => p.test(path));
+}
+
 /** Wraps a route handler with origin checks and uniform error responses. */
 export function route<C = { params: Promise<Record<string, string>> }>(handler: Handler<C>): Handler<C> {
   return async (req, ctx) => {
@@ -74,7 +85,7 @@ export function route<C = { params: Promise<Record<string, string>> }>(handler: 
       assertSameOrigin(req);
       const res = await handler(req, ctx);
       // whatever a person changed goes to the auction site now (imported late: most requests never need it)
-      if (req.method !== "GET" && req.method !== "HEAD" && res.ok) void import("./bidspirit/auto").then((m) => m.pokeAutoSync()).catch(() => undefined);
+      if (req.method !== "GET" && req.method !== "HEAD" && res.ok && !changesNothingForSale(req)) void import("./bidspirit/auto").then((m) => m.pokeAutoSync()).catch(() => undefined);
       return res;
     } catch (err) {
       return errorResponse(err);

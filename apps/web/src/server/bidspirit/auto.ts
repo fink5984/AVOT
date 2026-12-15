@@ -73,6 +73,27 @@ export async function queuedLots(sale: Sale, lots: { lotId: string; hash: string
   return out;
 }
 
+const settling = new Map<string, ReturnType<typeof setTimeout>>();
+/** a quiet wait of this length after the last move: dragging a lot far shifts every number between, and one look afterwards is enough */
+export const MOVE_QUIET_MS = 30_000;
+
+/** The numbers of a catalog changed (a lot was dragged): the sale is looked at once, when the dragging has stopped. */
+export function settleThenSync(catalogId: string, quietMs = MOVE_QUIET_MS): void {
+  const before = settling.get(catalogId);
+  if (before) clearTimeout(before);
+  const timer = setTimeout(() => {
+    settling.delete(catalogId);
+    void db.externalSale
+      .findMany({ where: { catalogId, autoSync: true, unlinkedAt: null }, include: { connection: true, catalog: true } })
+      .then(async (sales) => {
+        for (const sale of sales) await autoSyncSale(sale);
+      })
+      .catch((err) => log.error("bidspirit automatic sync failed", { catalogId, err }));
+  }, quietMs);
+  timer.unref?.();
+  settling.set(catalogId, timer);
+}
+
 const nudged = new Map<string, number>();
 
 /** Somebody is looking at a lot that waits: its catalog's round starts now rather than at the next tick. */
