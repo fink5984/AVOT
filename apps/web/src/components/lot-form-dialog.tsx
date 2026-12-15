@@ -131,7 +131,7 @@ export function LotFormDialog({
           {(p) => <Input {...p} name="lotNumber" type="number" min={1} defaultValue={initial?.lotNumber} className="num text-start" />}
         </Field>
         <Field label="שם הספר" required className="col-span-4 sm:col-span-5">
-          {(p) => <Input {...p} name="title" required maxLength={300} defaultValue={initial?.title} autoFocus />}
+          {(p) => <Input {...p} name="title" required maxLength={300} defaultValue={initial?.title} autoFocus={!initial?.textLock} readOnly={!!initial?.textLock} />}
         </Field>
         {!editing && (
           <Field label="מפקיד" required error={missing && !consignor ? "יש לבחור מפקיד" : null} hint="המפקיד שייך לספר הפיזי במלאי" className="col-span-6">
@@ -150,7 +150,7 @@ export function LotFormDialog({
           </Field>
         )}
         <Field label="כותרת משנה" className="col-span-6">
-          {(p) => <Input {...p} name="subtitle" maxLength={300} defaultValue={initial?.subtitle ?? ""} />}
+          {(p) => <Input {...p} name="subtitle" maxLength={300} defaultValue={initial?.subtitle ?? ""} readOnly={!!initial?.textLock} />}
         </Field>
         <Field label="מחבר" className="col-span-6 sm:col-span-2">
           {(p) => <Input {...p} name="author" maxLength={200} defaultValue={initial?.author ?? ""} />}

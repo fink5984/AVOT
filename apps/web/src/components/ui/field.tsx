@@ -2,7 +2,7 @@ import { forwardRef, useId } from "react";
 import { cn } from "@/lib/cn";
 
 const control =
-  "w-full rounded-md border border-rule-strong bg-paper px-3 text-[13.5px] text-ink shadow-card placeholder:text-faint transition-[border-color,box-shadow] hover:border-[#c6c2b8] focus:border-ink/60 focus:outline-none focus-visible:outline-none focus:ring-[3px] focus:ring-ink/8 disabled:bg-stone-2 disabled:text-muted aria-[invalid=true]:border-danger";
+  "w-full rounded-md border border-rule-strong bg-paper px-3 text-[13.5px] text-ink shadow-card placeholder:text-faint transition-[border-color,box-shadow] hover:border-[#c6c2b8] focus:border-ink/60 focus:outline-none focus-visible:outline-none focus:ring-[3px] focus:ring-ink/8 disabled:bg-stone-2 disabled:text-muted read-only:cursor-default read-only:bg-stone-2 read-only:text-muted read-only:shadow-none read-only:hover:border-rule-strong read-only:focus:border-rule-strong read-only:focus:ring-0 aria-[invalid=true]:border-danger";
 
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(function Input(
   { className, ...rest },
