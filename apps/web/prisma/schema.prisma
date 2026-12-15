@@ -3182,3 +3182,15 @@ model CutoutRun {
 
   @@index([organizationId, createdAt])
 }
+
+/// The status line of a catalog, per lot: what the lot looked like when it was last worked out, and the stamp of everything it
+/// comes from. A lot whose stamp is the same is not worked out again (src/server/bidspirit/light-status.ts).
+model LotSyncCache {
+  lotId      String   @id @db.Uuid
+  catalogId  String   @db.Uuid
+  stamp      String
+  light      Json
+  computedAt DateTime @default(now())
+
+  @@index([catalogId])
+}

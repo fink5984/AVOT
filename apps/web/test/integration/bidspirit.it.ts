@@ -24,6 +24,7 @@ import { connectionOfHouse, mockAction, mockStoreOf, saveConnection, setWrites, 
 import { createSale, inspectSale, linkSale } from "@/server/bidspirit/sales";
 import { checkRemote, processRun, resumeRun, startSync } from "@/server/bidspirit/sync";
 import { catalogOverview, lotSyncDetail, runDetail } from "@/server/bidspirit/views";
+import { lightLots, lotStamps } from "@/server/bidspirit/light-status";
 import { reportMarkdown, runSmoke } from "@/server/bidspirit/smoke";
 import { setItemTags } from "@/server/bidspirit/item-tags";
 import { finalizeItem } from "@/server/services/finalizer";
@@ -893,6 +894,38 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     await setStartingPrice(s.org.admin, a, { price: "555" });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(remoteLot(s, 4).startPrice).toBe("555");
+  });
+
+  it("the status line is worked out only for a lot whose stamp changed, and every kind of edit changes the stamp", async () => {
+    const s = await automatic("bs-stamp", 4);
+    await auto(s.catalog.id);
+    const sale = await db.externalSale.findFirstOrThrow({ where: { catalogId: s.catalog.id, unlinkedAt: null }, include: { connection: true } });
+    const look = () => lightLots(sale.connection, sale, s.org.admin.organizationId, s.catalog.id);
+    const first = await look();
+    expect(first.worked).toBe(4);
+    expect(first.lots.map((l) => l.title)).toEqual(["כותרת: ספר 1", "כותרת: ספר 2", "כותרת: ספר 3", "כותרת: ספר 4"]);
+    // nothing changed: nothing is worked out
+    expect((await look()).worked).toBe(0);
+    const edits: [string, () => Promise<unknown>][] = [
+      ["price", () => setStartingPrice(s.org.admin, s.lots[1]!.lotId, { price: "321" })],
+      ["a photo deleted", () => db.photoAsset.updateMany({ where: { inventoryItemId: s.lots[1]!.itemId }, data: { deletedAt: new Date() } })],
+      ["the book's own text", () => db.inventoryItem.update({ where: { id: s.lots[1]!.itemId }, data: { catalogDescription: "תיאור חדש לגמרי" } })],
+    ];
+    for (const [what, edit] of edits) {
+      const before = await lotStamps(s.org.admin.organizationId, s.catalog.id);
+      await edit();
+      const after = await lotStamps(s.org.admin.organizationId, s.catalog.id);
+      expect(after.get(s.lots[1]!.lotId), `${what}: the stamp of the lot changed`).not.toBe(before.get(s.lots[1]!.lotId));
+      expect(after.get(s.lots[0]!.lotId), `${what}: the stamp of another lot did not`).toBe(before.get(s.lots[0]!.lotId));
+      // only that lot is worked out again
+      expect((await look()).worked, what).toBe(1);
+      expect((await look()).worked, `${what}: and then it is saved`).toBe(0);
+    }
+    // what the status line says is the same as the full reading
+    const light = await catalogOverview(s.org.admin, s.catalog.id, { light: true });
+    const full = await catalogOverview(s.org.admin, s.catalog.id);
+    expect(light.counts).toEqual(full.counts);
+    expect(light.lots.map((l) => [l.lotId, l.state])).toEqual(full.lots.map((l) => [l.lotId, l.state]));
   });
 
   it("a lot that stands at its number on the platform and has nothing else new is confirmed from the one reading, whatever its record said", async () => {

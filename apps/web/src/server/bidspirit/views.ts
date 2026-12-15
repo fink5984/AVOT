@@ -14,6 +14,7 @@ import { APPROVAL_TYPES, evaluate, ISSUE_TYPES, type Issue } from "./readiness";
 import { catalogContext, createSaleBlockers } from "./sales";
 import { ACTIVE_RUN, currentLots, LIGHT_ROW, publishedCoverLots, sentFactsOf, type CurrentLot, type LightExternalLot } from "./sync";
 import type { Verification } from "./verify";
+import { asCurrentLot, lightLots } from "./light-status";
 import { LOT_STATE_LABEL, type LotSyncState } from "@/lib/bidspirit-labels";
 
 /* What the screens show. Computed from the current AVOT data and the recorded synchronizations; reads only. */
@@ -105,11 +106,13 @@ export type RunSummary = ReturnType<typeof runSummary>;
 
 export async function catalogOverview(user: UserPrincipal, catalogId: string, opts: { checkFiles?: boolean; light?: boolean } = {}) {
   const { catalog, connection, environment, link } = await catalogContext(user, catalogId);
-  const all = await currentLots(connection, link, user.organizationId, catalogId);
+  // light: the lots come from what was saved with their stamps; only a lot that changed is worked out again
+  const lightSet = opts.light ? await lightLots(connection, link, user.organizationId, catalogId) : null;
+  const all = lightSet ? lightSet.lots.map(asCurrentLot) : await currentLots(connection, link, user.organizationId, catalogId);
   // light: without the four large columns (what the lot was sent as, the platform's copy, the check); two facts about them are asked of the database itself
   const rows = link ? await db.externalLot.findMany({ where: { saleId: link.id }, ...(opts.light ? { omit: LIGHT_ROW } : {}) }) : [];
   const sentFacts = opts.light && link ? await sentFactsOf(link.id) : null;
-  const issues = await evaluate(all, all, { publishedCover: sentFacts ? sentFacts.cover : publishedCoverLots(rows) }, { checkFiles: opts.checkFiles });
+  const issues = lightSet ? lightSet.lots.flatMap((l) => l.issues) : await evaluate(all, all, { publishedCover: sentFacts ? sentFacts.cover : publishedCoverLots(rows) }, { checkFiles: opts.checkFiles });
   const runs = link ? await db.syncRun.findMany({ where: { saleId: link.id }, orderBy: { createdAt: "desc" }, take: 15, include: { items: true } }) : [];
   const active = runs.find((r) => ACTIVE_RUN.includes(r.status)) ?? null;
   const running = new Set(active && active.status !== "NEEDS_ATTENTION" ? active.items.filter((i) => i.status === "PENDING" || i.status === "RUNNING").map((i) => i.lotId) : []);
