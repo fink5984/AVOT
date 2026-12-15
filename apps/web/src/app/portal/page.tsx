@@ -103,12 +103,12 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[14.5px] font-semibold">{b.title}</span>
                     <span className="block truncate text-[13px] text-ink-2">{b.headline ?? <span className="text-faint">ללא כותרת קטלוגית</span>}</span>
-                    <SaleLine sale={b.sale} className="mt-1" />
+                    <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <BookStateChip state={b.state} approved={b.approved} />
+                      <SaleLine sale={b.sale} />
+                    </span>
                   </span>
-                  <span className="hidden shrink-0 flex-col items-end gap-1.5 sm:flex">
-                    <BookStateChip state={b.state} selfManaged={data.selfManaged} approved={b.approved} />
-                    <span className="num font-mono text-[12px] text-muted">{b.inventoryNumber}</span>
-                  </span>
+                  <span className="num hidden shrink-0 font-mono text-[12px] text-muted sm:block">{b.inventoryNumber}</span>
                   <span className="sr-only sm:not-sr-only sm:text-[13px] sm:font-medium sm:text-ink sm:group-hover:underline">לבדיקה ועריכה ←</span>
                 </Link>
               </li>
@@ -126,7 +126,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
                   ) : (
                     <ImageOff className="size-7 text-faint" aria-label="אין תמונה" />
                   )}
-                  <BookStateChip state={b.state} selfManaged={data.selfManaged} approved={b.approved} className="absolute start-2 top-2 shadow-card" />
+                  <span className="absolute start-2 top-2 shadow-card"><BookStateChip state={b.state} approved={b.approved} /></span>
                 </div>
                 <div className="flex flex-1 flex-col gap-1 px-4 py-3">
                   <h2 className="line-clamp-2 text-[15px] font-semibold leading-snug">{b.title}</h2>
