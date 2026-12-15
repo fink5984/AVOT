@@ -19,6 +19,8 @@ export interface CatalogRowDto {
   saleDate: string | null;
   status: CatalogFormValue["status"];
   locked: boolean;
+  /** published and the sale not finished: no archive, no deletion */
+  frozen: boolean;
   lotCount: number;
   completedCount: number;
   photoCount: number;
@@ -30,7 +32,8 @@ export function CatalogsTable({ rows, canEdit, canDelete, emptyText }: { rows: C
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
   const selectable = canDelete;
-  const all = rows.length > 0 && rows.every((r) => selected.has(r.id));
+  const deletable = rows.filter((r) => !r.frozen);
+  const all = deletable.length > 0 && deletable.every((r) => selected.has(r.id));
   const toggle = (id: string) =>
     setSelected((s) => {
       const n = new Set(s);
@@ -53,7 +56,7 @@ export function CatalogsTable({ rows, canEdit, canDelete, emptyText }: { rows: C
               <tr className="border-b border-rule text-start text-[12.5px] text-muted">
                 {selectable && (
                   <th className="w-10 ps-4 pe-1 py-3">
-                    <input type="checkbox" aria-label="בחירת כל הקטלוגים" checked={all} onChange={() => setSelected(all ? new Set() : new Set(rows.map((r) => r.id)))} className="size-4 accent-[var(--color-ink)]" />
+                    <input type="checkbox" aria-label="בחירת כל הקטלוגים" checked={all} onChange={() => setSelected(all ? new Set() : new Set(deletable.map((r) => r.id)))} className="size-4 accent-[var(--color-ink)]" />
                   </th>
                 )}
                 <th className="w-16 px-2 py-3 text-start font-medium sm:w-20 sm:px-4">מספר</th>
@@ -71,7 +74,7 @@ export function CatalogsTable({ rows, canEdit, canDelete, emptyText }: { rows: C
                 <tr key={c.id} className={cn("relative transition-colors hover:bg-stone-2", selected.has(c.id) && "bg-accent-soft/50 hover:bg-accent-soft/70")}>
                   {selectable && (
                     <td className="relative z-10 ps-4 pe-1 py-3">
-                      <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`בחירת קטלוג ${c.number}`} className="size-4 accent-[var(--color-ink)]" />
+                      <input type="checkbox" checked={selected.has(c.id)} disabled={c.frozen} title={c.frozen ? "קטלוג שפורסם לא נמחק" : undefined} onChange={() => toggle(c.id)} aria-label={`בחירת קטלוג ${c.number}`} className="size-4 accent-[var(--color-ink)]" />
                     </td>
                   )}
                   <td className="px-2 py-3 sm:px-4">
@@ -104,6 +107,7 @@ export function CatalogsTable({ rows, canEdit, canDelete, emptyText }: { rows: C
                       <CatalogActions
                         catalog={{ id: c.id, number: c.number, name: c.name, description: c.description, saleDate: c.saleDate, status: c.status, photoCount: c.photoCount }}
                         locked={c.locked}
+                        frozen={c.frozen}
                         canDelete={canDelete}
                       />
                     )}

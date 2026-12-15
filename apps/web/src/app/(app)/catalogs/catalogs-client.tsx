@@ -153,7 +153,7 @@ export function NewCatalogButton({ autoOpen, houseId, houseName }: { autoOpen?: 
   );
 }
 
-export function CatalogActions({ catalog, canDelete, locked = false }: { catalog: CatalogFormValue & { id: string; photoCount: number }; canDelete: boolean; locked?: boolean }) {
+export function CatalogActions({ catalog, canDelete, locked = false, frozen = false }: { catalog: CatalogFormValue & { id: string; photoCount: number }; canDelete: boolean; locked?: boolean; frozen?: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [edit, setEdit] = useState(false);
@@ -200,10 +200,12 @@ export function CatalogActions({ catalog, canDelete, locked = false }: { catalog
         items={[
           locked ? { label: "הגדרות הקטלוג נעולות (פורסם)", icon: <Lock />, onSelect: () => toast.error("הקטלוג פורסם לציבור: הגדרות הקטלוג נעולות.") } : { label: "עריכת פרטים", icon: <Pencil />, onSelect: () => setEdit(true) },
           { label: "קטלוג חדש באותן הגדרות", icon: <Copy />, onSelect: () => setDup(true) },
-          catalog.status === "ARCHIVED"
+          frozen
+            ? { label: "העברה לארכיון נעולה (פורסם)", icon: <Lock />, onSelect: () => toast.error("הקטלוג פורסם ועוד לא הסתיימה המכירה: אי אפשר להעביר אותו לארכיון.") }
+            : catalog.status === "ARCHIVED"
             ? { label: "החזרה מהארכיון", icon: <ArchiveRestore />, onSelect: () => setStatus("ACTIVE") }
             : { label: "העברה לארכיון", icon: <Archive />, onSelect: () => setStatus("ARCHIVED") },
-          ...(canDelete ? (["separator", { label: "מחיקת קטלוג", icon: <Trash2 />, danger: true, onSelect: () => setDel(true) }] as const) : []),
+          ...(canDelete && !frozen ? (["separator", { label: "מחיקת קטלוג", icon: <Trash2 />, danger: true, onSelect: () => setDel(true) }] as const) : []),
         ]}
       />
       <CatalogFormDialog open={edit} onClose={() => setEdit(false)} initial={catalog} />

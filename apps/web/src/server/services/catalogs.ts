@@ -1,5 +1,5 @@
 import { freshenCatalogs } from "./publish-lock";
-import { catalogIsPublic } from "./consignor-sale-state";
+import { CATALOG_FROZEN_MESSAGE, catalogIsFrozen, catalogIsPublic } from "./consignor-sale-state";
 import "server-only";
 import { movedOnLotIds } from "./moved-lots";
 import { searchTokens } from "@/lib/search-text";
@@ -73,6 +73,11 @@ export async function createCatalog(user: UserPrincipal, input: CatalogInput) {
 
 export async function updateCatalog(user: UserPrincipal, id: string, input: Partial<CatalogInput>) {
   const catalog = await getCatalogForUser(user, id);
+  if (input.status === "ARCHIVED" && catalog.status !== "ARCHIVED") {
+    await freshenCatalogs([id]);
+    const now = await db.catalog.findUniqueOrThrow({ where: { id }, select: { publishedAt: true, saleDate: true, saleFinishedAt: true } });
+    if (catalogIsFrozen(now)) throw new AppError("FORBIDDEN", CATALOG_FROZEN_MESSAGE, { code: "CATALOG_FROZEN" });
+  }
   const settings = ["number", "name", "description", "saleDate", "defaultRequirements"] as const;
   if (settings.some((k) => input[k] !== undefined)) {
     await freshenCatalogs([id]);
@@ -129,6 +134,7 @@ export async function duplicateCatalog(user: UserPrincipal, id: string, input: {
  */
 export async function deleteCatalog(user: UserPrincipal, id: string) {
   const catalog = await getCatalogForUser(user, id);
+  if (catalogIsFrozen(catalog)) throw new AppError("FORBIDDEN", CATALOG_FROZEN_MESSAGE, { code: "CATALOG_FROZEN" });
   const lots = await db.lot.count({ where: { catalogId: id } });
   if (lots > 0) throw new AppError("CONFLICT", `בקטלוג ${lots} פריטים (כולל שיוכים שהסתיימו). ניתן לארכב אותו, אך לא למחוק.`);
   await db.catalog.delete({ where: { id } });

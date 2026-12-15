@@ -1,3 +1,4 @@
+import { CATALOG_FROZEN_MESSAGE, catalogIsFrozen } from "./consignor-sale-state";
 import "server-only";
 import { z } from "zod";
 import type { Job, Prisma } from "@prisma/client";
@@ -231,6 +232,7 @@ export async function previewDeleteCatalogs(user: UserPrincipal, ids: string[]):
 }
 
 export async function requestDeleteCatalogs(user: UserPrincipal, ids: string[]) {
+  for (const c of await scopedCatalogs(user, ids)) if (catalogIsFrozen(c)) throw new AppError("FORBIDDEN", `קטלוג ${c.number}: ${CATALOG_FROZEN_MESSAGE}`, { code: "CATALOG_FROZEN" });
   const preview = await previewDeleteCatalogs(user, ids);
   const job = await db.job.create({
     data: { organizationId: user.organizationId, type: "DELETE_CATALOGS", payload: { catalogIds: ids } as Prisma.InputJsonValue, progressTotal: ids.length, createdById: user.userId },
@@ -250,7 +252,7 @@ export async function requestDeleteCatalogs(user: UserPrincipal, ids: string[]) 
  */
 async function deleteCatalogRows(job: Job, catalogId: string) {
   const catalog = await db.catalog.findFirst({ where: { id: catalogId, organizationId: job.organizationId } });
-  if (!catalog) return;
+  if (!catalog || catalogIsFrozen(catalog)) return;
   const lots = await db.lot.findMany({ where: { catalogId }, select: { id: true, inventoryItemId: true, commercialStatus: true, members: { where: { removedAt: null }, select: { inventoryItemId: true } } } });
   const itemsOf = (l: (typeof lots)[number]) => [...new Set([l.inventoryItemId, ...l.members.map((m) => m.inventoryItemId)])];
   const soldItems = new Set(lots.filter((l) => l.commercialStatus === "SOLD").flatMap(itemsOf));

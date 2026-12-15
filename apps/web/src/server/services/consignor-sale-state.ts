@@ -22,6 +22,10 @@ export const catalogIsPublic = (c: { publishedAt: Date | null; saleDate: Date | 
   return !!c.publishedAt || (!!day && day <= israelToday());
 };
 
+/** In front of the public and the sale not finished: such a catalog cannot be archived or deleted. */
+export const catalogIsFrozen = (c: { publishedAt: Date | null; saleDate: Date | null; saleFinishedAt: Date | null }) => catalogIsPublic(c) && !c.saleFinishedAt;
+export const CATALOG_FROZEN_MESSAGE = "הקטלוג פורסם לציבור ועוד לא הסתיימה המכירה: אי אפשר להעביר אותו לארכיון או למחוק אותו.";
+
 export const SALE_LOCK_MESSAGE: Partial<Record<SaleKind, string>> = {
   live: "הקטלוג פורסם לציבור (או שהגיע יום המכירה), ולכן אי אפשר לשנות את הספר. אם לא יימכר, הוא ייפתח שוב לעריכה.",
   sold: "הספר נמכר, ולכן אי אפשר לשנות אותו.",
