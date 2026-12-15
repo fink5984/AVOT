@@ -44,6 +44,12 @@ export async function pushLotTextToBook(user: UserPrincipal, lot: { id: string; 
     { ...(headline ? { catalogHeadline: headline } : {}), ...(description ? { catalogDescription: description, textFormat: stored ? { catalogDescription: stored } : null } : {}) },
     { source: "manual", auditData: { fromLot: lot.id } },
   );
+  // the book keeps the text in its house form (dashes, spaces); the lot takes it back, so the two are one and the same text
+  const book = await db.inventoryItem.findUnique({ where: { id: lot.inventoryItemId }, select: { catalogHeadline: true, catalogDescription: true } });
+  if (book) {
+    const back = { ...(headline && book.catalogHeadline && book.catalogHeadline !== lot.shortDescription ? { shortDescription: book.catalogHeadline } : {}), ...(description && book.catalogDescription && book.catalogDescription !== lot.description ? { description: book.catalogDescription } : {}) };
+    if (Object.keys(back).length) await db.lot.update({ where: { id: lot.id }, data: back });
+  }
 }
 
 export async function resolveCatalogDraft(user: UserPrincipal, lotId: string, input: z.infer<typeof draftActionSchema>) {
