@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Archive, ArchiveRestore, Copy, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Copy, Lock, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
@@ -153,7 +153,7 @@ export function NewCatalogButton({ autoOpen, houseId, houseName }: { autoOpen?: 
   );
 }
 
-export function CatalogActions({ catalog, canDelete }: { catalog: CatalogFormValue & { id: string; photoCount: number }; canDelete: boolean }) {
+export function CatalogActions({ catalog, canDelete, locked = false }: { catalog: CatalogFormValue & { id: string; photoCount: number }; canDelete: boolean; locked?: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [edit, setEdit] = useState(false);
@@ -198,7 +198,7 @@ export function CatalogActions({ catalog, canDelete }: { catalog: CatalogFormVal
           </IconButton>
         )}
         items={[
-          { label: "עריכת פרטים", icon: <Pencil />, onSelect: () => setEdit(true) },
+          locked ? { label: "הגדרות הקטלוג נעולות (פורסם)", icon: <Lock />, onSelect: () => toast.error("הקטלוג פורסם לציבור: הגדרות הקטלוג נעולות.") } : { label: "עריכת פרטים", icon: <Pencil />, onSelect: () => setEdit(true) },
           { label: "קטלוג חדש באותן הגדרות", icon: <Copy />, onSelect: () => setDup(true) },
           catalog.status === "ARCHIVED"
             ? { label: "החזרה מהארכיון", icon: <ArchiveRestore />, onSelect: () => setStatus("ACTIVE") }

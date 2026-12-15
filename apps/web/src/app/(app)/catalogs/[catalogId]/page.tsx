@@ -6,6 +6,8 @@ import { NewSaleDialog } from "@/components/bidspirit/new-sale-dialog";
 import { connectionOfHouse } from "@/server/bidspirit/connection";
 import { createSaleBlockers } from "@/server/bidspirit/sales";
 import { db } from "@/server/db";
+import { Lock } from "lucide-react";
+import { catalogIsPublic } from "@/server/services/consignor-sale-state";
 import { listLots } from "@/server/services/lots";
 import { listTemplates } from "@/server/services/sale-import";
 import { healLotNumbers } from "@/server/services/lot-members";
@@ -32,6 +34,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
   const catalog = await db.catalog.findFirst({ where: { id: catalogId, organizationId: user.organizationId }, include: { auctionHouse: true } });
   if (!catalog || !canSeeHouse(user, catalog.auctionHouseId)) notFound();
 
+  const locked = catalogIsPublic(catalog);
   // lot numbers always run 1..N: closes gaps left by earlier merges or deletions
   await healLotNumbers(catalogId).catch(() => undefined);
   const [lots, otherCatalogs] = await Promise.all([
@@ -90,6 +93,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
         meta={
           <>
             <CatalogStatusBadge status={catalog.status} />
+            {locked && <span className="inline-flex items-center gap-1 text-ink-2" title="הקטלוג פורסם לציבור: הסדר, ההגדרות והמחירים נעולים"><Lock className="size-3.5" />פורסם · נעול</span>}
             <span>
               <span className="num">{lots.length}</span> פריטים · <span className="num">{fmt.num(photos)}</span> תמונות
             </span>
@@ -130,6 +134,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
       {connection && <NewSaleDialog catalogId={catalog.id} name={catalog.name} number={catalog.number} date={catalog.saleDate?.toISOString().slice(0, 10) ?? null} blockers={createSaleBlockers(connection)} />}
       <LotsTable
         catalogId={catalog.id}
+        locked={locked}
         catalogLabel={`${catalog.number} · ${catalog.name}`}
         lots={rows}
         initialStatus={status ?? "ALL"}

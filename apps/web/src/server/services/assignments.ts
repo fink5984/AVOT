@@ -1,4 +1,5 @@
 import "server-only";
+import { assertMoveAllowed, freshenCatalogs } from "./publish-lock";
 import { z } from "zod";
 import type { CommercialStatus } from "@avot/shared";
 import { db, type Tx } from "../db";
@@ -107,6 +108,8 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
   if (catalog.status === "ARCHIVED") throw new AppError("CONFLICT", "הקטלוג בארכיון — לא ניתן לשייך אליו ספרים");
   if (item.physicalStatus === "SHIPPED" || item.commercialStatus === "SOLD") throw new AppError("CONFLICT", "הספר נמכר — לא ניתן לשייך אותו לקטלוג נוסף");
 
+  const was = await db.lotMember.findFirst({ where: { inventoryItemId: itemId, isActive: true, removedAt: null }, select: { lot: { select: { catalogId: true } } } });
+  if (was) await freshenCatalogs([catalog.id, was.lot.catalogId]);
   const result = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "Catalog" WHERE id = ${catalog.id}::uuid FOR UPDATE`;
@@ -128,6 +131,7 @@ export async function assignToCatalog(user: UserPrincipal, itemId: string, input
         });
       }
       assertHouse(user, active.catalog.auctionHouseId);
+      await assertMoveAllowed(active, catalog);
       if (active.commercialStatus === "SOLD") throw new AppError("CONFLICT", "השיוך הקודם מסומן כנמכר");
       if (active.commercialStatus === "OFFERED") throw new AppError("CONFLICT", "הספר מוצע כעת למכירה — לא ניתן להעביר אותו לקטלוג אחר");
       const openPick = await tx.pickTask.count({ where: { inventoryItemId: itemId, status: { in: ["OPEN", "PICKED", "PACKED"] } } });

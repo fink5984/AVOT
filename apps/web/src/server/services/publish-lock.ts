@@ -76,6 +76,25 @@ export async function assertCatalogOrderNotPublished(user: Who, catalogId: strin
   if (c.publishedAt || (day && day <= israelToday())) throw new AppError("FORBIDDEN", ORDER_LOCK_MESSAGE, { code: "ORDER_LOCKED" });
 }
 
+export const MOVE_LOCK_MESSAGE = "הקטלוג פורסם לציבור: אי אפשר להעביר פריטים אל הקטלוג או ממנו.";
+const dayPassed = (c: { saleDate: Date | null }) => { const d = c.saleDate?.toISOString().slice(0, 10); return !!d && d <= israelToday(); };
+
+/** Reads the sale of the catalogs involved (at most once in ten minutes each), so a publication of a moment ago is known. Not inside a transaction. */
+export async function freshenCatalogs(catalogIds: string[]) {
+  const { freshenPublication } = await import("../bidspirit/publication");
+  for (const id of new Set(catalogIds)) await freshenPublication(id);
+}
+
+/**
+ * A move of a book between catalogs: refused when the catalog it leaves is published (and the lot is still on offer),
+ * or when the catalog it enters is published. Nobody can open it, a manager included. After the sale (sold / unsold) it is free.
+ */
+export async function assertMoveAllowed(from: { commercialStatus: string; catalog: { publishedAt: Date | null; saleDate: Date | null } } | null, to: { publishedAt: Date | null; saleDate: Date | null }) {
+  const leaving = !!from && (from.commercialStatus === "ASSIGNED" || from.commercialStatus === "OFFERED") && (!!from.catalog.publishedAt || dayPassed(from.catalog));
+  const entering = !!to.publishedAt || dayPassed(to);
+  if (leaving || entering) throw new AppError("FORBIDDEN", MOVE_LOCK_MESSAGE, { code: "MOVE_LOCKED" });
+}
+
 export const unlockSchema = z.object({ approval: z.object({ email: z.string().trim().toLowerCase().max(200), password: z.string().min(1).max(200) }) });
 
 export async function unlockPublishedLot(user: UserPrincipal, lotId: string, input: z.infer<typeof unlockSchema>) {

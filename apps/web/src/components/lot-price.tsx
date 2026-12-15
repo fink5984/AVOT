@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check } from "lucide-react";
+import { Check, Lock } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -17,6 +17,7 @@ export function LotPriceCell({
   price,
   version,
   canEdit,
+  locked = false,
   className,
   size = "md",
 }: {
@@ -24,6 +25,8 @@ export function LotPriceCell({
   price: string | null;
   version: number;
   canEdit: boolean;
+  /** the catalog is published: shown with a lock */
+  locked?: boolean;
   className?: string;
   size?: "md" | "lg";
 }) {
@@ -77,7 +80,12 @@ export function LotPriceCell({
   const text = formatUsd(saved.price);
   const big = size === "lg";
   if (!canEdit) {
-    return <span className={cn("num", !saved.price && "text-faint", className)}>{text}</span>;
+    return (
+      <span className={cn("num inline-flex items-center gap-1", !saved.price && "text-faint", className)} title={locked ? "הקטלוג פורסם: המחיר נעול" : undefined}>
+        {text}
+        {locked && <Lock className="size-3 text-muted" aria-label="נעול" />}
+      </span>
+    );
   }
   if (editing) {
     return (

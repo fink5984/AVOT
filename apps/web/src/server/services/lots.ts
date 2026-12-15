@@ -17,7 +17,7 @@ import { createItemTx, findItemByOpId, itemProgress, setItemCategoryNote, type C
 import { locationInclude, locationLabel } from "./location-label";
 import { openNoteCounts } from "./review-notes";
 import { assertLotCatalogEditable } from "./catalog-ownership";
-import { assertLotNotPublished, assertCatalogOrderNotPublished } from "./publish-lock";
+import { assertLotNotPublished, assertCatalogOrderNotPublished, assertMoveAllowed, freshenCatalogs } from "./publish-lock";
 import { CATALOG_INTAKE_BLOCKED } from "@/lib/photo-gate";
 import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
@@ -210,6 +210,12 @@ export async function moveLotToCatalog(user: UserPrincipal, lotId: string, targe
   if (lot.assignmentStatus !== "ACTIVE") throw new AppError("CONFLICT", "השיוך הזה כבר הסתיים — שייכו את הספר מחדש ממסך המלאי");
   if (lot.mergedIntoLotId) throw new AppError("CONFLICT", "הפריט אוחד ללוט אחר - יש להעביר את הלוט המשולב");
   const target = await getCatalog(user, targetCatalogId);
+  await freshenCatalogs([lot.catalogId, targetCatalogId]);
+  const [src, dst] = await Promise.all([
+    db.catalog.findUniqueOrThrow({ where: { id: lot.catalogId }, select: { publishedAt: true, saleDate: true } }),
+    db.catalog.findUniqueOrThrow({ where: { id: targetCatalogId }, select: { publishedAt: true, saleDate: true } }),
+  ]);
+  await assertMoveAllowed({ commercialStatus: lot.commercialStatus, catalog: src }, dst);
   if ((await memberItemIds(lotId)).length > 1) return moveCombinedLot(user, lot, target, lotNumber);
   const moved = await assignToCatalog(user, lot.inventoryItemId, {
     catalogId: targetCatalogId,

@@ -1,6 +1,7 @@
 import type { AuctionHouse } from "@prisma/client";
 import type { UserPrincipal } from "@/server/auth/principal";
 import { can } from "@/server/auth/permissions";
+import { catalogIsPublic } from "@/server/services/consignor-sale-state";
 import { listCatalogs } from "@/server/services/catalogs";
 import { PageBody, PageHeader } from "@/components/ui/misc";
 import { CatalogsToolbar, NewCatalogButton } from "./catalogs-client";
@@ -49,6 +50,7 @@ export async function CatalogsView({ user, house, houses, sp }: { user: UserPrin
             description: c.description,
             saleDate: c.saleDate ? c.saleDate.toISOString().slice(0, 10) : null,
             status: c.status,
+            locked: catalogIsPublic(c),
             lotCount: c.lotCount,
             completedCount: c.completedCount,
             photoCount: c.photoCount,

@@ -104,6 +104,7 @@ function ReviewCell({ review }: { review: LotReview }) {
 
 export function LotsTable({
   catalogId,
+  locked = false,
   catalogLabel,
   lots: lotsFromServer,
   initialStatus,
@@ -111,6 +112,8 @@ export function LotsTable({
   perms,
 }: {
   catalogId: string;
+  /** the catalog is published: order and prices of lots on offer are locked */
+  locked?: boolean;
   catalogLabel: string;
   lots: LotRow[];
   initialStatus: string;
@@ -208,7 +211,7 @@ export function LotsTable({
   }, [lots, q, status, sort, reviewFilter, notesFilter, missingPrice]);
 
   /** dragging is on only when the list shows every lot in number order: otherwise a place on screen is not a place in the catalog */
-  const canDrag = !!perms.edit && sort === "number" && !q.trim() && status === "ALL" && reviewFilter === "ALL" && notesFilter === "ALL" && !missingPrice;
+  const canDrag = !locked && !!perms.edit && sort === "number" && !q.trim() && status === "ALL" && reviewFilter === "ALL" && notesFilter === "ALL" && !missingPrice;
   function onDragEnd(e: DragEndEvent) {
     setDragging(false);
     if (!e.over || e.active.id === e.over.id) return;
@@ -471,7 +474,8 @@ export function LotsTable({
         ) : (
           <>
             {/* phones: one card per lot */}
-            {perms.edit && !canDrag && <p className="px-4 pt-3 text-[12px] text-muted">לשינוי הסדר בגרירה: מיון לפי מספר ובלי סינון.</p>}
+            {perms.edit && locked && <p className="px-4 pt-3 text-[12px] text-muted">הקטלוג פורסם: הסדר והמחירים נעולים.</p>}
+            {perms.edit && !locked && !canDrag && <p className="px-4 pt-3 text-[12px] text-muted">לשינוי הסדר בגרירה: מיון לפי מספר ובלי סינון.</p>}
             <DndContext {...dnd}>
             <SortableContext items={sortIds} strategy={verticalListSortingStrategy}>
             <ul className="divide-y divide-rule md:hidden">
@@ -500,7 +504,7 @@ export function LotsTable({
                       <ReviewCell review={l.review} />
                       <div className="relative z-10 flex items-center gap-2 text-[13px]">
                         <span className="text-muted">מחיר פתיחה:</span>
-                        <LotPriceCell lotId={l.id} price={l.startingPrice} version={l.priceVersion} canEdit={!!perms.price && l.assignmentStatus === "ACTIVE"} />
+                        <LotPriceCell lotId={l.id} price={l.startingPrice} version={l.priceVersion} canEdit={!!perms.price && l.assignmentStatus === "ACTIVE" && !(locked && (l.commercialStatus === "ASSIGNED" || l.commercialStatus === "OFFERED"))} locked={locked && l.assignmentStatus === "ACTIVE" && (l.commercialStatus === "ASSIGNED" || l.commercialStatus === "OFFERED")} />
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <LotStatusBadge status={l.status} />
@@ -604,7 +608,7 @@ export function LotsTable({
                       </div>
                     </td>
                     <td className="relative z-10 px-1 py-2.5">
-                      <LotPriceCell lotId={l.id} price={l.startingPrice} version={l.priceVersion} canEdit={!!perms.price && l.assignmentStatus === "ACTIVE"} />
+                      <LotPriceCell lotId={l.id} price={l.startingPrice} version={l.priceVersion} canEdit={!!perms.price && l.assignmentStatus === "ACTIVE" && !(locked && (l.commercialStatus === "ASSIGNED" || l.commercialStatus === "OFFERED"))} locked={locked && l.assignmentStatus === "ACTIVE" && (l.commercialStatus === "ASSIGNED" || l.commercialStatus === "OFFERED")} />
                     </td>
                     <td className="px-3 py-3">
                       <CommercialStatusBadge status={l.commercialStatus} className={cn(l.assignmentStatus === "ENDED" && "opacity-70")} />

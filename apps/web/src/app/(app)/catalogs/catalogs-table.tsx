@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { BookOpen, Trash2, X } from "lucide-react";
+import { BookOpen, Lock, Trash2, X } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { CatalogStatusBadge } from "@/components/ui/badge";
 import { EmptyState, Progress } from "@/components/ui/misc";
@@ -18,6 +18,7 @@ export interface CatalogRowDto {
   description: string | null;
   saleDate: string | null;
   status: CatalogFormValue["status"];
+  locked: boolean;
   lotCount: number;
   completedCount: number;
   photoCount: number;
@@ -78,7 +79,7 @@ export function CatalogsTable({ rows, canEdit, canDelete, emptyText }: { rows: C
                   </td>
                   <td className="max-w-0 px-3 py-3">
                     <Link href={`/catalogs/${c.id}`} className="block truncate font-semibold text-ink after:absolute after:inset-0">
-                      {c.name}
+                      {c.locked && <Lock className="me-1.5 inline size-3.5 text-muted" aria-label="הקטלוג פורסם: נעול" />}{c.name}
                     </Link>
                     {c.description && <div className="truncate text-[12.5px] text-muted">{c.description}</div>}
                   </td>
@@ -102,6 +103,7 @@ export function CatalogsTable({ rows, canEdit, canDelete, emptyText }: { rows: C
                     {canEdit && (
                       <CatalogActions
                         catalog={{ id: c.id, number: c.number, name: c.name, description: c.description, saleDate: c.saleDate, status: c.status, photoCount: c.photoCount }}
+                        locked={c.locked}
                         canDelete={canDelete}
                       />
                     )}

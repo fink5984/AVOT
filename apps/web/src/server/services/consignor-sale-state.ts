@@ -16,6 +16,12 @@ export type SaleKind = "none" | "upcoming" | "live" | "unsold" | "sold";
 
 export const israelToday = (now = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 
+/** A catalog in front of the public: published on Bidspirit, or the sale day has come. */
+export const catalogIsPublic = (c: { publishedAt: Date | null; saleDate: Date | null }) => {
+  const day = c.saleDate?.toISOString().slice(0, 10);
+  return !!c.publishedAt || (!!day && day <= israelToday());
+};
+
 export const SALE_LOCK_MESSAGE: Partial<Record<SaleKind, string>> = {
   live: "הקטלוג פורסם לציבור (או שהגיע יום המכירה), ולכן אי אפשר לשנות את הספר. אם לא יימכר, הוא ייפתח שוב לעריכה.",
   sold: "הספר נמכר, ולכן אי אפשר לשנות אותו.",

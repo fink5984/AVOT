@@ -1,3 +1,5 @@
+import { freshenCatalogs } from "./publish-lock";
+import { catalogIsPublic } from "./consignor-sale-state";
 import "server-only";
 import { movedOnLotIds } from "./moved-lots";
 import { searchTokens } from "@/lib/search-text";
@@ -71,6 +73,12 @@ export async function createCatalog(user: UserPrincipal, input: CatalogInput) {
 
 export async function updateCatalog(user: UserPrincipal, id: string, input: Partial<CatalogInput>) {
   const catalog = await getCatalogForUser(user, id);
+  const settings = ["number", "name", "description", "saleDate", "defaultRequirements"] as const;
+  if (settings.some((k) => input[k] !== undefined)) {
+    await freshenCatalogs([id]);
+    const now = await db.catalog.findUniqueOrThrow({ where: { id }, select: { publishedAt: true, saleDate: true } });
+    if (catalogIsPublic(now)) throw new AppError("FORBIDDEN", "הקטלוג פורסם לציבור: הגדרות הקטלוג נעולות.", { code: "CATALOG_SETTINGS_LOCKED" });
+  }
   if (input.number && input.number !== catalog.number) {
     const clash = await db.catalog.findUnique({ where: { auctionHouseId_number: { auctionHouseId: catalog.auctionHouseId, number: input.number } } });
     if (clash) throw new AppError("CONFLICT", `קטלוג מספר ${input.number} כבר קיים`);
