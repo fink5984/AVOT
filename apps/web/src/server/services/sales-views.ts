@@ -195,7 +195,7 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
 
 /* ───────────────────────── customers ───────────────────────── */
 
-export async function listCustomers(user: UserPrincipal, opts: { q?: string; filter?: "all" | "owing" | "waiting" | "needsDetails"; /** several states: any of them */ filters?: ("owing" | "waiting" | "needsDetails")[]; take?: number } = {}) {
+export async function listCustomers(user: UserPrincipal, opts: { q?: string; filter?: "all" | "owing" | "waiting" | "needsDetails"; /** several states: any of them */ filters?: ("owing" | "waiting" | "needsDetails" | "bsPending" | "bsRejected" | "bsApproved")[]; take?: number } = {}) {
   const states = new Set([...(opts.filters ?? []), ...(opts.filter && opts.filter !== "all" ? [opts.filter] : [])]);
   const words = searchTokens(opts.q);
   const wordMatch = (w: string): Prisma.CustomerWhereInput => {
@@ -218,7 +218,7 @@ export async function listCustomers(user: UserPrincipal, opts: { q?: string; fil
       ...(states.has("needsDetails") && states.size === 1 ? { needsDetails: true } : {}),
       ...(words.length ? { AND: words.map(wordMatch) } : {}),
     },
-    include: { identities: { select: { system: true, kind: true, externalId: true, context: true } } },
+    include: { identities: { select: { system: true, kind: true, externalId: true, context: true } }, bidspiritUsers: { select: { approval: true, userNumber: true } } },
     orderBy: { name: "asc" },
     take: opts.take ?? 1000,
   });
@@ -248,6 +248,8 @@ export async function listCustomers(user: UserPrincipal, opts: { q?: string; fil
       email: c.email,
       phone: c.phone,
       needsDetails: c.needsDetails,
+      bidspiritStates: [...new Set(c.bidspiritUsers.map((b) => b.approval))],
+      bidspiritNumbers: c.bidspiritUsers.map((b) => b.userNumber).filter((n): n is string => !!n),
       external: c.identities.filter((i) => i.kind === "BUYER_ID").map((i) => `${i.system}: ${i.externalId}`),
       sales: new Set(ps.map((p) => p.catalogId).filter(Boolean)).size,
       lots: ps.length,
@@ -257,12 +259,21 @@ export async function listCustomers(user: UserPrincipal, opts: { q?: string; fil
       waitingLots,
     };
   });
-  const filtered = rows.filter((r) => states.size === 0 || (states.has("owing") && Number(r.open) > 0) || (states.has("waiting") && r.waitingLots > 0) || (states.has("needsDetails") && r.needsDetails));
+  const filtered = rows.filter(
+    (r) =>
+      states.size === 0 ||
+      (states.has("owing") && Number(r.open) > 0) ||
+      (states.has("waiting") && r.waitingLots > 0) ||
+      (states.has("needsDetails") && r.needsDetails) ||
+      (states.has("bsPending") && r.bidspiritStates.includes("PENDING")) ||
+      (states.has("bsRejected") && r.bidspiritStates.includes("REJECTED")) ||
+      (states.has("bsApproved") && r.bidspiritStates.includes("APPROVED")),
+  );
   return filtered;
 }
 
 export async function customerDetail(user: UserPrincipal, id: string) {
-  const c = await db.customer.findFirst({ where: { id, organizationId: user.organizationId }, include: { identities: true } });
+  const c = await db.customer.findFirst({ where: { id, organizationId: user.organizationId }, include: { identities: true, bidspiritUsers: true } });
   if (!c) throw notFound("הלקוח");
   const sold = await listSold(user, { customerId: id, take: 2000 });
   const orders = await db.buyerOrder.findMany({ where: { customerId: id }, include: { catalog: { select: { id: true, number: true, name: true, saleDate: true, auctionHouse: { select: { name: true } } } }, payments: { orderBy: { paidAt: "desc" } } }, orderBy: { createdAt: "desc" } });
@@ -301,6 +312,7 @@ export async function customerDetail(user: UserPrincipal, id: string) {
       mergedIntoId: c.mergedIntoId,
       createdAt: c.createdAt.toISOString(),
       identities: c.identities.map((i) => ({ id: i.id, system: i.system, kind: i.kind, context: i.context, externalId: i.externalId })),
+      bidspirit: c.bidspiritUsers.map((b) => ({ bidspiritId: b.bidspiritId, approval: b.approval, userNumber: b.userNumber, origin: b.origin, joinedAt: b.joinedAt?.toISOString() ?? null, syncedAt: b.syncedAt.toISOString(), details: (b.details ?? null) as Record<string, unknown> | null })),
     },
     purchases: sold.rows,
     orders: orderViews,

@@ -2079,8 +2079,9 @@ model Customer {
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
 
-  identities CustomerExternalIdentity[]
-  orders     BuyerOrder[]
+  identities     CustomerExternalIdentity[]
+  bidspiritUsers CustomerBidspiritUser[]
+  orders         BuyerOrder[]
   purchases  Purchase[]
   shipments  Shipment[]
 
@@ -2088,6 +2089,32 @@ model Customer {
   @@index([organizationId, emailNorm])
   @@index([organizationId, phoneNorm])
   @@index([organizationId, name])
+}
+
+/// What Bidspirit says about one of its registered users, as of the last pull. One customer may stand for more than one
+/// Bidspirit user (the same e-mail / phone). Bidspirit's word, never edited here.
+model CustomerBidspiritUser {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  customerId     String    @db.Uuid
+  /// the permanent Bidspirit user id (the same value as the BUYER_ID identity)
+  bidspiritId    String
+  /// PENDING | APPROVED | REJECTED | ...  (as Bidspirit writes it)
+  approval       String
+  /// the user's number inside Bidspirit (not a bidder number)
+  userNumber     String?
+  origin         String?
+  joinedAt       DateTime?
+  syncedAt       DateTime  @default(now())
+  /// the user's full record exactly as Bidspirit answered (getFullUserInfo), kept raw so nothing is lost
+  details        Json?
+  detailsAt      DateTime?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, bidspiritId])
+  @@index([customerId])
+  @@index([organizationId, approval])
 }
 
 /// How an external system knows the customer. A permanent buyer id is global within its system; a bidder number belongs

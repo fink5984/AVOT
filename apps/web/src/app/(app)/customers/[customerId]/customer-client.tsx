@@ -1,5 +1,6 @@
 "use client";
 
+import { bsApproval, CUSTOMER_EDIT } from "@/lib/customer-flags";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -87,14 +88,18 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
           </Button>
         )}
         {perms.edit && (
-          <Button icon={<Pencil />} onClick={() => setEdit(true)}>
-            עריכת פרטים
-          </Button>
+          <span title={CUSTOMER_EDIT ? undefined : "לא פעיל בינתיים: הנתונים נמשכים מביטספיריט ואין סנכרון דו-כיווני"}>
+            <Button icon={<Pencil />} onClick={() => setEdit(true)} disabled={!CUSTOMER_EDIT}>
+              עריכת פרטים
+            </Button>
+          </span>
         )}
         {perms.edit && (
-          <Button icon={<GitMerge />} onClick={() => setMerge(true)}>
-            כפילות? איחוד לקוחות
-          </Button>
+          <span title={CUSTOMER_EDIT ? undefined : "לא פעיל בינתיים: הנתונים נמשכים מביטספיריט ואין סנכרון דו-כיווני"}>
+            <Button icon={<GitMerge />} onClick={() => setMerge(true)} disabled={!CUSTOMER_EDIT}>
+              כפילות? איחוד לקוחות
+            </Button>
+          </span>
         )}
       </div>
 
@@ -253,13 +258,36 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
             <dl className="space-y-2 px-4 py-3 text-[13.5px]">
               <Row k="אימייל" v={c.email} ltr />
               <Row k="טלפון" v={c.phone} ltr />
-              <Row k="כתובות" v={c.addresses.map((a) => [a.line1, a.city, a.country].filter(Boolean).join(", ")).join(" | ") || null} />
+              <Row k="כתובות" v={c.addresses.map((a) => [a.label ? `${a.label}:` : null, a.name, a.line1, a.city, a.zip, a.country].filter(Boolean).join(" ")).join(" | ") || null} />
               <Row k="מזהים חיצוניים" v={c.identities.map((i) => `${i.system} ${i.kind === "BUYER_ID" ? "מזהה קונה" : "מספר מציע במכירה"}: ${i.externalId}`).join(" | ") || null} />
+              {c.bidspirit.map((b) => (
+                <div key={b.bidspiritId} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
+                  <span className="text-muted">ביטספיריט</span>
+                  <Badge tone={bsApproval(b.approval).tone}>{bsApproval(b.approval).label}</Badge>
+                  <span className="text-muted">
+                    {[b.userNumber ? `מס׳ לקוח ${b.userNumber}` : null, b.joinedAt ? `הצטרף ${fmt.date(b.joinedAt)}` : null, b.origin ? `מקור: ${b.origin}` : null, `נמשך ${fmt.date(b.syncedAt)}`].filter(Boolean).join(" · ")}
+                  </span>
+                </div>
+              ))}
               <Row k="הערות" v={c.notes} />
               <Row k="פעילות מ-" v={data.summary.firstSale ? fmt.date(data.summary.firstSale) : null} />
               {c.needsDetails && <Badge tone="warn">הלקוח נוצר מקובץ עם פרטים חלקיים. נא להשלים פרטים</Badge>}
             </dl>
           </Panel>
+          {c.bidspirit.filter((b) => b.details).map((b) => (
+            <Panel key={b.bidspiritId} title={`כל הנתונים מביטספיריט${c.bidspirit.length > 1 ? ` (משתמש ${b.bidspiritId})` : ""}`}>
+              <dl className="space-y-1.5 px-4 py-3 text-[12.5px]">
+                {Object.entries(b.details as Record<string, unknown>)
+                  .filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && v.length === 0))
+                  .map(([k, v]) => (
+                    <div key={k} className="flex gap-2">
+                      <dt className="w-44 shrink-0 text-muted" dir="ltr">{k}</dt>
+                      <dd className="min-w-0 flex-1 break-words">{typeof v === "object" ? <span dir="ltr" className="font-mono text-[11.5px]">{JSON.stringify(v)}</span> : String(v)}</dd>
+                    </div>
+                  ))}
+              </dl>
+            </Panel>
+          ))}
           <Panel title="היסטוריה">
             <ul className="divide-y divide-rule text-[12.5px]">
               {data.events.map((e) => (

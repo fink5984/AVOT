@@ -12,7 +12,7 @@ export const metadata = { title: "לקוחות" };
 export default async function CustomersPage({ searchParams }: { searchParams: Promise<{ q?: string; filter?: string }> }) {
   const user = await requirePageUser("customer.view");
   const sp = await searchParams;
-  const filters = parseEnumList(sp.filter, ["owing", "waiting", "needsDetails"] as const);
+  const filters = parseEnumList(sp.filter, ["owing", "waiting", "needsDetails", "bsPending", "bsRejected", "bsApproved"] as const);
   const rows = await listCustomers(user, { q: sp.q, filters });
   return (
     <>

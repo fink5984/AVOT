@@ -6,6 +6,7 @@ import { AppError, notFound } from "../errors";
 import { audit } from "../audit";
 import type { Principal, UserPrincipal } from "../auth/principal";
 import { asJson } from "../json";
+import { CUSTOMER_EDIT, MANUAL_CUSTOMER_CREATE } from "@/lib/customer-flags";
 
 /*
  * Customers = the people who BUY. Separate from consignors (who deposit books): the same person may exist in both lists
@@ -153,6 +154,7 @@ export async function createCustomerTx(
 }
 
 export async function createCustomer(user: UserPrincipal, raw: z.input<typeof customerInputSchema>) {
+  if (!MANUAL_CUSTOMER_CREATE) throw new AppError("CONFLICT", "פתיחת לקוח ידנית כבויה בינתיים: אין סנכרון דו-כיווני עם ביטספיריט");
   const input = customerInputSchema.parse(raw);
   if (input.email && !normEmail(input.email)) throw new AppError("VALIDATION", "כתובת האימייל אינה תקינה");
   if (input.phone && !normPhone(input.phone)) throw new AppError("VALIDATION", "מספר הטלפון אינו תקין");
@@ -171,6 +173,7 @@ export async function createCustomer(user: UserPrincipal, raw: z.input<typeof cu
 }
 
 export async function updateCustomer(user: UserPrincipal, id: string, raw: z.input<typeof customerPatchSchema>) {
+  if (!CUSTOMER_EDIT) throw new AppError("CONFLICT", "עריכת לקוחות כבויה בינתיים: הנתונים נמשכים מביטספיריט ואין סנכרון דו-כיווני");
   const input = customerPatchSchema.parse(raw);
   const cur = await db.customer.findFirst({ where: { id, organizationId: user.organizationId } });
   if (!cur) throw notFound("הלקוח");
@@ -200,6 +203,7 @@ export async function updateCustomer(user: UserPrincipal, id: string, raw: z.inp
  * the orders become one.
  */
 export async function mergeCustomers(user: UserPrincipal, fromId: string, intoId: string) {
+  if (!CUSTOMER_EDIT) throw new AppError("CONFLICT", "איחוד לקוחות כבוי בינתיים: הנתונים נמשכים מביטספיריט ואין סנכרון דו-כיווני");
   if (fromId === intoId) throw new AppError("VALIDATION", "לא ניתן למזג לקוח לעצמו");
   return db.$transaction(async (tx) => {
     const [a, b] = await Promise.all([

@@ -51,6 +51,8 @@ export const INTERNAL = {
   // the console's sellers list: a search is started, then its result is fetched
   searchUsers: { path: "/admin/users/data/searchUsersAsync", write: false, op: "listSellers" },
   searchResult: { path: "/admin/users/data/getAsyncSearchUsersResult", write: false, op: "listSellers" },
+  // one user in full (read): addresses, tax details, notes, flags
+  userFull: { path: "/admin/users/data/getFullUserInfo", write: false, op: "listSellers" },
   saveUser: { path: "/admin/users/update/saveDetails", write: true, op: "createSeller" },
   setSeller: { path: "/admin/users/sellers/contracts/items/bulkUpdateSeller", write: true, op: "setSeller" },
 } as const satisfies Record<string, Endpoint>;

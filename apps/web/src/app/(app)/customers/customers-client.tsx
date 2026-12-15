@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { formatUsd } from "@/lib/money";
+import { bsApproval, MANUAL_CUSTOMER_CREATE } from "@/lib/customer-flags";
 
 interface Row {
   id: string;
@@ -21,6 +22,8 @@ interface Row {
   email: string | null;
   phone: string | null;
   needsDetails: boolean;
+  bidspiritStates: string[];
+  bidspiritNumbers: string[];
   external: string[];
   sales: number;
   lots: number;
@@ -40,6 +43,9 @@ const GROUPS: FilterGroup[] = [
       { value: "owing", label: "עם יתרה פתוחה" },
       { value: "waiting", label: "עם פריטים הממתינים למשלוח" },
       { value: "needsDetails", label: "דורשים השלמת פרטים" },
+      { value: "bsApproved", label: "מאושרים בביטספיריט" },
+      { value: "bsPending", label: "ממתינים לאישור בביטספיריט" },
+      { value: "bsRejected", label: "נדחו בביטספיריט" },
     ],
   },
 ];
@@ -66,9 +72,11 @@ export function CustomersClient({ rows, canEdit }: { rows: Row[]; canEdit: boole
     <>
       <ListControls className="mb-4" placeholder="חיפוש: שם, אימייל, טלפון, מספר לקוח או מזהה חיצוני" searchLabel="חיפוש לקוחות" groups={GROUPS}>
         {canEdit && (
-          <Button icon={<Plus />} onClick={() => setAdding(true)} className="sm:ms-auto">
-            לקוח חדש
-          </Button>
+          <span className="sm:ms-auto" title="לא פעיל בינתיים: אין סנכרון דו-כיווני עם ביטספיריט, והלקוחות נמשכים משם">
+            <Button icon={<Plus />} onClick={() => setAdding(true)} disabled={!MANUAL_CUSTOMER_CREATE}>
+              לקוח חדש
+            </Button>
+          </span>
         )}
       </ListControls>
       <ListResults>
@@ -89,6 +97,7 @@ export function CustomersClient({ rows, canEdit }: { rows: Row[]; canEdit: boole
                   <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12.5px]">
                     <span><span className="num">{c.lots}</span> לוטים</span>
                     <span className="num">{formatUsd(c.hammerTotal)}</span>
+                    {c.bidspiritStates.map((st) => <Badge key={st} tone={bsApproval(st).tone}>{bsApproval(st).label}</Badge>)}
                     {Number(c.open) > 0 && <span className="font-medium text-danger">יתרה {formatUsd(c.open)}</span>}
                     {c.waitingLots > 0 && <span className="text-warn">{c.waitingLots} ממתינים למשלוח</span>}
                   </div>
@@ -101,7 +110,7 @@ export function CustomersClient({ rows, canEdit }: { rows: Row[]; canEdit: boole
               <tr className="border-b border-rule bg-stone-2/60 text-[12.5px] text-muted">
                 <th className="px-3 py-3 text-start font-medium">לקוח</th>
                 <th className="px-3 py-3 text-start font-medium">פרטי קשר</th>
-                <th className="px-3 py-3 text-start font-medium">מזהים חיצוניים</th>
+                <th className="px-3 py-3 text-start font-medium">ביטספיריט</th>
                 <th className="px-3 py-3 text-start font-medium">מכירות</th>
                 <th className="px-3 py-3 text-start font-medium">לוטים</th>
                 <th className="px-3 py-3 text-start font-medium">סכום פטיש</th>
@@ -123,7 +132,14 @@ export function CustomersClient({ rows, canEdit }: { rows: Row[]; canEdit: boole
                     <div>{c.email}</div>
                     <div className="text-muted">{c.phone}</div>
                   </td>
-                  <td className="px-3 py-2.5 text-[12px] text-muted">{c.external.join(", ")}</td>
+                  <td className="px-3 py-2.5 text-[12px]">
+                    <div className="flex flex-wrap gap-1">
+                      {c.bidspiritStates.map((st) => (
+                        <Badge key={st} tone={bsApproval(st).tone}>{bsApproval(st).label}</Badge>
+                      ))}
+                    </div>
+                    {c.bidspiritNumbers.length > 0 && <div className="mt-0.5 text-muted">מס׳ לקוח: <span className="num">{c.bidspiritNumbers.join(", ")}</span></div>}
+                  </td>
                   <td className="num px-3 py-2.5">{c.sales}</td>
                   <td className="num px-3 py-2.5">{c.lots}</td>
                   <td className="num px-3 py-2.5">{formatUsd(c.hammerTotal, "—")}</td>
