@@ -960,6 +960,8 @@ model Catalog {
 /// more for a combined lot). Lot.inventoryItemId is only the "anchor" kept for older code and for the unique index:
 /// always a present member (the first one); it never means "the book of this lot" when the lot has several.
 model Lot {
+  /// shown or hidden in the sale by a person ("פריט מוסתר"). null = never set here: what is on the sales platform is left as it is
+  hidden                 Boolean?
   /// a published lot opened for editing by a manager's password: until when, and for whom (services/publish-lock.ts)
   unlockedUntil          DateTime?
   unlockedForId          String?             @db.Uuid

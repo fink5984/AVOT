@@ -210,7 +210,7 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     await i.listLots(true);
   } else if (i.unhide || managed.some((f) => f !== "sellerId" && (f in remote!.fields ? !sameValue(f, remote!.fields[f], payload.fields[f]) : payload.fields[f] !== ""))) {
     // (the seller is not one of these: it has its own request, below, and a lot whose only change is its seller is not saved again)
-    await platform.saveLot(saleId, i.unhide ? { ...payload.fields, isHidden: "false" } : payload.fields, remote);
+    await platform.saveLot(saleId, i.unhide ? { isHidden: "false", ...payload.fields } : payload.fields, remote);
     action = "UPDATE";
     note("שדות הפריט עודכנו");
     remote = await read(remote.id);

@@ -14,7 +14,7 @@ import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
 import { evaluate, storageIssues } from "./readiness";
 import { catalogContext } from "./sales";
-import { ACTIVE_RUN, currentLots, goneLots, isPending, LIGHT_ROW, queueRun, sentFactsOf, waitingForCombined } from "./sync";
+import { ACTIVE_RUN, currentLots, goneLots, isPending, LIGHT_ROW, onlyHiddenChanged, queueRun, sentFactsOf, waitingForCombined } from "./sync";
 
 /*
  * Automatic synchronization. The server looks at every catalog that has it switched on and starts an ordinary run for
@@ -132,6 +132,12 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
   const blocked = new Set((await evaluate(pending, all, { publishedCover: (await sentFactsOf(sale.id)).cover })).filter((i) => i.blocking).map((i) => i.lotId));
   // the files are looked up only for lots that would otherwise go: a catalog being prepared has hundreds of pictures
   for (const i of await storageIssues(pending.filter((l) => !blocked.has(l.source.lotId)))) blocked.add(i.lotId);
+  // hiding goes by itself even when the lot is held back for something else
+  const hidden = pending.filter((l) => blocked.has(l.source.lotId) && l.payload.fields.isHidden !== undefined);
+  if (hidden.length) {
+    const sent = await db.externalLot.findMany({ where: { saleId: sale.id, lotId: { in: hidden.map((l) => l.source.lotId) } }, select: { lotId: true, externalId: true, hiddenAt: true, syncedSnapshot: true } });
+    for (const l of hidden) if (onlyHiddenChanged(sent.find((r) => r.lotId === l.source.lotId), l.payload)) blocked.delete(l.source.lotId);
+  }
   const ready: string[] = [];
   for (const l of pending) {
     const row = rowOf.get(l.source.lotId);

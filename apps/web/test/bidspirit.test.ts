@@ -87,6 +87,13 @@ describe("bidspirit mapping and diff", () => {
     expect(payloadHash(mapLot(lot, { largeDisplay: true, categoryIds: new Map([["חסידות", "8"]]) }))).toBe("2e1bc50ce636e74f52f16f8cc969745d8f4539708dffb7c005a74e3069fa384e");
   });
 
+  it("hidden is sent only for a lot somebody hid or showed, so untouched lots are not sent again", () => {
+    expect(map(source).fields).not.toHaveProperty("isHidden");
+    expect(payloadHash(map({ ...source, hidden: null }))).toBe(payloadHash(map(source)));
+    expect(map({ ...source, hidden: true }).fields.isHidden).toBe("true");
+    expect(map({ ...source, hidden: false }).fields.isHidden).toBe("false");
+  });
+
   it("the hash changes only with what is sent", () => {
     const p = map(source);
     expect(payloadHash(map({ ...source, images: source.images.map((i) => ({ ...i, storageKey: `moved/${i.storageKey}` })) }))).toBe(payloadHash(p));

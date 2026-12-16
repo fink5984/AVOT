@@ -69,6 +69,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
     books: l.books.map((b) => ({ itemId: b.itemId, inventoryNumber: b.inventoryNumber, title: b.title, locationLabel: b.locationLabel, consignorId: b.consignorId, openNotes: b.openNotes, ai: b.ai })),
     openNotes: l.openNotes,
     consignorChanges: l.consignorChanges,
+    hidden: l.hidden === true,
     consignorId: l.consignorId,
     consignorName: l.consignorName,
     review: l.review,

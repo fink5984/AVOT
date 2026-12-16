@@ -212,6 +212,17 @@ export interface RunTarget {
   link: ExternalSale;
 }
 
+/**
+ * Hiding (or showing again) is all that is new in a lot that is already up. It goes even while something else about the
+ * lot waits for an approval or a fix: nothing else of it is different from what buyers already see.
+ */
+export function onlyHiddenChanged(row: Pick<ExternalLot, "externalId" | "hiddenAt" | "syncedSnapshot"> | undefined, payload: LotPayload): boolean {
+  const was = row?.syncedSnapshot as LotPayload | null | undefined;
+  const hidden = payload.fields.isHidden;
+  if (!row?.externalId || row.hiddenAt || !was || hidden === undefined || was.fields.isHidden === hidden) return false;
+  return payloadHash({ ...was, fields: { ...was.fields, isHidden: hidden } }) === payloadHash(payload);
+}
+
 /** `auto` = the server's own run: only these lots (ready ones) plus the items to hide, whatever the rest of the catalog is */
 export async function queueRun(target: RunTarget, input: z.infer<typeof startSchema>, approvals: Approvals, auto?: { lotIds: string[]; hide: ExternalLot[] }): Promise<StartResult & { kind: string }> {
   const { organizationId, catalog, connection, link } = target;
@@ -269,6 +280,7 @@ export async function queueRun(target: RunTarget, input: z.infer<typeof startSch
     throw new AppError("CONFLICT", wholeCatalog ? `ההעלאה נחסמה: ${lots} לוטים אינם מוכנים. יש לתקן את כולם.` : "הלוט אינו מוכן לסנכרון", { code: "NOT_READY", issues });
   }
   const blocked = new Set(issues.map((i) => i.lotId));
+  for (const l of chosen) if (onlyHiddenChanged(rowOf.get(l.source.lotId), l.payload)) blocked.delete(l.source.lotId);
   chosen = chosen.filter((l) => !blocked.has(l.source.lotId));
   const hide = auto?.hide ?? [];
   const kind = auto ? "AUTO" : wholeCatalog ? "INITIAL" : input.kind;

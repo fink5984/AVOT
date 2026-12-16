@@ -7,7 +7,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from "@dnd-kit/utilities";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRightLeft, Ban, GripVertical, UserRound, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Ban, GripVertical, UserRound, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Eye, EyeOff, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
 import { LOT_STATUSES, PHOTO_CATEGORIES, type CommercialStatus, type ItemReviewStatus, type LotStatus, type PhotoCategory } from "@avot/shared";
 import type { LotReview } from "@/server/services/lots";
 import { Button, ButtonLink, IconButton } from "@/components/ui/button";
@@ -65,6 +65,8 @@ export interface LotRow {
   openNotes: number;
   /** books of the lot with a consignor proposal waiting */
   consignorChanges: string[];
+  /** hidden in the sale: buyers do not see it */
+  hidden: boolean;
   consignorId: string | null;
   consignorName: string | null;
   /** the book's review state, from the inventory (never stored on the lot); aggregated for a combined lot */
@@ -99,6 +101,15 @@ function ReviewCell({ review }: { review: LotReview }) {
       {note && <div className="mt-0.5 text-[11.5px] leading-snug text-muted">{note}</div>}
       {review.lastEditAt && review.total === 1 && review.status !== "APPROVED" && <div className="text-[11px] text-faint">{fmt.relative(review.lastEditAt)}</div>}
     </div>
+  );
+}
+
+function HiddenBadge({ className }: { className?: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1 rounded-md bg-stone px-1.5 py-0.5 text-[11.5px] font-semibold text-ink-2", className)} title="הפריט מוסתר מהקונים">
+      <EyeOff className="size-3" aria-hidden />
+      מוסתר
+    </span>
   );
 }
 
@@ -303,6 +314,17 @@ export function LotsTable({
     }
   }
 
+  async function setHidden(lot: LotRow, hidden: boolean) {
+    if (hidden && !window.confirm(`להסתיר את פריט ${lot.lotNumber} · ${lot.title} מהקונים?\nאם הקטלוג מקושר לביטספיריט, הפריט יוסתר גם שם (גם בקטלוג שפורסם).`)) return;
+    try {
+      await api(`/api/lots/${lot.id}/hidden`, { method: "POST", json: { hidden } });
+      toast.success(hidden ? `פריט ${lot.lotNumber} הוסתר` : `פריט ${lot.lotNumber} מוצג שוב`);
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
+
   async function remove(lot: LotRow) {
     if (!window.confirm(`להסיר את פריט ${lot.lotNumber} · ${lot.title} מהקטלוג?\nהספר, התמונות וההיסטוריה שלו נשארים במלאי (${lot.inventoryNumber}).`)) return;
     try {
@@ -318,6 +340,7 @@ export function LotsTable({
     const items: MenuItems = [];
     if (perms.edit) {
       items.push({ label: "עריכת פרטים", icon: <Pencil />, onSelect: () => openEdit(l.id) });
+      if (l.assignmentStatus === "ACTIVE") items.push(l.hidden ? { label: "הצגת פריט מוסתר", icon: <Eye />, onSelect: () => setHidden(l, false) } : { label: "הסתרת פריט", icon: <EyeOff />, onSelect: () => setHidden(l, true) });
       if (otherCatalogs.length && l.assignmentStatus === "ACTIVE") items.push({ label: "העברה לקטלוג אחר", icon: <ArrowRightLeft />, onSelect: () => setMoveIds([l.id]) });
     }
     if (perms.commercial) {
@@ -508,6 +531,7 @@ export function LotsTable({
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <LotStatusBadge status={l.status} />
+                        {l.hidden && <HiddenBadge />}
                         <CommercialStatusBadge status={l.commercialStatus} className={cn(l.assignmentStatus === "ENDED" && "opacity-70")} />
                         <span className="text-[11.5px] text-muted">
                           <span className="num">{l.photoCount}</span> תמונות
@@ -579,6 +603,7 @@ export function LotsTable({
                             {l.title}
                           </Link>
                           {identLine(l) && <div className="truncate text-[12.5px] text-muted">{identLine(l)}</div>}
+                          {l.hidden && <HiddenBadge className="mt-1 me-1" />}
                           <OpenNotesBadge n={l.openNotes} className="mt-1" />
                     <ConsignorChangeBadge href={l.consignorChanges.length ? `/lots/${l.id}${l.bookCount > 1 ? `?book=${l.consignorChanges[0]}` : ""}#consignor-changes` : null} className="ms-1 mt-1" />
                           <div className="break-words text-[12px] text-muted [overflow-wrap:anywhere]">

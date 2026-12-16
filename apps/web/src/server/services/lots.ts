@@ -108,6 +108,20 @@ export async function getLotForUser(user: UserPrincipal, lotId: string) {
 }
 
 /**
+ * Hide a lot in the sale, or show it again. Allowed on a published catalog too (that is when it is needed): it changes
+ * neither the text nor the price buyers agreed to. The synchronization sends it like any other change.
+ */
+export async function setLotHidden(user: UserPrincipal, lotId: string, hidden: boolean) {
+  const lot = await getLotForUser(user, lotId);
+  if (lot.mergedIntoLotId) throw new AppError("CONFLICT", "הפריט אוחד ללוט אחר - יש להסתיר את הלוט המשולב");
+  if (lot.assignmentStatus !== "ACTIVE") throw new AppError("CONFLICT", "הפריט כבר אינו משויך לקטלוג");
+  if ((lot.hidden ?? false) === hidden) return { hidden };
+  await db.lot.update({ where: { id: lot.id }, data: { hidden } });
+  await audit(user, { action: hidden ? "lot.hidden" : "lot.shown", entityType: "lot", entityId: lot.id, lotId: lot.id, data: { lotNumber: lot.lotNumber } });
+  return { hidden };
+}
+
+/**
  * CLOSED. A new book used to be received and assigned to a catalog in one step; it is now received in the inventory,
  * photographed, and only then assigned (assignToCatalog / "הוסף ספרים מהמלאי"), so a book never sits in a catalog unphotographed.
  */

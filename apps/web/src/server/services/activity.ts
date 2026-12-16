@@ -16,6 +16,8 @@ const ACTION_LABEL: Record<string, string> = {
   "lot.status_changed": "שינה סטטוס פריט",
   "lot.deleted": "מחק פריט",
   "lot.moved_catalog": "העביר פריט לקטלוג אחר",
+  "lot.hidden": "הסתיר פריט מהקונים",
+  "lot.shown": "הציג שוב פריט מוסתר",
   "lot.imported_csv": "ייבא פריטים מ-CSV",
   "lot.category_note": "עדכן סימון קטגוריה",
   "lot.reordered": "שינה סדר פריטים",

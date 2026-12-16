@@ -14,7 +14,7 @@ import { approveReview } from "@/server/services/item-review";
 import { setLotApproval } from "@/server/services/lot-approval";
 import { dissolveLot, mergeLots, removeBookFromLot } from "@/server/services/lot-members";
 import { setStartingPrice } from "@/server/services/lot-pricing";
-import { moveLotToCatalog, updateLot } from "@/server/services/lots";
+import { moveLotToCatalog, setLotHidden, updateLot } from "@/server/services/lots";
 import { moveLotInCatalog } from "@/server/services/lot-order";
 import { setLotAssetHidden, softDeleteAssets } from "@/server/services/assets";
 import { effectiveLotGallery } from "@/server/services/gallery";
@@ -735,6 +735,39 @@ async function automatic(tag: string, lots: number) {
 }
 
 const shown = (s: Setup, id = "227") => remoteSale(s, id).lots.filter((l) => String(l.isHidden) !== "true").map((l) => [String(l.itemIndex), l.mainLangName]).sort();
+
+describe.skipIf(!hasDb)("bidspirit: a hidden item", () => {
+  it("is hidden and shown again in a published catalog, also while the lot waits for something else", async () => {
+    const s = await automatic("bs-hidden", 2);
+    await auto(s.catalog.id);
+    expect(shown(s)).toHaveLength(2);
+    await db.catalog.update({ where: { id: s.catalog.id }, data: { publishedAt: new Date() } });
+    const state = s.mock.read();
+    state.sales.find((x) => String(x.id) === "227")!.state = "READY";
+    s.mock.write(state);
+
+    await setLotHidden(s.org.admin, s.lots[0]!.lotId, true);
+    const hide = (await auto(s.catalog.id))!;
+    expect([hide.status, hide.items.length]).toEqual(["SUCCEEDED", 1]);
+    expect(String(remoteLot(s, 1).isHidden)).toBe("true");
+    expect(shown(s)).toHaveLength(1);
+    expect(await auto(s.catalog.id)).toBeNull();
+
+    // something else holds the lot back: showing it again is not held by that
+    await db.inventoryItem.update({ where: { id: s.lots[0]!.itemId }, data: { reviewStatus: "IN_REVIEW" } });
+    await setLotHidden(s.org.admin, s.lots[0]!.lotId, false);
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(String(remoteLot(s, 1).isHidden)).toBe("false");
+    expect(shown(s)).toHaveLength(2);
+  });
+
+  it("a lot hidden before it ever went up goes up hidden", async () => {
+    const s = await automatic("bs-hidden-new", 1);
+    await setLotHidden(s.org.admin, s.lots[0]!.lotId, true);
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(String(remoteLot(s, 1).isHidden)).toBe("true");
+  });
+});
 
 describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
   it("ready lots go up one by one; a change goes up by itself; nothing to send means no request at all", async () => {

@@ -7,7 +7,7 @@ import { toHtml } from "./html";
  * exact data a run freezes, compares and sends.
  *
  * Only the fields listed in MANAGED_FIELDS are ever written. Everything else on the platform (second language,
- * estimates, reserve, commissions, hidden flags ...) is read and sent back unchanged.
+ * estimates, reserve, commissions, a hidden flag set only there ...) is read and sent back unchanged.
  */
 
 export interface PictureRef {
@@ -25,6 +25,8 @@ export interface PictureRef {
 export interface SourceLot {
   /** a person chose the tags */
   tagsManual?: boolean;
+  /** hidden / shown by a person; null or absent = never set, the platform's own setting stays */
+  hidden?: boolean | null;
   /** the platform seller of the lot's consignor, when a person linked one */
   sellerId?: string | null;
   lotId: string;
@@ -70,6 +72,7 @@ export const MANAGED_FIELDS = {
   internalCatalogNumber: "מספרי מלאי",
   sellerId: "מוכר",
   largeDisplay: "תצוגה גדולה",
+  isHidden: "פריט מוסתר",
 } as const;
 export type ManagedField = keyof typeof MANAGED_FIELDS;
 export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
@@ -111,6 +114,8 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   if (categoryId) fields.categoryId = categoryId;
   if (o.largeDisplay) fields.largeDisplay = "true";
   if (s.sellerId) fields.sellerId = s.sellerId;
+  // only a lot somebody hid or showed here: an untouched lot keeps exactly the data it had (and is not sent again)
+  if (s.hidden === true || s.hidden === false) fields.isHidden = String(s.hidden);
   return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags, tagsManual: !!s.tagsManual };
 }
 
