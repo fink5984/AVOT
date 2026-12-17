@@ -105,6 +105,8 @@ const ACTION_LABEL: Record<string, string> = {
   "item_review.started": "התחיל בדיקת פרטי הפריט",
   "item_review.approved": "אישר את פרטי הפריט",
   "item_review.invalidated": "אישור הפרטים בוטל עקב שינוי מהותי",
+  "inventory.english_updated": "עדכון הטקסט באנגלית",
+  "lot.english_updated": "עדכון הטקסט באנגלית",
   "item_review.reapproved": "אישר מחדש את פרטי הפריט עם תיקוני המפקיד",
   "consignor_change.submitted": "המפקיד שלח תיקונים לאישור",
   "consignor_change.cancelled": "המפקיד ביטל את שליחת התיקונים",
