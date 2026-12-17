@@ -31,3 +31,17 @@ describe.skipIf(!hasDb)("English headline and description: one approval with the
     expect(await item(book.id)).toMatchObject({ reviewStatus: "APPROVED", detailsVersion: before.detailsVersion + 1 });
   });
 });
+
+describe.skipIf(!hasDb)("English: bold is kept, and a change of bold alone is a change (real database)", () => {
+  it("saves the formatting and clears to an empty string, not to nothing", async () => {
+    const ctx = await makeOrg("english-bold");
+    const { item: book } = await createBook(ctx.editor, { title: "ספר" });
+    const read = () => db.inventoryItem.findUniqueOrThrow({ where: { id: book.id } });
+    await setItemEnglish(ctx.editor, book.id, { title: "T", description: "A bold line" });
+    const v = (await read()).detailsVersion;
+    await setItemEnglish(ctx.editor, book.id, { title: "T", description: "A bold line", format: [{ t: "A " }, { t: "bold", b: true }, { t: " line" }] });
+    expect(await read()).toMatchObject({ detailsVersion: v + 1, descriptionEnFormat: [{ t: "A " }, { t: "bold", b: true }, { t: " line" }] });
+    await setItemEnglish(ctx.editor, book.id, { title: "", description: "" });
+    expect(await read()).toMatchObject({ headlineEn: "", descriptionEn: "", descriptionEnFormat: null });
+  });
+});

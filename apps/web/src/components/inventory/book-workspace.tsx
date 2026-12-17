@@ -12,7 +12,7 @@ import { ItemVersionsButton } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { PublishLockBar } from "@/components/publish-lock-bar";
 import { PUBLISH_LOCK_MESSAGE, publishLockOfBook } from "@/server/services/publish-lock";
-import { serializeItemFormat } from "@/lib/rich-text";
+import { englishSegments, serializeItemFormat } from "@/lib/rich-text";
 import { formatUsd } from "@/lib/money";
 import { fmt } from "@/i18n";
 import { consignorStamp, itemConsignorChanges } from "@/server/services/consignor-changes";
@@ -128,7 +128,7 @@ export async function BookWorkspace({
           barcode: item.barcode !== item.inventoryNumber ? item.barcode : null,
           consignorId: item.consignor?.id ?? null,
         }}
-        english={{ title: item.headlineEn ?? "", description: item.descriptionEn ?? "" }}
+        english={{ title: item.headlineEn ?? "", description: item.descriptionEn ?? "", format: englishSegments(item.descriptionEnFormat) }}
         inventoryNumber={item.inventoryNumber}
         consignor={item.consignor ? { id: item.consignor.id, name: item.consignor.name } : null}
         summary={summary}

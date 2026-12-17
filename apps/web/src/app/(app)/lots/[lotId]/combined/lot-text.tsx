@@ -48,7 +48,7 @@ export function LotTextPanel({
   fromAi,
   english,
 }: {
-  english: { title: string; description: string };
+  english: { title: string; description: string; format: Segment[] | null };
   lotId: string;
   title: string;
   description: string | null;
@@ -233,7 +233,7 @@ export function LotTextPanel({
 
         <LanguageSwitch value={language} onChange={setLanguage} />
         <div className={language === "en" ? undefined : "hidden"}>
-          <EnglishText url={`/api/lots/${lotId}/english`} title={english.title} description={english.description} canEdit={canEdit} onDirtyChange={setEnglishDirty} />
+          <EnglishText url={`/api/lots/${lotId}/english`} title={english.title} description={english.description} format={english.format} canEdit={canEdit} onDirtyChange={setEnglishDirty} />
         </div>
         <div className={language === "he" ? "space-y-4" : "hidden"}>
         <Field label="כותרת קטלוגית">{(p) => <Input {...p} value={titleV} readOnly={!canEdit} maxLength={300} onChange={(e) => setTitleV(e.target.value)} />}</Field>

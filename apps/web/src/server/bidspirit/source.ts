@@ -9,7 +9,7 @@ import { defaultSourceKind, sourceFileOf, sourceFingerprint } from "../services/
 import { photoReadinessMany, type PhotoReadiness } from "../services/photo-readiness";
 import { isLotTextApproved } from "../services/lot-approval-state";
 import { sameText } from "../ai/text";
-import { ITEM_FORMAT_FIELDS, readTextFormat } from "@/lib/rich-text";
+import { ITEM_FORMAT_FIELDS, englishSegments, readTextFormat } from "@/lib/rich-text";
 import type { PictureRef, SourceLot } from "./mapper";
 import { cleanTags } from "./tags";
 import { PHOTO_CATEGORIES } from "@avot/shared";
@@ -255,7 +255,12 @@ export async function loadCatalogLots(organizationId: string, catalogId: string,
     // the platform's tags, from the books themselves (a lot of several books: the first two between them)
     const tags = cleanTags(items.flatMap((it) => it.bidspiritTags ?? []));
 
+    // the English: the lot's own for a combined lot, else the book's
+    const en = combined ? lot : first;
+    const english = en.headlineEn === null && en.descriptionEn === null ? null : { title: en.headlineEn ?? "", description: en.descriptionEn ?? "", format: englishSegments(en.descriptionEnFormat) };
+
     const source: SourceLot = {
+      english,
       lotId: lot.id,
       lotNumber: lot.lotNumber,
       title: title ?? null,

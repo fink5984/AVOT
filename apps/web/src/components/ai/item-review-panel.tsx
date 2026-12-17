@@ -168,7 +168,7 @@ export function ItemReviewPanel({
   headerActions,
   english,
 }: {
-  english: { title: string; description: string };
+  english: { title: string; description: string; format: Segment[] | null };
   itemId: string;
   /** buttons at the top of the panel (research, version history) */
   headerActions?: React.ReactNode;
@@ -805,7 +805,7 @@ export function ItemReviewPanel({
           <LanguageSwitch value={language} onChange={setLanguage} />
           {/* both stay mounted: what was typed and not yet saved is not lost by switching */}
           <div className={cn(language !== "en" && "hidden")}>
-            <EnglishText url={`/api/inventory/${itemId}/english`} title={english.title} description={english.description} canEdit={canEdit && !catalogLock}
+            <EnglishText url={`/api/inventory/${itemId}/english`} title={english.title} description={english.description} format={english.format} canEdit={canEdit && !catalogLock}
               onDirtyChange={setEnglishDirty}
               onSaved={(r) => {
                 if (r.detailsVersion !== undefined) version.current = r.detailsVersion;

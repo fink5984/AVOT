@@ -6,7 +6,7 @@ import type { Segment } from "@/lib/rich-text";
  * own line breaks and indentation - so a text is compared by what a reader sees, not by its markup.
  */
 
-export const RICH_FIELDS = new Set(["mainLangDesc", "mainLangConditionReport"]);
+export const RICH_FIELDS = new Set(["mainLangDesc", "secondLangDesc", "mainLangConditionReport"]);
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 

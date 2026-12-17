@@ -19,7 +19,7 @@ import { currentLots, sentFactsOf, type CurrentLot } from "./sync";
  */
 
 /** raise it when the way a lot is worked out changes: everything saved is then worked out again */
-export const STAMP_VERSION = "3";
+export const STAMP_VERSION = "4";
 export const MAX_AGE_MS = 10 * 60_000;
 
 /** the stamp of every lot of the catalog, made by the database */

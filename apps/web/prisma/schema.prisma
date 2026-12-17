@@ -433,6 +433,8 @@ model InventoryItem {
   /// the English headline and description, for buyers abroad: kept beside the Hebrew; editing them touches no approval
   headlineEn               String?
   descriptionEn            String?
+  /// bold / underline of descriptionEn, as text segments (src/lib/rich-text.ts)
+  descriptionEnFormat      Json?
   /// character formatting (bold / underline / color) of bibliographicNotes, conditionNotes and catalogDescription, as text
   /// segments; shown only while the segments spell exactly the stored text (src/lib/rich-text.ts)
   textFormat               Json?
@@ -985,6 +987,7 @@ model Lot {
   /// the English headline and description of a COMBINED lot (an ordinary lot shows its book's)
   headlineEn             String?
   descriptionEn          String?
+  descriptionEnFormat    Json?
   internalNotes          String?
   author                 String?
   printYear              String?

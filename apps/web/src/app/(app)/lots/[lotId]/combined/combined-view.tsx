@@ -26,7 +26,7 @@ import { cn } from "@/lib/cn";
 import { LotMenu, LotNotes } from "../lot-client";
 import { BooksPanel, type LotBook } from "./books-panel";
 import { CombinedGallery, type GalleryAsset } from "./combined-gallery";
-import { readTextFormat } from "@/lib/rich-text";
+import { englishSegments, readTextFormat } from "@/lib/rich-text";
 import { PublishLockBar } from "@/components/publish-lock-bar";
 import { PUBLISH_LOCK_MESSAGE, publishLockOfLot } from "@/server/services/publish-lock";
 import { LotTextPanel } from "./lot-text";
@@ -301,7 +301,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             <LotTextPanel
               lotId={lot.id}
               title={lot.title}
-              english={{ title: lot.headlineEn ?? "", description: lot.descriptionEn ?? "" }}
+              english={{ title: lot.headlineEn ?? "", description: lot.descriptionEn ?? "", format: englishSegments(lot.descriptionEnFormat) }}
               description={lot.description}
               descriptionFormat={readTextFormat(lot.textFormat).description ?? null}
               canGenerate={can(user.role, "ai.analyze") && can(user.role, "ai.apply") && open && !textLock}

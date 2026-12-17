@@ -108,6 +108,12 @@ export function readTextFormat(raw: unknown, fields: readonly string[] = LOT_FOR
   return out;
 }
 
+/** The stored formatting of the English description (its own column: a list of segments), read defensively. */
+export function englishSegments(raw: unknown): Segment[] | null {
+  const parsed = segmentsSchema.safeParse(raw);
+  return parsed.success ? mergeSegments(parsed.data) : null;
+}
+
 /** A book's stored formatting as the review panel's single string value (null = none). */
 export function serializeItemFormat(raw: unknown): string | null {
   const f = readTextFormat(raw, ITEM_FORMAT_FIELDS);

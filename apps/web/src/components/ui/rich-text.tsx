@@ -216,7 +216,13 @@ export function RichTextEditor({
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
+  dir,
+  colors = true,
 }: {
+  /** the direction of the text being written (the page's, unless said) */
+  dir?: "ltr" | "rtl";
+  /** the colour buttons; off where colour is not kept */
+  colors?: boolean;
   id?: string;
   value: Segment[];
   onChange: (segs: Segment[]) => void;
@@ -429,12 +435,12 @@ export function RichTextEditor({
           <Underline />
         </button>
         <span className="mx-1 h-4 w-px bg-rule-strong" aria-hidden />
-        {TEXT_COLORS.map((c) => (
+        {colors && TEXT_COLORS.map((c) => (
           <button key={c.value} type="button" className={tool} title={`צבע: ${c.label}`} aria-label={`צבע ${c.label}`} disabled={disabled} onMouseDown={keep} onClick={() => format({ c: c.value })}>
             <span className="size-3.5 rounded-full ring-1 ring-black/10" style={{ background: c.value }} />
           </button>
         ))}
-        <button type="button" className={tool} title="ללא צבע" aria-label="ללא צבע" disabled={disabled} onMouseDown={keep} onClick={() => format({ c: null })}>
+        <button type="button" className={cn(tool, !colors && "hidden")} title="ללא צבע" aria-label="ללא צבע" disabled={disabled} onMouseDown={keep} onClick={() => format({ c: null })}>
           <span className="relative size-3.5 overflow-hidden rounded-full bg-paper ring-1 ring-rule-strong">
             <span className="absolute inset-x-[-2px] top-1/2 h-px -rotate-45 bg-danger" />
           </span>
@@ -449,6 +455,8 @@ export function RichTextEditor({
         ref={ref}
         id={id}
         role="textbox"
+        dir={dir}
+        lang={dir === "ltr" ? "en" : undefined}
         aria-multiline
         aria-label={ariaLabel}
         aria-invalid={ariaInvalid}

@@ -6,7 +6,7 @@ import { toHtml } from "./html";
  * AVOT's published form of a lot -> the Bidspirit fields. Pure: the input is what source.ts read, the output is the
  * exact data a run freezes, compares and sends.
  *
- * Only the fields listed in MANAGED_FIELDS are ever written. Everything else on the platform (second language,
+ * Only the fields listed in MANAGED_FIELDS are ever written. Everything else on the platform (a second language AVOT never had,
  * estimates, reserve, commissions, a hidden flag set only there ...) is read and sent back unchanged.
  */
 
@@ -37,6 +37,8 @@ export interface SourceLot {
   descriptionFormat?: Segment[] | null;
   author: string | null;
   condition: string | null;
+  /** the English of the lot (platform's second language); null = never had any: the platform's field is left alone */
+  english?: { title: string; description: string; format: Segment[] | null } | null;
   /** USD, "150.00" */
   price: string | null;
   categoryName: string | null;
@@ -66,6 +68,8 @@ export const MANAGED_FIELDS = {
   mainLangDesc: "תיאור",
   mainLangAuthor: "מחבר",
   mainLangConditionReport: "מצב",
+  secondLangName: "כותרת באנגלית",
+  secondLangDesc: "תיאור באנגלית",
   startPrice: "מחיר פתיחה",
   currency: "מטבע",
   categoryId: "קטגוריה",
@@ -108,13 +112,14 @@ export interface MapOptions {
 export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   const categoryId = s.categoryName ? o.categoryIds.get(s.categoryName.trim()) : undefined;
   const title = plain(s.title);
-  let name = title;
-  let description = toHtml(trimSegments(segmentsFor(s.description, s.descriptionFormat)));
-  if (o.headlineInDescription && title) {
-    name = "";
+  // the platform's title field and description, of one language
+  const published = (headline: string, text: string | null, format: Segment[] | null | undefined) => {
+    const description = toHtml(trimSegments(segmentsFor(text, format)));
+    if (!o.headlineInDescription || !headline) return { name: headline, description };
     // one empty line under the headline; the space keeps the words apart where the platform drops line breaks (its list)
-    description = [toHtml([{ t: title, b: true }]), description].filter(Boolean).join(" <br /><br />");
-  }
+    return { name: "", description: [toHtml([{ t: headline, b: true }]), description].filter(Boolean).join(" <br /><br />") };
+  };
+  const { name, description } = published(title, s.description, s.descriptionFormat);
   const fields: Record<string, string> = {
     itemIndex: String(s.lotNumber),
     mainLangName: name,
@@ -130,6 +135,11 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   // the house's decision (for now): the condition is only what the approved description says. The platform's separate
   // field is sent EMPTY, which also clears a note that was put there before.
   fields.mainLangConditionReport = "";
+  if (s.english) {
+    const en = published(plain(s.english.title), s.english.description, s.english.format);
+    fields.secondLangName = en.name;
+    fields.secondLangDesc = en.description;
+  }
   // no match: the category on the platform is left alone
   if (categoryId) fields.categoryId = categoryId;
   if (o.largeDisplay) fields.largeDisplay = "true";
