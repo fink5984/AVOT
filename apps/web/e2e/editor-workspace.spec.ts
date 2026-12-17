@@ -8,6 +8,12 @@ import { apiConsignor, login, markPhotoComplete, addLotViaInventory } from "./he
  *   E2E_FAKE_AI=1 E2E_BASE_URL=http://localhost:3200 npx playwright test e2e/editor-workspace.spec.ts
  */
 
+/** the notes open from the tag at the top of the book's page */
+async function openNotes(page: Page) {
+  await page.getByTestId("review-notes-button").click();
+  return page.getByTestId("review-notes");
+}
+
 async function lotWithBook(page: Page, title: string) {
   const origin = new URL(page.url()).origin;
   const consignor = await apiConsignor(page);
@@ -27,9 +33,9 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
     await login(page);
     const { catalogId, lotId, itemId } = await lotWithBook(page, `ספר הערות ${Date.now()}`);
 
-    // inventory: an empty, small panel with the invitation to add
+    // inventory: nothing waits, the tag opens an empty panel with the invitation to add
     await page.goto(`/inventory/${itemId}`);
-    const panel = page.getByTestId("review-notes");
+    const panel = await openNotes(page);
     await expect(panel).toContainText("אין הערות פתוחות");
     await expect(panel).toContainText("לא נשלח ל-AI");
     await panel.getByLabel("הערה חדשה לבדיקה").fill("לבדוק אם החתימה היא של רבי משה");
@@ -37,9 +43,10 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
     await expect(panel).toContainText("1 פתוחות");
     await expect(panel.getByTestId("review-note")).toContainText("לבדוק אם החתימה היא של רבי משה");
 
-    // the lot page shows exactly that note, open and prominent
+    // the lot page counts that note at the top, and opens exactly it
     await page.goto(`/lots/${lotId}`);
-    const lotPanel = page.getByTestId("review-notes");
+    await expect(page.getByTestId("review-notes-button")).toHaveAttribute("data-open-notes", "1");
+    const lotPanel = await openNotes(page);
     await expect(lotPanel).toHaveAttribute("data-open-notes", "1");
     await expect(lotPanel).toContainText("לבדוק אם החתימה היא של רבי משה");
     // add from the catalog
@@ -61,6 +68,7 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
 
     // handle one note from the inventory page: verified with a conclusion
     await page.goto(`/inventory/${itemId}`);
+    await openNotes(page);
     const note = page.getByTestId("review-note").filter({ hasText: "חסרים שני דפים" });
     await note.getByRole("button", { name: "נבדק ולא אומת" }).click();
     await note.getByLabel("מסקנת הבדיקה").fill("הספר שלם, נבדק מול הדגימה");
@@ -69,7 +77,7 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
 
     // the lot page: status, conclusion, who and when - and nothing was deleted
     await page.goto(`/lots/${lotId}`);
-    const handled = page.getByTestId("review-notes").locator("details");
+    const handled = (await openNotes(page)).locator("details");
     await expect(handled).toContainText("נבדק ולא אומת");
     await expect(handled).toContainText("הספר שלם, נבדק מול הדגימה");
     await expect(handled).toContainText("נבדקה על ידי");
@@ -79,10 +87,10 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
     const page2 = await ctx2.newPage();
     await login(page2);
     await page2.goto(`/inventory/${itemId}`);
-    await expect(page2.getByTestId("review-notes")).toHaveAttribute("data-open-notes", "1");
+    await expect(page2.getByTestId("review-notes-button")).toHaveAttribute("data-open-notes", "1");
     await page.getByTestId("review-notes").getByLabel("הערה חדשה לבדיקה").fill("להשוות את ההקדשה לכתב יד מאומת");
     await page.getByTestId("review-notes").getByRole("button", { name: "הוספת הערה" }).click();
-    await expect(page2.getByTestId("review-notes")).toHaveAttribute("data-open-notes", "2", { timeout: 25_000 });
+    await expect(page2.getByTestId("review-notes-button")).toHaveAttribute("data-open-notes", "2", { timeout: 25_000 });
     await ctx2.close();
   });
 
@@ -99,7 +107,7 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
       void d.dismiss();
     });
     await page.getByRole("button", { name: "סיום בדיקה ואישור" }).click();
-    await expect(page.getByTestId("review-notes")).toHaveAttribute("data-open-notes", "1");
+    await expect(page.getByTestId("review-notes-button")).toHaveAttribute("data-open-notes", "1");
   });
 
   test("the photographer's notes are a secondary, collapsible area; the review notes stay in view", async ({ page }) => {
@@ -111,7 +119,7 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
     await expect(secondary).not.toHaveAttribute("open", "");
     await secondary.getByText("הערות המצלם").first().click();
     await expect(secondary.getByLabel("הערות המצלם")).toBeVisible();
-    await expect(page.getByTestId("review-notes")).toBeVisible();
+    await expect(page.getByTestId("review-notes-button")).toBeVisible();
   });
 
   test("a phone: the notes are high on the page, readable, and can be added and closed", async ({ browser }) => {
@@ -121,11 +129,12 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
     const { itemId, origin } = await lotWithBook(page, `ספר נייד ${Date.now()}`);
     await page.request.post(`/api/inventory/${itemId}/review-notes`, { data: { text: "הערה בנייד" }, headers: { origin } });
     await page.goto(`/inventory/${itemId}`);
-    const panel = page.getByTestId("review-notes");
-    await expect(panel).toBeVisible();
-    // before the long edit panel, within the first screens
-    const top = await panel.evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
-    expect(top).toBeLessThan(2400);
+    const tag = page.getByTestId("review-notes-button");
+    await expect(tag).toBeVisible();
+    // at the top of the page, seen without scrolling
+    const top = await tag.evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+    expect(top).toBeLessThan(800);
+    const panel = await openNotes(page);
     await panel.getByLabel("הערה חדשה לבדיקה").fill("עוד הערה מהנייד");
     await panel.getByRole("button", { name: "הוספת הערה" }).click();
     await expect(panel).toHaveAttribute("data-open-notes", "2");

@@ -47,6 +47,9 @@ export async function uploadPhoto(page: Page, itemId: string, opts: { w?: number
   const body = (await reg.json()) as { assetId: string; files: { uploadUrl: string }[] };
   const put = await page.request.put(body.files[0]!.uploadUrl, { data: bytes, headers: { origin, "content-type": "image/jpeg" } });
   expect(put.ok(), await put.text()).toBeTruthy();
+  // the picture is processed by a background job; until then the book can be neither assigned, merged nor approved
+  // (its thumbnail exists once it was)
+  await expect.poll(async () => (await page.request.get(`/api/assets/${body.assetId}/thumb`)).status(), { timeout: 60_000 }).toBe(200);
   return body.assetId;
 }
 

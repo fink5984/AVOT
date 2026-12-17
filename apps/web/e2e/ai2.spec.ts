@@ -33,21 +33,23 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   // the progress panel is shown only while it runs: against the fake model the run may end before it is seen
   await expect(ai).toHaveAttribute("data-ai-status", "COMPLETED", { timeout: 120_000 });
 
-  const prep = page.getByTestId("catalog-prep");
+  await page.getByTestId("catalog-prep").click();
+  const prep = page.getByRole("dialog");
   const tab = (name: RegExp | string) => prep.getByRole("tablist", { name: "הכנה לקטלוג" }).getByRole("tab", { name });
   await expect(prep).toContainText("מוכן", { timeout: 60_000 });
-  await prep.getByRole("button", { expanded: false }).click();
   await expect(prep.getByTestId("prep-categories")).toContainText("מוסר");
   await expect(prep.getByTestId("prep-categories")).toContainText("הקדשה");
   await expect(prep.getByTestId("prep-summary")).toContainText("הקדשה בכתב ידו של המחבר");
-  await shot(page, "01-highlight-categories", "[data-testid=catalog-prep]");
+  await shot(page, "01-highlight-categories", "dialog[open]");
 
   await tab("הערכת שווי").click();
   const valuation = prep.getByTestId("valuation");
   await expect(valuation).toContainText("$600 - $900");
   await expect(valuation).toContainText("$500");
   await expect(valuation).toContainText("לא נמכר");
-  await shot(page, "02-valuation", "[data-testid=catalog-prep]");
+  await shot(page, "02-valuation", "dialog[open]");
+
+  await prep.getByRole("button", { name: "סגירה" }).click();
 
   const media = page.getByTestId("book-media");
   const mediaTab = (name: string | RegExp) => media.getByRole("tablist", { name: "תמונות הספר" }).getByRole("tab", { name });
