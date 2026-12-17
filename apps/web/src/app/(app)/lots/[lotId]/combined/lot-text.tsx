@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/toast";
 import { fmt } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { hasFormatting, mergeSegments, plainText, segmentsFor, type Segment } from "@/lib/rich-text";
+import { EnglishText, LanguageSwitch, type TextLanguage } from "@/components/english-text";
 import type { LotAiRunSummary } from "@/server/services/lot-ai";
 
 interface AiState {
@@ -45,7 +46,9 @@ export function LotTextPanel({
   canGenerate,
   initialNeedsUpdate,
   fromAi,
+  english,
 }: {
+  english: { title: string; description: string };
   lotId: string;
   title: string;
   description: string | null;
@@ -76,6 +79,8 @@ export function LotTextPanel({
   const [desc, setDesc] = useState<Segment[]>(savedSegs);
   const [busy, setBusy] = useState<"save" | "approve" | "ai" | "dismiss" | null>(null);
   const [ai, setAi] = useState<AiState | null>(null);
+  const [language, setLanguage] = useState<TextLanguage>("he");
+  const [englishDirty, setEnglishDirty] = useState(false);
 
   // the page reads the server again by itself: what is typed stays, unless the saved text really changed (an AI text, somebody else's edit)
   const seen = useRef(JSON.stringify(saved));
@@ -226,11 +231,17 @@ export function LotTextPanel({
           </div>
         )}
 
+        <LanguageSwitch value={language} onChange={setLanguage} />
+        <div className={language === "en" ? undefined : "hidden"}>
+          <EnglishText url={`/api/lots/${lotId}/english`} title={english.title} description={english.description} canEdit={canEdit} onDirtyChange={setEnglishDirty} />
+        </div>
+        <div className={language === "he" ? "space-y-4" : "hidden"}>
         <Field label="כותרת קטלוגית">{(p) => <Input {...p} value={titleV} readOnly={!canEdit} maxLength={300} onChange={(e) => setTitleV(e.target.value)} />}</Field>
         <Field label="תיאור קטלוגי">
           {(p) => <RichTextEditor {...p} aria-label="תיאור קטלוגי" rows={12} maxLength={20000} value={desc} onChange={setDesc} disabled={!canEdit} />}
         </Field>
         <p className="text-[12px] text-muted">אפשר לסמן מילים ולהדגיש אותן, להוסיף קו תחתון וצבע, כמו בפריט רגיל.</p>
+        </div>
         {dirty && canEdit && (
           <div className="flex gap-2">
             <Button variant="primary" loading={busy === "save"} disabled={!!busy || !titleV.trim()} onClick={save}>
@@ -260,10 +271,10 @@ export function LotTextPanel({
             </>
           ) : canApprove ? (
             <>
-              <Button variant="primary" icon={<Check />} loading={busy === "approve"} disabled={!!block || dirty || !!busy} onClick={() => approve(true)}>
+              <Button variant="primary" icon={<Check />} loading={busy === "approve"} disabled={!!block || dirty || englishDirty || !!busy} onClick={() => approve(true)}>
                 אישור פרטי הלוט
               </Button>
-              {(dirty || block) && <span className="text-warn">{dirty ? "יש לשמור את השינויים לפני האישור" : block}</span>}
+              {(dirty || englishDirty || block) && <span className="text-warn">{dirty || englishDirty ? "יש לשמור את השינויים לפני האישור" : block}</span>}
             </>
           ) : (
             <span className="text-muted">{block ?? "ממתין לאישור של מי שמוסמך לאשר."}</span>

@@ -18,6 +18,7 @@ import { fmt, t } from "@/i18n";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { RichTextEditor } from "@/components/ui/rich-text";
+import { EnglishText, LanguageSwitch, type TextLanguage } from "@/components/english-text";
 import { ITEM_FORMAT_FIELDS, hasFormatting, plainText, readTextFormat, segmentsFor, serializeItemFormat, type Segment } from "@/lib/rich-text";
 import type { AiState } from "@/server/services/ai-analysis";
 import { RunCompare } from "./run-compare";
@@ -165,7 +166,9 @@ export function ItemReviewPanel({
   consignor: serverConsignor,
   summary,
   headerActions,
+  english,
 }: {
+  english: { title: string; description: string };
   itemId: string;
   /** buttons at the top of the panel (research, version history) */
   headerActions?: React.ReactNode;
@@ -202,6 +205,8 @@ export function ItemReviewPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [reviewStatus, setReviewStatus] = useState<ItemReviewStatus>(ai.reviewStatus);
   const [busy, setBusy] = useState<string | null>(null);
+  const [language, setLanguage] = useState<TextLanguage>("he");
+  const [englishDirty, setEnglishDirty] = useState(false);
   const [showRuns, setShowRuns] = useState(false);
   const [showAllReview, setShowAllReview] = useState(false);
   const [additions, setAdditions] = useState("");
@@ -797,7 +802,18 @@ export function ItemReviewPanel({
         )}
 
 
-          <div className="space-y-4" id="catalog-content">
+          <LanguageSwitch value={language} onChange={setLanguage} />
+          {/* both stay mounted: what was typed and not yet saved is not lost by switching */}
+          <div className={cn(language !== "en" && "hidden")}>
+            <EnglishText url={`/api/inventory/${itemId}/english`} title={english.title} description={english.description} canEdit={canEdit && !catalogLock}
+              onDirtyChange={setEnglishDirty}
+              onSaved={(r) => {
+                if (r.detailsVersion !== undefined) version.current = r.detailsVersion;
+                if (r.reviewStatus) setReviewStatus(r.reviewStatus as ItemReviewStatus);
+              }}
+            />
+          </div>
+          <div className={cn("space-y-4", language !== "he" && "hidden")} id="catalog-content">
             {isAiBusy(ai.aiStatus) && <p className="rounded-md bg-info-soft px-3 py-2 text-[12.5px] text-ink-2">{AI_TEXT_LOCK_MESSAGE}.</p>}
             {text("catalogHeadline", { className: "text-[16px] font-semibold" })}
             {text("catalogDescription", { rows: 10 })}
@@ -812,7 +828,7 @@ export function ItemReviewPanel({
               </Button>
             )}
             {canApprove && !approved && (
-              <Button variant="primary" icon={<CheckCircle2 />} loading={busy === "approve"} disabled={status === "conflict" || busyAi || !!approveBlock} title={approveBlock ?? undefined} onClick={() => void review("approve")} data-testid="approve-button">
+              <Button variant="primary" icon={<CheckCircle2 />} loading={busy === "approve"} disabled={status === "conflict" || busyAi || !!approveBlock || englishDirty} title={approveBlock ?? undefined} onClick={() => void review("approve")} data-testid="approve-button">
                 סיום בדיקה ואישור
               </Button>
             )}
@@ -830,6 +846,7 @@ export function ItemReviewPanel({
               יש <span className="num">{openNotes}</span> הערות לבדיקה פתוחות על הספר. אפשר לאשר, אבל הבירורים טרם הושלמו.
             </p>
           )}
+          {canApprove && !approved && englishDirty && <p className="text-[12.5px] text-warn">יש לשמור את השינויים באנגלית לפני האישור.</p>}
           {canApprove && !approved && approveBlock && (
             <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" role="status" data-testid="approve-photo-gate">
               {approveBlock}

@@ -301,6 +301,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
             <LotTextPanel
               lotId={lot.id}
               title={lot.title}
+              english={{ title: lot.headlineEn ?? "", description: lot.descriptionEn ?? "" }}
               description={lot.description}
               descriptionFormat={readTextFormat(lot.textFormat).description ?? null}
               canGenerate={can(user.role, "ai.analyze") && can(user.role, "ai.apply") && open && !textLock}

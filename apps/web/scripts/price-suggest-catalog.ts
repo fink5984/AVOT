@@ -66,7 +66,7 @@ async function run() {
   mkdirSync(outDir, { recursive: true });
   const catalogs = await db.catalog.findMany({ where: { number }, select: { id: true } });
   if (catalogs.length !== 1) throw new Error(`catalog ${number}: ${catalogs.length} found`);
-  const lots = await db.lot.findMany({ where: { catalogId: catalogs[0]!.id, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true, title: true, description: true, compositionVersion: true, textFormat: true, textApprovedHash: true, members: { where: { removedAt: null }, select: { item: { select: { reviewStatus: true } } } } } });
+  const lots = await db.lot.findMany({ where: { catalogId: catalogs[0]!.id, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true, title: true, description: true, headlineEn: true, descriptionEn: true, compositionVersion: true, textFormat: true, textApprovedHash: true, members: { where: { removedAt: null }, select: { item: { select: { reviewStatus: true } } } } } });
   // --approved: a single book whose details were approved, or a combined lot whose own text approval still holds
   const wanted = flag("approved") ? lots.filter((l) => (l.members.length > 1 ? isLotTextApproved(l) : l.members[0]?.item.reviewStatus === "APPROVED")) : lots;
   const todo = wanted.filter((l) => !existsSync(path.join(outDir, `${l.id}.json`))).slice(0, Number(flag("limit") ?? 10_000));

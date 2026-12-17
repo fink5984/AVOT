@@ -128,6 +128,7 @@ export async function BookWorkspace({
           barcode: item.barcode !== item.inventoryNumber ? item.barcode : null,
           consignorId: item.consignor?.id ?? null,
         }}
+        english={{ title: item.headlineEn ?? "", description: item.descriptionEn ?? "" }}
         inventoryNumber={item.inventoryNumber}
         consignor={item.consignor ? { id: item.consignor.id, name: item.consignor.name } : null}
         summary={summary}

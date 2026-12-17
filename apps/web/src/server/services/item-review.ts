@@ -26,6 +26,10 @@ import { requestFinalize } from "./finalize-request";
  * Only the explicit approve request moves an item to APPROVED.
  */
 
+/** The English texts are approved together with the Hebrew: one approval, and a change of either ends it. */
+export type EnglishField = "headlineEn" | "descriptionEn";
+const ENGLISH_LABEL: Record<EnglishField, string> = { headlineEn: "כותרת באנגלית", descriptionEn: "תיאור באנגלית" };
+
 /** Changes to these fields are "material": they invalidate an approval. */
 export const MATERIAL_FIELDS = AI_WRITABLE;
 
@@ -37,10 +41,10 @@ export function changedMaterialFields(before: Record<string, unknown>, patch: Re
  * Called inside the transaction of a human edit. A material change of an APPROVED item withdraws the approval
  * (→ IN_REVIEW by the editing user); a material change of an item waiting for review starts the review.
  */
-export async function reviewAfterHumanEdit(tx: Tx, user: UserPrincipal, item: { id: string; reviewStatus: string; approvedAt?: Date | null; approvedById?: string | null; approvedVersion?: number | null }, changed: AiWritable[]) {
+export async function reviewAfterHumanEdit(tx: Tx, user: UserPrincipal, item: { id: string; reviewStatus: string; approvedAt?: Date | null; approvedById?: string | null; approvedVersion?: number | null }, changed: (AiWritable | EnglishField)[]) {
   if (!changed.length) return null;
   if (item.reviewStatus === "APPROVED") {
-    await changeStatus(tx, user, item.id, "REVIEW", "IN_REVIEW", { reason: `האישור בוטל: שונו ${changed.map((f) => FIELD_LABEL[f]).join(", ")}`, refType: "edit" });
+    await changeStatus(tx, user, item.id, "REVIEW", "IN_REVIEW", { reason: `האישור בוטל: שונו ${changed.map((f) => (f === "headlineEn" || f === "descriptionEn" ? ENGLISH_LABEL[f] : FIELD_LABEL[f])).join(", ")}`, refType: "edit" });
     await audit(user, { action: "item_review.invalidated", entityType: "inventory", entityId: item.id, inventoryItemId: item.id, data: { fields: changed, previousApprovedById: item.approvedById ?? null, previousApprovedAt: item.approvedAt?.toISOString() ?? null, previousApprovedVersion: item.approvedVersion ?? null } }, tx);
     return "invalidated" as const;
   }
