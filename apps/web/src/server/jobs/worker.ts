@@ -233,7 +233,7 @@ export function startJobWorker() {
   const publication = () => void refreshPublication().catch((err) => log.error("bidspirit publication look failed", { err }));
   setInterval(publication, AUTO_INTERVAL_MS).unref();
   setTimeout(publication, 30_000).unref();
-  setInterval(() => void sweepAutoSync().catch((err) => log.error("bidspirit automatic sync failed", { err })), AUTO_INTERVAL_MS).unref();
+  setInterval(() => void sweepAutoSync({ full: true }).catch((err) => log.error("bidspirit automatic sync failed", { err })), AUTO_INTERVAL_MS).unref();
   setTimeout(maintenance, 15_000).unref();
   // whatever waited while the server was down or being replaced goes now, not in an hour
   pokeAutoSync();

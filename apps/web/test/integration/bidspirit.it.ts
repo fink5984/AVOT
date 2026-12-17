@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import sharp from "sharp";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import * as source from "@/server/bidspirit/source";
 import { db } from "@/server/db";
 import { storage } from "@/server/storage";
 import type { UserPrincipal } from "@/server/auth/principal";
@@ -927,6 +928,24 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     await setStartingPrice(s.org.admin, a, { price: "555" });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
     expect(remoteLot(s, 4).startPrice).toBe("555");
+  });
+
+  it("after one lot is edited the automatic look reads that lot alone, not the catalog", async () => {
+    const s = await automatic("bs-narrow", 4);
+    await auto(s.catalog.id);
+    await auto(s.catalog.id);
+
+    const reads = vi.spyOn(source, "loadCatalogLots");
+    expect(await auto(s.catalog.id)).toBeNull();
+    expect(reads, "nothing changed: no lot is read").not.toHaveBeenCalled();
+
+    await setStartingPrice(s.org.admin, s.lots[1]!.lotId, { price: "250" });
+    const run = (await auto(s.catalog.id))!;
+    expect(run.status).toBe("SUCCEEDED");
+    expect(run.items).toHaveLength(1);
+    expect(reads).toHaveBeenCalled();
+    for (const call of reads.mock.calls) expect(call[3], "only the edited lot is ever asked for").toEqual([s.lots[1]!.lotId]);
+    reads.mockRestore();
   });
 
   it("the status line is worked out only for a lot whose stamp changed, and every kind of edit changes the stamp", async () => {

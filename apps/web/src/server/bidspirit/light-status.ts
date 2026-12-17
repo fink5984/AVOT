@@ -19,7 +19,7 @@ import { currentLots, sentFactsOf, type CurrentLot } from "./sync";
  */
 
 /** raise it when the way a lot is worked out changes: everything saved is then worked out again */
-export const STAMP_VERSION = "1";
+export const STAMP_VERSION = "2";
 export const MAX_AGE_MS = 10 * 60_000;
 
 /** the stamp of every lot of the catalog, made by the database */
@@ -89,6 +89,8 @@ export interface LightLot {
   images: number;
   hash: string;
   issues: Issue[];
+  /** the lot is hidden or shown again in the sale: that goes up even when the lot is held back for something else */
+  hides: boolean;
 }
 
 /** the lot as the screens' code expects to see it, from what was saved (only what the status line reads is there) */
@@ -137,6 +139,7 @@ export async function lightLots(connection: PlatformConnection | null, link: Ext
         images: l.payload.images.length,
         hash: l.hash,
         issues: issues.filter((i) => i.lotId === l.source.lotId),
+        hides: l.payload.fields.isHidden !== undefined,
       };
       known.set(l.source.lotId, light);
       const stamp = stamps.get(l.source.lotId)!;

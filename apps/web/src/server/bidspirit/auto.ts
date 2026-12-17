@@ -9,12 +9,13 @@ import { canUser } from "../auth/permissions";
 import type { UserPrincipal } from "../auth/principal";
 import { enqueueJob } from "../jobs/queue";
 import { noteConnectionError, writeBlockers } from "./connection";
+import { lightLots } from "./light-status";
 import type { Approvals } from "./execute";
 import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
 import { evaluate, storageIssues } from "./readiness";
 import { catalogContext } from "./sales";
-import { ACTIVE_RUN, currentLots, goneLots, isPending, LIGHT_ROW, onlyHiddenChanged, queueRun, sentFactsOf, waitingForCombined } from "./sync";
+import { ACTIVE_RUN, currentLots, type CurrentLot, goneLots, isPending, LIGHT_ROW, onlyHiddenChanged, queueRun, sentFactsOf, waitingForCombined } from "./sync";
 
 /*
  * Automatic synchronization. The server looks at every catalog that has it switched on and starts an ordinary run for
@@ -23,9 +24,10 @@ import { ACTIVE_RUN, currentLots, goneLots, isPending, LIGHT_ROW, onlyHiddenChan
  */
 
 /*
- * Looking at a whole catalog reads all of it, so it is done when something changed (a person's
- * action, a finished background job: pokeAutoSync), when something that failed is due again (retryLater), and only once an
- * hour otherwise, as a safety net.
+ * A look is taken when something changed (a person's action, a finished background job: pokeAutoSync), when something that
+ * failed is due again (retryLater), and once an hour. The hourly look works out every lot of the catalog, as a safety net.
+ * Every other look reads in full only the lots whose stamp changed and that have something to send (light-status.ts):
+ * after one lot was edited, one lot is read, not the catalog.
  */
 export const AUTO_INTERVAL_MS = 60 * 60_000;
 /** a change goes out this soon, but two looks never start closer than the gap */
@@ -108,8 +110,8 @@ export function nudgeAutoSync(catalogId: string): void {
     .catch((err) => log.error("bidspirit automatic sync failed", { catalogId, err }));
 }
 
-/** Starts a run for one catalog if there is something to send. Returns the run id. */
-export async function autoSyncSale(sale: Sale): Promise<string | null> {
+/** Starts a run for one catalog if there is something to send. Returns the run id. `full` = nothing saved is trusted. */
+export async function autoSyncSale(sale: Sale, { full = false }: { full?: boolean } = {}): Promise<string | null> {
   const { connection, catalog } = sale;
   if (autoPaused(connection, catalog)) return null;
 
@@ -127,9 +129,20 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
   // without the four large columns: this look comes every hour for every sale, and asks only what is pending
   const rows = await db.externalLot.findMany({ where: { saleId: sale.id }, omit: LIGHT_ROW });
   const rowOf = new Map(rows.map((r) => [r.lotId, r]));
-  const all = await currentLots(connection, sale, sale.organizationId, catalog.id);
+  const read = (ids?: string[]) => currentLots(connection, sale, sale.organizationId, catalog.id, ids);
+  let all: CurrentLot[];
+  // the number of every lot of the catalog: all that a lot's readiness asks of the others
+  let numbers: CurrentLot[];
+  if (full) numbers = all = await read();
+  else {
+    const { lots } = await lightLots(connection, sale, sale.organizationId, catalog.id);
+    numbers = lots.map((l) => ({ source: { lotId: l.lotId, lotNumber: l.lotNumber } })) as unknown as CurrentLot[];
+    // a lot that waits for a person (and hides nothing) is not read again to find that it still waits
+    const due = lots.filter((l) => isPending(rowOf.get(l.lotId), l.hash) && (l.hides || !l.issues.some((i) => i.blocking))).map((l) => l.lotId);
+    all = due.length ? await read(due) : [];
+  }
   const pending = all.filter((l) => isPending(rowOf.get(l.source.lotId), l.hash));
-  const blocked = new Set((await evaluate(pending, all, { publishedCover: (await sentFactsOf(sale.id)).cover })).filter((i) => i.blocking).map((i) => i.lotId));
+  const blocked = new Set((await evaluate(pending, numbers, { publishedCover: (await sentFactsOf(sale.id)).cover })).filter((i) => i.blocking).map((i) => i.lotId));
   // the files are looked up only for lots that would otherwise go: a catalog being prepared has hundreds of pictures
   for (const i of await storageIssues(pending.filter((l) => !blocked.has(l.source.lotId)))) blocked.add(i.lotId);
   // hiding goes by itself even when the lot is held back for something else
@@ -145,7 +158,7 @@ export async function autoSyncSale(sale: Sale): Promise<string | null> {
   }
   const gone = await goneLots(sale.id, catalog.id, rows);
   // what was combined into a lot that cannot go up yet stays as it is until it can
-  const stays = new Set((gone.length ? await waitingForCombined(catalog.id, rows, all, async () => []) : []).map((r) => r.id));
+  const stays = new Set((gone.length ? await waitingForCombined(catalog.id, rows, all, full ? async () => [] : read) : []).map((r) => r.id));
   const hide = gone.filter((r) => !stays.has(r.id));
   const waiting = hide.length
     ? await db.syncRunItem.findMany({ where: { externalLotId: { in: hide.map((r) => r.id) }, action: "HIDE", status: { in: ["FAILED", "NOOP"] }, finishedAt: { gt: new Date(Date.now() - RETRY_AFTER_MS) } }, select: { externalLotId: true } })
@@ -199,14 +212,14 @@ export function pokeAutoSync(): void {
   poked.unref();
 }
 
-export async function sweepAutoSync(): Promise<void> {
+export async function sweepAutoSync(options: { full?: boolean } = {}): Promise<void> {
   if (sweeping) return;
   sweeping = true;
   lastSweep = Date.now();
   try {
     const sales = await db.externalSale.findMany({ where: { autoSync: true, unlinkedAt: null }, include: { connection: true, catalog: true } });
     for (const sale of sales) {
-      await autoSyncSale(sale).catch((err) => log.error("bidspirit automatic sync failed", { saleId: sale.id, err: err instanceof Prisma.PrismaClientKnownRequestError ? err.code : err }));
+      await autoSyncSale(sale, options).catch((err) => log.error("bidspirit automatic sync failed", { saleId: sale.id, err: err instanceof Prisma.PrismaClientKnownRequestError ? err.code : err }));
     }
   } finally {
     sweeping = false;
