@@ -5,7 +5,7 @@ import { BidspiritClient, INTERNAL, type SessionState, type Transport } from "@/
 import { normalizeBaseUrl } from "@/server/bidspirit/connection";
 import { diffPayload } from "@/server/bidspirit/diff";
 import { toUploadJpeg } from "@/server/bidspirit/images";
-import { mapLot, payloadHash, type SourceLot } from "@/server/bidspirit/mapper";
+import { headlineInDescription, mapLot, payloadHash, type SourceLot } from "@/server/bidspirit/mapper";
 import { memoryStore, MOCK_MFA_CODE, mockTransport } from "@/server/bidspirit/mock";
 import { htmlToText } from "@/server/bidspirit/html";
 import { looselySame, remoteChanges, sameValue, verifyLot } from "@/server/bidspirit/verify";
@@ -27,6 +27,29 @@ const source: SourceLot = {
   ],
 };
 const map = (s: SourceLot) => mapLot(s, { categoryIds: new Map([["חסידות", "8"]]) });
+
+describe("the headline inside the description", () => {
+  const as = (s: SourceLot) => mapLot(s, { categoryIds: new Map(), headlineInDescription: true });
+
+  it("goes first, bold, with one empty line under it, and the title field goes empty", () => {
+    const p = as({ ...source, title: "ספר <נדיר> ", description: "תיאור" });
+    expect(p.fields).toMatchObject({ mainLangName: "", mainLangDesc: "<b>ספר &lt;נדיר&gt;</b> <br /><br />תיאור" });
+    // the screens still call the lot by its headline
+    expect(p.title).toBe("ספר <נדיר>");
+    expect(as({ ...source, description: null }).fields.mainLangDesc).toBe("<b>ספר</b>");
+    expect(as({ ...source, title: null }).fields).toMatchObject({ mainLangName: "", mainLangDesc: map(source).fields.mainLangDesc });
+  });
+
+  it("is what the platform gives back, whatever line breaks it adds", () => {
+    const p = as({ ...source, title: "ספר", description: "תיאור" });
+    expect(looselySame("mainLangDesc", p.fields.mainLangDesc, "<b>ספר</b> \n<br /> \n<br />תיאור")).toBe(true);
+  });
+
+  it("is for catalog 9 and the catalogs after it only", () => {
+    expect(headlineInDescription({ createdAt: new Date("2026-12-08T13:00:00Z") })).toBe(true);
+    expect(headlineInDescription({ createdAt: new Date("2026-12-02T13:00:00Z") })).toBe(false);
+  });
+});
 
 describe("bidspirit mapping and diff", () => {
   it("maps plain text, whole prices and a category matched by name", () => {

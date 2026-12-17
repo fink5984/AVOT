@@ -8,6 +8,7 @@ import type { UserPrincipal } from "../auth/principal";
 import { getCatalogForUser } from "../services/catalogs";
 import { connectionOfHouse, environmentOf, noteConnectionError, platformFor, writeBlockers } from "./connection";
 import { PlatformError, type RemoteSale } from "./platform";
+import { htmlToText } from "./html";
 import { AVOT_CURRENCY } from "./mapper";
 
 /*
@@ -83,7 +84,7 @@ export async function inspectSale(user: UserPrincipal, catalogId: string, input:
     const ours = await db.lot.findMany({ where: { catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true, lotNumber: true, title: true } });
     const collisions = ours.flatMap((l) => {
       const r = lots.find((x) => Number(x.itemIndex) === l.lotNumber);
-      return r ? [{ lotId: l.id, lotNumber: l.lotNumber, avotTitle: l.title, remoteTitle: String(r.fields.mainLangName ?? "") }] : [];
+      return r ? [{ lotId: l.id, lotNumber: l.lotNumber, avotTitle: l.title, remoteTitle: String(r.fields.mainLangName || htmlToText(String(r.fields.mainLangDesc ?? "")).split("\n")[0]) }] : [];
     });
     const seen = new Set<string>();
     const duplicateNumbers = [...new Set(lots.map((l) => l.itemIndex).filter((n) => (seen.has(n) ? true : (seen.add(n), false))))];

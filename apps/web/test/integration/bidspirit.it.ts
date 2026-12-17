@@ -119,6 +119,8 @@ type Setup = Awaited<ReturnType<typeof setup>>;
 
 const link = (s: Setup, saleId = "227") => linkSale(s.org.admin, s.catalog.id, { saleId });
 const remoteSale = (s: Setup, id = "227"): MockSale => s.mock.read().sales.find((x) => String(x.id) === id)!;
+// a catalog opened now carries its headline at the top of the description, and the title field empty
+const headline = (l: Record<string, unknown>) => String(l.mainLangName || (/^<b>(.*?)<\/b>/.exec(String(l.mainLangDesc ?? ""))?.[1] ?? ""));
 const remoteLot = (s: Setup, itemIndex: number) => remoteSale(s).lots.find((l) => String(l.itemIndex) === String(itemIndex))!;
 const calls = (s: Setup, part: string) => Object.entries(s.mock.read().calls).filter(([k]) => k.includes(part)).reduce((n, [, v]) => n + v, 0);
 
@@ -217,7 +219,8 @@ describe.skipIf(!hasDb)("bidspirit: first upload", () => {
     expect(done.items.map((i) => [i.status, i.action])).toEqual([["DONE", "CREATE"], ["DONE", "CREATE"], ["DONE", "CREATE"]]);
     const remote = remoteSale(s).lots;
     expect(remote.map((l) => [l.itemIndex, l.startPrice, l.imageNames.length])).toEqual([["1", "100", 2], ["2", "200", 2], ["3", "300", 2]]);
-    expect(remote[0]!.mainLangName).toBe("כותרת: ספר 1");
+    expect(remote[0]!.mainLangName).toBe("");
+    expect(headline(remote[0]!)).toBe("כותרת: ספר 1");
     expect(remote[0]!.mainLangDesc).toContain("<br />שורה שנייה עם &quot;מירכאות&quot;");
     const overview = await catalogOverview(s.org.admin, s.catalog.id);
     expect(overview.counts).toMatchObject({ total: 3, synced: 3, failed: 0, changed: 0 });
@@ -292,10 +295,10 @@ describe.skipIf(!hasDb)("bidspirit: first upload", () => {
     const r = await startSync(s.org.admin, s.catalog.id, {});
     expect(r.runId).toBeNull();
     expect(r.skipped.map((i) => i.type)).toEqual(["APPROVAL"]);
-    expect(remoteLot(s, 3).mainLangName).toBe("כותרת: ספר 3");
+    expect(headline(remoteLot(s, 3))).toBe("כותרת: ספר 3");
     await approve(s.org.admin, lots[2]!.itemId);
     expect((await sync(s, { kind: "LOTS", lotIds: [lots[2]!.lotId] })).status).toBe("SUCCEEDED");
-    expect(remoteLot(s, 3).mainLangName).toBe("כותרת שעוד לא אושרה");
+    expect(headline(remoteLot(s, 3))).toBe("כותרת שעוד לא אושרה");
   });
 
   it("16. an edit made while a run is working is not mixed into it", async () => {
@@ -327,7 +330,7 @@ describe.skipIf(!hasDb)("bidspirit: first upload", () => {
     const run = await sync(s, { kind: "RETRY", approvals: { overwriteRemote: true } });
     expect(run.status).toBe("SUCCEEDED");
     // our fields are back; a field AVOT does not manage is preserved
-    expect(remoteLot(s, 2)).toMatchObject({ mainLangName: "כותרת: ספר 2", startPrice: "260", secondLangName: "English name set there" });
+    expect(remoteLot(s, 2)).toMatchObject({ mainLangName: "", startPrice: "260", secondLangName: "English name set there" });
   });
 
   it("20. a lot that does not read back as sent is not marked synchronized", async () => {
@@ -376,7 +379,7 @@ describe.skipIf(!hasDb)("bidspirit: a combined lot", () => {
     expect(run.status).toBe("SUCCEEDED");
     const remote = remoteSale(s).lots;
     expect(remote).toHaveLength(1);
-    expect(remote[0]).toMatchObject({ itemIndex: "1", mainLangName: "שלושה ספרים", mainLangDesc: "תיאור משותף לשלושת הספרים", startPrice: "500" });
+    expect(remote[0]).toMatchObject({ itemIndex: "1", mainLangName: "", mainLangDesc: "<b>שלושה ספרים</b> <br /><br />תיאור משותף לשלושת הספרים", startPrice: "500" });
     expect(remote[0]!.imageNames).toHaveLength(12);
     const row = await db.externalLot.findFirstOrThrow({ where: { lotId }, include: { images: { orderBy: { position: "asc" } } } });
     expect(row.images.map((i) => i.remoteName)).toEqual(remote[0]!.imageNames);
@@ -735,7 +738,7 @@ async function automatic(tag: string, lots: number) {
   return { ...s, lots: made };
 }
 
-const shown = (s: Setup, id = "227") => remoteSale(s, id).lots.filter((l) => String(l.isHidden) !== "true").map((l) => [String(l.itemIndex), l.mainLangName]).sort();
+const shown = (s: Setup, id = "227") => remoteSale(s, id).lots.filter((l) => String(l.isHidden) !== "true").map((l) => [String(l.itemIndex), headline(l)]).sort();
 
 describe.skipIf(!hasDb)("bidspirit: a hidden item", () => {
   it("is hidden and shown again in a published catalog, also while the lot waits for something else", async () => {
@@ -1001,7 +1004,7 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     const target = await createCatalog(s.org.admin, { auctionHouseId: s.org.house.id, number: `U${Date.now() % 100000}`, name: "קטלוג יעד" });
     await assignToCatalog(s.org.admin, s.lots[0]!.itemId, { catalogId: target.id, replaceActive: true, endOutcome: "UNSOLD" });
     expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
-    expect(remoteSale(s).lots.map((l) => l.mainLangName)).toEqual(["כותרת: ספר 2"]);
+    expect(remoteSale(s).lots.map(headline)).toEqual(["כותרת: ספר 2"]);
     expect(await auto(s.catalog.id)).toBeNull();
   });
 

@@ -77,6 +77,13 @@ export const MANAGED_FIELDS = {
 export type ManagedField = keyof typeof MANAGED_FIELDS;
 export const fieldLabel = (f: string) => MANAGED_FIELDS[f as ManagedField] ?? f;
 
+/**
+ * The house's decision: catalog 9 (opened 2026-12-08) and every catalog opened after it put the headline inside the
+ * description. Older catalogs keep the separate title, so nothing of theirs is sent again.
+ */
+export const HEADLINE_IN_DESCRIPTION_FROM = new Date("2026-12-08T00:00:00Z");
+export const headlineInDescription = (catalog: { createdAt: Date }) => catalog.createdAt >= HEADLINE_IN_DESCRIPTION_FROM;
+
 /** AVOT keeps lot prices in USD */
 export const AVOT_CURRENCY = "USD";
 
@@ -89,16 +96,29 @@ export const priceValue = (price: string | null) => (price === null ? "" : Strin
 export interface MapOptions {
   /** every item is shown in the platform's large view */
   largeDisplay?: boolean;
+  /**
+   * The title is sent as the first line of the description, bold, and the platform's title field is sent EMPTY: the
+   * platform's list shows a title of its own field in plain letters, and the bold of a description that has no title.
+   */
+  headlineInDescription?: boolean;
   /** AVOT category name -> the platform's category id (matched by name in the linked sale) */
   categoryIds: Map<string, string>;
 }
 
 export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   const categoryId = s.categoryName ? o.categoryIds.get(s.categoryName.trim()) : undefined;
+  const title = plain(s.title);
+  let name = title;
+  let description = toHtml(trimSegments(segmentsFor(s.description, s.descriptionFormat)));
+  if (o.headlineInDescription && title) {
+    name = "";
+    // one empty line under the headline; the space keeps the words apart where the platform drops line breaks (its list)
+    description = [toHtml([{ t: title, b: true }]), description].filter(Boolean).join(" <br /><br />");
+  }
   const fields: Record<string, string> = {
     itemIndex: String(s.lotNumber),
-    mainLangName: plain(s.title),
-    mainLangDesc: toHtml(trimSegments(segmentsFor(s.description, s.descriptionFormat))),
+    mainLangName: name,
+    mainLangDesc: description,
     // the house decided: the author is not sent (the platform shows it before the title). It goes EMPTY, so an author that
     // was sent before is cleared from the lot the next time it is updated.
     mainLangAuthor: "",
@@ -116,7 +136,7 @@ export function mapLot(s: SourceLot, o: MapOptions): LotPayload {
   if (s.sellerId) fields.sellerId = s.sellerId;
   // only a lot somebody hid or showed here: an untouched lot keeps exactly the data it had (and is not sent again)
   if (s.hidden === true || s.hidden === false) fields.isHidden = String(s.hidden);
-  return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title: fields.mainLangName!, fields, images: s.images, members: s.members, tags: s.tags, tagsManual: !!s.tagsManual };
+  return { v: 1, lotId: s.lotId, lotNumber: s.lotNumber, title, fields, images: s.images, members: s.members, tags: s.tags, tagsManual: !!s.tagsManual };
 }
 
 /** Changes exactly when something that is sent changes (not on internal edits, timestamps or file locations). */

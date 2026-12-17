@@ -18,7 +18,7 @@ import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore
 import { renderPicture } from "./images";
 import { nextMove, type Placed } from "./reorder";
 import { chooseTags } from "./tag-choice";
-import { AVOT_CURRENCY, mapLot, payloadHash, type LotPayload } from "./mapper";
+import { AVOT_CURRENCY, headlineInDescription, mapLot, payloadHash, type LotPayload } from "./mapper";
 import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
 import { evaluate, lotIssues, type Issue } from "./readiness";
 import { catalogContext, onPlatform } from "./sales";
@@ -57,6 +57,8 @@ export interface CurrentLot extends LoadedLot {
 
 export async function currentLots(connection: PlatformConnection | null, sale: ExternalSale | null, organizationId: string, catalogId: string, lotIds?: string[]): Promise<CurrentLot[]> {
   const loaded = await loadCatalogLots(organizationId, catalogId, settingsOf(connection), lotIds);
+  const catalog = await db.catalog.findUnique({ where: { id: catalogId }, select: { createdAt: true } });
+  const shape = { headlineInDescription: !!catalog && headlineInDescription(catalog) };
   const options = sale && connection ? mapOptionsOf(connection, sale) : { largeDisplay:settingsOf(connection).largeDisplay, categoryIds: new Map<string, string>() };
   // every book goes up under its consignor's seller, as a person linked it; without one the lot is not ready
   const environment = sale?.environment ?? (connection && (connection.mode === "MOCK" || connection.baseUrl) ? environmentOf(connection) : null);
@@ -82,7 +84,7 @@ export async function currentLots(connection: PlatformConnection | null, sale: E
   const held = new Set(numbers?.values() ?? []);
 
   return loaded.map((l) => {
-    const payload = mapLot(l.source, options);
+    const payload = mapLot(l.source, { ...options, ...shape });
     const there = numbers?.get(l.source.lotId);
     if (there) payload.fields = { ...payload.fields, itemIndex: there };
     else if (held.has(payload.fields.itemIndex!)) l.facts.numberWaits = true;

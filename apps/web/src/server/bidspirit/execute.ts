@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { LotPayload, PictureRef } from "./mapper";
 import { PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
 import { hasPlatformTags, tagList } from "./tags";
-import { baselineOf, remoteChanges, sameValue, verifyLot, type Baseline, type Check, type RemoteChange, type Verification } from "./verify";
+import { baselineOf, looselySame, remoteChanges, sameValue, verifyLot, type Baseline, type Check, type RemoteChange, type Verification } from "./verify";
 
 /*
  * Brings ONE lot on the platform to the frozen payload. The same code serves the catalog synchronization (state in the
@@ -125,7 +125,11 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     if (found) {
       const lot = await read(found.id);
       // our own create whose answer was lost: same title and the same inventory numbers
-      const ours = !!state.createStartedAt && sameValue("mainLangName", lot.fields.mainLangName, payload.fields.mainLangName) && (!("internalCatalogNumber" in lot.fields) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, payload.fields.internalCatalogNumber));
+      // the headline: in the title field, or (when that one is sent empty) at the top of the description
+      const sameHeadline = payload.fields.mainLangName
+        ? sameValue("mainLangName", lot.fields.mainLangName, payload.fields.mainLangName)
+        : !lot.fields.mainLangName && looselySame("mainLangDesc", lot.fields.mainLangDesc, payload.fields.mainLangDesc);
+      const ours = !!state.createStartedAt && sameHeadline && (!("internalCatalogNumber" in lot.fields) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, payload.fields.internalCatalogNumber));
       if (!ours && !approvals.adoptExisting?.includes(payload.lotId)) {
         return conflict({ kind: state.createStartedAt ? "uncertain" : "unknown_lot", message: `בביטספיריט כבר יש פריט מספר ${payload.fields.itemIndex} שלא נוצר מאבות: "${String(lot.fields.mainLangName ?? "").slice(0, 80)}"`, externalId: lot.id });
       }
