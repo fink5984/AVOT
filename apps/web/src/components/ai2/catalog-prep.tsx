@@ -1,26 +1,26 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ChevronDown, Loader2 } from "lucide-react";
+import { Loader2, Tags } from "lucide-react";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Checkbox, Select } from "@/components/ui/field";
 import { Tabs } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { api, errorMessage } from "@/lib/api";
 import { stageText } from "@/lib/ai-stages";
-import { cn } from "@/lib/cn";
 import type { CatalogPrep } from "@/server/services/catalog-prep";
 import { ValuationView } from "./valuation-view";
 
 /*
- * "הכנה לקטלוג" on the book screen: collapsed by default (the screen stays simple), a readiness line, highlight and
- * categories, and the estimate. The pictures (close-ups, catalog gallery, cover) are in BookMedia, with the photos.
+ * "הכנה לקטלוג" on the book screen: a button at the top of the catalog content, opening a window with the readiness,
+ * highlight and categories, and the estimate. The pictures (close-ups, catalog gallery, cover) are in BookMedia, with the photos.
  */
 
 type Tab = "summary" | "valuation";
 
-export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string; /** changes when the page's data changed (details version, AI status): reload */ stamp: string; bookLabel?: string }) {
+export function CatalogPrepButton({ itemId, stamp, bookLabel }: { itemId: string; /** changes when the page's data changed (details version, AI status): reload */ stamp: string; bookLabel?: string }) {
   const [data, setData] = useState<CatalogPrep | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -46,9 +46,7 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
     return () => clearInterval(timer);
   }, [busy, load]);
 
-  if (error && !data) return null;
-  if (!data) return <div className="card px-5 py-4 text-[13px] text-muted">טוען את ההכנה לקטלוג...</div>;
-  if (!data.pipelineEnabled && !data.prepared) return null;
+  if (!data || (!data.pipelineEnabled && !data.prepared)) return null;
 
   const design = data.design.design;
   const readiness: { label: string; tone: Tone }[] = [];
@@ -59,30 +57,25 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
   else if (data.prepared) readiness.push({ label: "מוכן", tone: "green" });
   if (design?.fresh) readiness.push({ label: "תמונת שער מוכנה", tone: "green" });
 
+  // something here waits for a person: the button says so without being opened
+  const attention = readiness.some((r) => r.tone === "warn" || r.tone === "danger");
   return (
-    <section className="card overflow-hidden" data-testid="catalog-prep">
-      <button type="button" onClick={() => setOpen((o) => !o)} className="flex min-h-12 w-full flex-wrap items-center justify-between gap-3 px-5 py-2.5 text-start" aria-expanded={open}>
-        <span className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[14px] font-semibold">הכנה לקטלוג{bookLabel ? ` - ${bookLabel}` : ""}</h2>
-          {busy && <Loader2 className="size-3.5 animate-spin text-info" aria-hidden />}
-          {readiness.map((r) => (
-            <Badge key={r.label} tone={r.tone}>
-              {r.label}
-            </Badge>
-          ))}
-        </span>
-        <span className="flex items-center gap-3 text-[12.5px] text-muted">
-          {data.categories.primary && <span>{data.categories.primary.name}</span>}
-          {data.valuation?.status === "OK" && data.valuation.low !== null && (
-            <span className="num">
-              {data.valuation.low}-{data.valuation.high} {data.valuation.currency}
-            </span>
+    <>
+      <Button size="sm" variant="ghost" icon={busy ? <Loader2 className="animate-spin" /> : <Tags />} onClick={() => setOpen(true)} aria-haspopup="dialog" data-testid="catalog-prep">
+        קטגוריות ותגיות
+        {attention && <span className="ms-1 inline-block size-2 rounded-full bg-danger" aria-label="דורש בדיקה" />}
+      </Button>
+      <Dialog open={open} onClose={() => setOpen(false)} width="lg" title={`הכנה לקטלוג${bookLabel ? ` - ${bookLabel}` : ""}`}>
+        <div className="space-y-4">
+          {readiness.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {readiness.map((r) => (
+                <Badge key={r.label} tone={r.tone}>
+                  {r.label}
+                </Badge>
+              ))}
+            </div>
           )}
-          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} aria-hidden />
-        </span>
-      </button>
-      {open && (
-        <div className="space-y-4 border-t border-rule px-5 py-4">
           <Tabs
             label="הכנה לקטלוג"
             value={tab}
@@ -108,8 +101,8 @@ export function CatalogPrepPanel({ itemId, stamp, bookLabel }: { itemId: string;
             </>
           )}
         </div>
-      )}
-    </section>
+      </Dialog>
+    </>
   );
 }
 

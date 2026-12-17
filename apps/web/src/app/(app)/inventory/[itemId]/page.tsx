@@ -18,6 +18,8 @@ import { PhotographerNotes } from "@/components/photographer-notes";
 import { locationLabel } from "@/server/services/location-label";
 import { getAiState } from "@/server/services/ai-analysis";
 import { BookWorkspace } from "@/components/inventory/book-workspace";
+import { ReviewNotesButton } from "@/components/review-notes/review-notes-button";
+import { listReviewNotes } from "@/server/services/review-notes";
 import { BookHistory } from "@/components/inventory/book-history";
 import { BookFacts } from "@/components/inventory/book-facts";
 import { SalePanel } from "@/components/sales/sale-panel";
@@ -39,6 +41,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
   const { item, lots } = detail;
   const [assets, progress, ai] = await Promise.all([listAssets(user.organizationId, item.id), itemProgress(item.id), getAiState(user, item.id)]);
   const active = lots.find((l) => l.assignmentStatus === "ACTIVE");
+  const bookNotes = (await listReviewNotes(user.organizationId, [item.id])).get(item.id) ?? [];
   const openPick = item.pickTasks.find((p) => ["OPEN", "PICKED", "PACKED"].includes(p.status));
   const { category } = await searchParams;
 
@@ -87,6 +90,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
         }
         actions={
           <>
+            <ReviewNotesButton key={`notes-${item.id}`} itemId={item.id} initial={bookNotes} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} />
             <InventoryItemActions
               context="page"
               subject={{
@@ -117,6 +121,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
           user={user}
           detail={detail}
           ai={ai}
+          showNotes={false}
           gallery={
             <Gallery
               lot={{ id: item.id, lotNumber: Number(item.serial), catalogId: item.id, catalogNumber: "INV", title: item.title, name: item.inventoryNumber }}

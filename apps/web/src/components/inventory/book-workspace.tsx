@@ -20,7 +20,7 @@ import { photoReadiness } from "@/server/services/photo-readiness";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { db } from "@/server/db";
 import { ConsignorChangesBanner, ConsignorChangesPanel } from "@/components/consignor-changes/consignor-changes-panel";
-import { CatalogPrepPanel } from "@/components/ai2/catalog-prep";
+import { CatalogPrepButton } from "@/components/ai2/catalog-prep";
 import { BookMedia } from "@/components/ai2/book-media";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getItemDetail>>>;
@@ -98,6 +98,8 @@ export async function BookWorkspace({
         itemId={item.id}
         headerActions={
           <>
+            {/* highlight, categories, tags and the estimate */}
+            <CatalogPrepButton key={`prep-${item.id}`} itemId={item.id} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} bookLabel={bookLabel} />
             <AiResearchButton ai={ai} />
             {/* every change and every approval, viewed beside the current details before anything is brought back */}
             <ItemVersionsButton itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />
@@ -142,8 +144,6 @@ export async function BookWorkspace({
         catalogLock={publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
         consignorManaged={managed ? { state: item.reviewStatus !== "APPROVED" ? "pending" : approver?.role === "CONSIGNOR" ? "approved_by_consignor" : "approved", draftPending: consignorDraft > 0 } : null}
       />
-      {/* highlight, categories and the estimate: collapsed until opened */}
-      <CatalogPrepPanel key={`prep-${item.id}`} itemId={item.id} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} bookLabel={bookLabel} />
       {/* no proposal waiting: only a small, collapsed history (nothing at all for a book a consignor never touched) */}
       {!pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
     </>

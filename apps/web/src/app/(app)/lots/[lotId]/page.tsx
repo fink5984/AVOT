@@ -34,6 +34,8 @@ import { getItemDetail } from "@/server/services/inventory";
 import { getAiState } from "@/server/services/ai-analysis";
 import { draftComparison, lotOpenForCatalogText } from "@/server/services/lot-sync";
 import { BookWorkspace } from "@/components/inventory/book-workspace";
+import { ReviewNotesButton } from "@/components/review-notes/review-notes-button";
+import { listReviewNotes } from "@/server/services/review-notes";
 import { BookHistory } from "@/components/inventory/book-history";
 import { CatalogDraftBanner } from "./catalog-draft-banner";
 import { AiAnalyzeButton } from "@/components/ai/ai-button";
@@ -104,6 +106,8 @@ export default async function LotPage({ params, searchParams }: { params: Promis
   };
 
   const pagerBtn = "h-9 gap-1 px-2.5";
+  const bookNotes = (await listReviewNotes(user.organizationId, [lot.inventoryItemId])).get(lot.inventoryItemId) ?? [];
+
   return (
     <>
       <PageHeader
@@ -178,6 +182,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
                 showReason
               />
             )}
+            <ReviewNotesButton key={`notes-${lot.inventoryItemId}`} itemId={lot.inventoryItemId} initial={bookNotes} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} />
             <LotMenu lot={formValue} catalogId={lot.catalogId} canEdit={canEdit} canAudit={can(user.role, "audit.view")} />
             {canCapture && (
               <ButtonLink href={`/capture/${lot.id}${initialCategory !== "ALL" ? `?category=${initialCategory}` : ""}`} variant="capture" icon={<Camera />}>
@@ -205,6 +210,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
             user={user}
             detail={detail}
             ai={ai}
+            showNotes={false}
             lotId={lot.id}
             gallery={
               <Gallery
