@@ -7,6 +7,7 @@ import type { CatalogPrep } from "@/server/services/catalog-prep";
 import { CropsTab } from "./crops-tab";
 import { DesignStudio } from "./design-studio";
 import { GalleryTab } from "./gallery-tab";
+import { LotCover, LotDesignPanel } from "./lot-catalog-panels";
 
 /*
  * The pictures of one book, in one place at the top of its screen: the photographs, the close-ups, what goes to the
@@ -16,7 +17,7 @@ import { GalleryTab } from "./gallery-tab";
 
 type Tab = "source" | "crops" | "catalog" | "cover";
 
-export function BookMedia({ itemId, source, stamp }: { itemId: string; /** the page's photo gallery */ source?: ReactNode; /** changes when the page's data changed: reload */ stamp: string }) {
+export function BookMedia({ itemId, source, stamp, lotId, canEditCover = false }: { itemId: string; /** the page's photo gallery */ source?: ReactNode; /** the lot page: the cover tab is the lot's cover */ lotId?: string; canEditCover?: boolean; /** changes when the page's data changed: reload */ stamp: string }) {
   const [data, setData] = useState<CatalogPrep | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(source ? "source" : "catalog");
@@ -43,7 +44,8 @@ export function BookMedia({ itemId, source, stamp }: { itemId: string; /** the p
     return () => clearInterval(timer);
   }, [busy, load]);
 
-  if (!data || (!data.pipelineEnabled && !data.prepared)) return <>{source}{!data && error && <p className="text-[12.5px] text-muted">{error}</p>}</>;
+  // without the tabs the lot's cover still has its own place
+  if (!data || (!data.pipelineEnabled && !data.prepared)) return <>{source}{!data && error && <p className="text-[12.5px] text-muted">{error}</p>}{data && lotId && <LotDesignPanel lotId={lotId} canEdit={canEditCover} />}</>;
 
   const chosen = data.gallery.pictures.filter((p) => p.selected).length;
   return (
@@ -65,7 +67,8 @@ export function BookMedia({ itemId, source, stamp }: { itemId: string; /** the p
         <div className="card space-y-3 px-5 py-4">
           {tab === "crops" && <CropsTab itemId={itemId} crops={data.crops} photos={data.gallery.pictures} canEdit={data.canEdit} onChanged={load} />}
           {tab === "catalog" && <GalleryTab itemId={itemId} gallery={data.gallery} canEdit={data.canEdit} onSaved={load} preparing={preparing} />}
-          {tab === "cover" && (
+          {tab === "cover" && lotId && <LotCover lotId={lotId} canEdit={canEditCover} />}
+          {tab === "cover" && !lotId && (
             <>
               {data.stale.design && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">{data.stale.design}: מומלץ לבדוק את העיצוב</p>}
               {data.lot && (

@@ -26,14 +26,14 @@ test("analysis with research: short headline, bold, sources with links; an addit
   await ai.click();
   await expect(ai).toHaveAttribute("data-ai-status", "COMPLETED", { timeout: 120_000 });
 
-  // the research section lives under the description, compact by default
+  // the research opens in a window from the top of the catalog content
   await page.reload();
+  await expect(page.getByTestId("research-summary")).toHaveCount(0);
+  await page.getByTestId("research-toggle").click();
   const summary = page.getByTestId("research-summary");
   await expect(summary).toContainText("1 ממצא בתמונות");
   await expect(summary).toContainText("2 מקורות חיצוניים");
   await expect(summary).toContainText("פרטים דורשים בדיקה");
-  await expect(page.getByTestId("research-sources")).toHaveCount(0);
-  await page.getByTestId("research-toggle").click();
   const sources = page.getByTestId("research-sources");
   await expect(sources).toContainText("הספרייה הלאומית");
   await expect(sources).toContainText("על עותק אחר");
@@ -44,6 +44,7 @@ test("analysis with research: short headline, bold, sources with links; an addit
   await expect(sources).toContainText("נשען עליו בתיאור: החיבור נדפס פעמים רבות");
   // what was identified in the photos is here, no longer inside the pencil window
   await expect(page.getByRole("region", { name: "מה זוהה בתמונות" })).toContainText("שייך לה");
+  await page.getByRole("dialog").getByRole("button", { name: "סגירה" }).first().click();
   await page.getByRole("button", { name: /עריכת פרטי הספר|פרטי הספר המלאים/ }).first().click();
   await expect(page.getByRole("dialog")).not.toContainText("מה זוהה בתמונות");
   await page.getByRole("dialog").getByRole("button", { name: "סגירה" }).last().click();

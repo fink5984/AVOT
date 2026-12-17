@@ -174,7 +174,7 @@ test("one AI click prepares the catalog; edits, approval, final cover, lot price
   await shot(page, "08-lot-price-and-gallery");
   await price.getByRole("button", { name: /אימוץ ההמלצה/ }).click();
   await expect(page.getByTestId("lot-valuation").getByRole("button", { name: /אימוץ/ })).toHaveCount(0, { timeout: 30_000 });
-  await page.getByTestId("lot-design").getByRole("button").first().click();
+  await page.getByTestId("book-media").getByRole("tab", { name: "תמונת שער" }).click();
   await expect(page.getByTestId("lot-design").getByTestId("design-image")).toBeVisible({ timeout: 90_000 });
   await shot(page, "09-lot-cover", "[data-testid=lot-design]");
 

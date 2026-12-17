@@ -37,7 +37,7 @@ import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { BookHistory } from "@/components/inventory/book-history";
 import { CatalogDraftBanner } from "./catalog-draft-banner";
 import { AiAnalyzeButton } from "@/components/ai/ai-button";
-import { LotDesignPanel, LotGalleryPanel } from "@/components/ai2/lot-catalog-panels";
+import { LotGalleryPanel } from "@/components/ai2/lot-catalog-panels";
 
 export async function generateMetadata({ params }: { params: Promise<{ lotId: string }> }) {
   const { lotId } = await params;
@@ -205,6 +205,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
             user={user}
             detail={detail}
             ai={ai}
+            lotId={lot.id}
             gallery={
               <Gallery
                 lot={{ id: lot.id, lotNumber: lot.lotNumber, catalogId: lot.catalogId, catalogNumber: lot.catalog.number, title: lot.title }}
@@ -223,7 +224,6 @@ export default async function LotPage({ params, searchParams }: { params: Promis
               />
             }
           />
-          <LotDesignPanel lotId={lot.id} canEdit={can(user.role, "catalogPrep.edit")} />
         </div>
 
         <div className="space-y-4">

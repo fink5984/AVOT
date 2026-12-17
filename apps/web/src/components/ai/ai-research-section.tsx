@@ -1,20 +1,21 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronUp, ExternalLink, Image as ImageIcon, Sparkles } from "lucide-react";
-import { Panel } from "@/components/ui/misc";
+import { AlertTriangle, ExternalLink, Image as ImageIcon, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
 import { fmt, t } from "@/i18n";
 import type { AiState } from "@/server/services/ai-analysis";
 import { SOURCE_KIND_LABEL, SOURCE_SCOPE_LABEL } from "@/server/ai/research-core";
 
 /*
- * "מחקר וממצאי AI": under the catalog description of the book page. Two parts:
+ * "מחקר וממצאי AI": a button at the top of the catalog content, opening a window. Two parts:
  *   א. מה זוהה בתמונות - the identification, the main feature, signatures / dedications / corrections, transcriptions,
  *      confidence, reservations, images that were not analysed. A finding that belongs to an image opens it in the gallery.
  *   ב. מקורות חיצוניים - the external research of the run: what was searched, the sources with direct links, what each
  *      contributed, how it relates to THIS book (the work, the edition, or another copy), and what needs a human check.
- * Compact by default (one summary line), expands on click. Everything shown is plain text: nothing from the web is rendered as HTML.
+ * A summary line, then the two parts. Everything shown is plain text: nothing from the web is rendered as HTML.
  */
 
 const CONFIDENCE: Record<string, string> = { high: "ביטחון גבוה", medium: "ביטחון בינוני", low: "ביטחון נמוך" };
@@ -36,7 +37,7 @@ const RESEARCH_STATUS: Record<string, string> = { completed: "המחקר הוש�
 /** the gallery of the page listens for this and opens the image */
 export const OPEN_ASSET_EVENT = "avot:open-asset";
 
-export function AiResearchSection({ ai }: { ai: AiState }) {
+export function AiResearchButton({ ai }: { ai: AiState }) {
   const [open, setOpen] = useState(false);
   const latest = ai.latest;
   const result = latest?.result ?? null;
@@ -57,7 +58,10 @@ export function AiResearchSection({ ai }: { ai: AiState }) {
   };
   const openImage = (imageId: string) => {
     const assetId = assetOf(imageId);
-    if (assetId) window.dispatchEvent(new CustomEvent(OPEN_ASSET_EVENT, { detail: { assetId } }));
+    if (!assetId) return;
+    // the picture opens in the page's gallery, which this window covers
+    setOpen(false);
+    window.dispatchEvent(new CustomEvent(OPEN_ASSET_EVENT, { detail: { assetId } }));
   };
   const imageLinks = (ids: string[]) => {
     const withAsset = [...new Set(ids.filter((id) => assetOf(id)))];
@@ -81,26 +85,15 @@ export function AiResearchSection({ ai }: { ai: AiState }) {
   ].filter(Boolean);
 
   return (
-    <Panel
-      title={
-        <span className="flex items-center gap-2">
-          <Sparkles className="size-4 text-info" aria-hidden />
-          מחקר וממצאי AI
-        </span>
-      }
-      actions={
-        <button type="button" className="inline-flex min-h-9 items-center gap-1 rounded px-2 text-[12.5px] font-medium text-info hover:bg-stone-2" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="research-toggle">
-          {open ? "הסתר פירוט" : "הצג פירוט"}
-          {open ? <ChevronUp className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
-        </button>
-      }
-    >
-      <div className="space-y-4 px-4 py-3 text-[13px] sm:px-5" data-testid="research-section">
-        <button type="button" className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 text-start" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-          <span className="font-medium text-ink" data-testid="research-summary">
-            {summary.join(" · ")}
-          </span>
-        </button>
+    <>
+      <Button size="sm" variant="ghost" icon={<Sparkles />} onClick={() => setOpen(true)} aria-haspopup="dialog" data-testid="research-toggle">
+        מחקר וממצאים
+      </Button>
+      <Dialog open={open} onClose={() => setOpen(false)} width="xl" title="מחקר וממצאי AI">
+      <div className="space-y-4 text-[13px]" data-testid="research-section">
+        <p className="font-medium text-ink" data-testid="research-summary">
+          {summary.join(" · ")}
+        </p>
 
         {research && (research.status === "failed" || research.status === "skipped") && (
           <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" data-testid="research-not-done">
@@ -110,7 +103,6 @@ export function AiResearchSection({ ai }: { ai: AiState }) {
         )}
         {!research && <p className="text-[12px] text-muted">הניתוח הזה בוצע לפני שנוסף המחקר החיצוני.</p>}
 
-        {open && (
           <div className="space-y-5">
             {/* ───────── א. מה זוהה בתמונות ───────── */}
             <section className="space-y-2.5" aria-label="מה זוהה בתמונות">
@@ -290,8 +282,8 @@ export function AiResearchSection({ ai }: { ai: AiState }) {
               )}
             </section>
           </div>
-        )}
       </div>
-    </Panel>
+      </Dialog>
+    </>
   );
 }

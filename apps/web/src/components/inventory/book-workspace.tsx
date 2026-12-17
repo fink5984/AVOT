@@ -6,9 +6,9 @@ import type { AiState } from "@/server/services/ai-analysis";
 import { listReviewNotes, noteStamp } from "@/server/services/review-notes";
 import { buildReviewSummary } from "@/server/services/review-summary";
 import { AiActivity } from "@/components/ai/ai-activity";
-import { AiResearchSection } from "@/components/ai/ai-research-section";
+import { AiResearchButton } from "@/components/ai/ai-research-section";
 import { ItemReviewPanel } from "@/components/ai/item-review-panel";
-import { ItemVersionsPanel } from "@/components/inventory/item-versions-panel";
+import { ItemVersionsButton } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { PublishLockBar } from "@/components/publish-lock-bar";
 import { PUBLISH_LOCK_MESSAGE, publishLockOfBook } from "@/server/services/publish-lock";
@@ -28,7 +28,8 @@ type Detail = NonNullable<Awaited<ReturnType<typeof getItemDetail>>>;
 /**
  * THE editing environment of one book - the same component on the book's page in the inventory and on its lot page in the
  * catalog (and, per book, on a combined lot's page): live AI state, the photos (passed in: each page has its own gallery),
- * "הערות לבדיקה", the catalog content with its editor / AI addition / review / approval, and the research with its sources.
+ * "הערות לבדיקה", and the catalog content with its editor / AI addition / review / approval; the research with its sources
+ * and the version history open from the top of the catalog content.
  * Everything is read from the book (InventoryItem) - one source of truth - so both places always show the same data, and
  * the shared poll (AiActivity) keeps every open copy current without a reload.
  */
@@ -40,6 +41,7 @@ export async function BookWorkspace({
   beforePanel,
   showNotes = true,
   bookLabel,
+  lotId,
 }: {
   user: UserPrincipal;
   detail: Detail;
@@ -52,6 +54,8 @@ export async function BookWorkspace({
   showNotes?: boolean;
   /** a combined lot: which book this is ("ITM-000184 · שם הספר") */
   bookLabel?: string;
+  /** the lot page: the "תמונת שער" tab shows and edits the cover this lot publishes */
+  lotId?: string;
 }) {
   const { item } = detail;
   const [notes, stamp, summary, consignorChanges, approveGate, managed, approver, consignorDraft, consignorLive, publishLock] = await Promise.all([
@@ -79,7 +83,7 @@ export async function BookWorkspace({
       <AiActivity bookLabel={bookLabel} itemId={item.id} initial={{ aiStatus: ai.aiStatus, aiError: ai.aiError, detailsVersion: item.detailsVersion, photoStatus: item.photoStatus, reviewStatus: item.reviewStatus, consignor: consignorLive, notes: stamp, activity: ai.activity }} currentUserId={user.userId} />
       {publishLock && <PublishLockBar {...publishLock} bookLabel={bookLabel} />}
       {/* source photos, close-ups, catalog pictures and the cover - one place */}
-      <BookMedia key={`media-${item.id}`} itemId={item.id} source={gallery} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} />
+      <BookMedia key={`media-${item.id}`} itemId={item.id} source={gallery} lotId={lotId} canEditCover={can(user.role, "catalogPrep.edit")} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} />
       {pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
       {item.ownerPriceAt && (
         <p className="rounded-md border border-info/30 bg-info-soft px-4 py-3 text-[13px]" data-testid="owner-price" role="status">
@@ -92,6 +96,13 @@ export async function BookWorkspace({
       <ItemReviewPanel
         key={item.id}
         itemId={item.id}
+        headerActions={
+          <>
+            <AiResearchButton ai={ai} />
+            {/* every change and every approval, viewed beside the current details before anything is brought back */}
+            <ItemVersionsButton itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />
+          </>
+        }
         values={{
           itemType: item.itemType,
           title: item.title,
@@ -133,11 +144,8 @@ export async function BookWorkspace({
       />
       {/* highlight, categories and the estimate: collapsed until opened */}
       <CatalogPrepPanel key={`prep-${item.id}`} itemId={item.id} stamp={`${item.detailsVersion}-${item.aiStatus}-${item.reviewStatus}-${item.photoCount}`} bookLabel={bookLabel} />
-      {/* "היסטוריית גרסאות": every change and every approval, viewed beside the current details before anything is brought back */}
-      <ItemVersionsPanel itemId={item.id} detailsVersion={item.detailsVersion} canRestore={canEdit} bookLabel={bookLabel} />
       {/* no proposal waiting: only a small, collapsed history (nothing at all for a book a consignor never touched) */}
       {!pendingChange && consignorChanges && <ConsignorChangesPanel itemId={item.id} data={consignorChanges} bookLabel={bookLabel} />}
-      <AiResearchSection ai={ai} />
     </>
   );
 }

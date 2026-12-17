@@ -63,6 +63,15 @@ export function LotGalleryPanel({ lotId, canEdit }: { lotId: string; canEdit: bo
   );
 }
 
+/** The cover this lot publishes (its own, or the book's when they share one), shown and edited in place. */
+export function LotCover({ lotId, canEdit, label = "פריט בקטלוג", waiting }: { lotId: string; canEdit: boolean; label?: string; waiting?: string }) {
+  const [view, setView] = useState<DesignView | null>(null);
+  useEffect(() => {
+    void api<DesignView>(`/api/lots/${lotId}/design`).then(setView).catch(() => undefined);
+  }, [lotId]);
+  return <div data-testid="lot-design">{view ? <DesignStudio url={`/api/lots/${lotId}/design`} initial={view} canEdit={canEdit} label={label} waiting={waiting} /> : <p className="text-[13px] text-muted">טוען...</p>}</div>;
+}
+
 export function LotDesignPanel({ lotId, canEdit, combined }: { lotId: string; canEdit: boolean; /** a lot of several books: open from the start */ combined?: boolean }) {
   const [open, setOpen] = useState(!!combined);
   const [view, setView] = useState<DesignView | null>(null);

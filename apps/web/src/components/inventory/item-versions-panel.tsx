@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronUp, Eye, History } from "lucide-react";
+import { Eye, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge, type Tone } from "@/components/ui/badge";
-import { Panel } from "@/components/ui/misc";
+import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { VersionViewDialog } from "./version-view-dialog";
 import { api, errorMessage } from "@/lib/api";
@@ -29,7 +29,7 @@ function tone(v: DetailsVersionView): Tone {
   return "neutral";
 }
 
-export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabel }: { itemId: string; detailsVersion: number; canRestore: boolean; bookLabel?: string }) {
+export function ItemVersionsButton({ itemId, detailsVersion, canRestore, bookLabel }: { itemId: string; detailsVersion: number; canRestore: boolean; bookLabel?: string }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -87,22 +87,12 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
   const current = state?.current ?? null;
 
   return (
-    <Panel
-      title={
-        <span className="inline-flex items-center gap-2">
-          <History className="size-4 text-muted" aria-hidden />
-          היסטוריית גרסאות{bookLabel ? ` · ${bookLabel}` : ""}
-          {state && <span className="num text-[12px] font-normal text-muted">({all.length})</span>}
-        </span>
-      }
-      actions={
-        <Button size="sm" variant="ghost" icon={open ? <ChevronUp /> : <ChevronDown />} onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="versions-toggle">
-          {open ? "הסתרה" : "הצגה"}
-        </Button>
-      }
-    >
-      {open && (
-        <div className="px-5 py-3" data-testid="versions-list">
+    <>
+      <Button size="sm" variant="ghost" icon={<History />} onClick={() => setOpen(true)} aria-haspopup="dialog" data-testid="versions-toggle">
+        היסטוריית גרסאות
+      </Button>
+      <Dialog open={open} onClose={() => setOpen(false)} width="xl" title={`היסטוריית גרסאות${bookLabel ? ` · ${bookLabel}` : ""}`}>
+        <div data-testid="versions-list">
           <p className="mb-3 text-[12.5px] text-muted">כל שינוי בפרטי הספר נשמר כאן - עריכה ידנית, הוספת מידע או ניתוח ב-AI, תיקון מפקיד - וכל אישור. אפשר לצפות בכל גרסה ולהשוות אותה לפרטים הנוכחיים לפני שמחזירים אותה. בהחזרה, הפרטים הנוכחיים נשארים בהיסטוריה.</p>
           {state && all.length > 0 && (
             <div className="mb-2 inline-flex rounded-md border border-rule p-0.5" role="tablist" aria-label="סינון הגרסאות">
@@ -159,7 +149,7 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
             </Button>
           )}
         </div>
-      )}
+      </Dialog>
 
       <VersionViewDialog
         viewing={viewing}
@@ -171,6 +161,6 @@ export function ItemVersionsPanel({ itemId, detailsVersion, canRestore, bookLabe
         busy={busy}
         onRestore={(v) => void restore(v)}
       />
-    </Panel>
+    </>
   );
 }

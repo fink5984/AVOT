@@ -164,8 +164,11 @@ export function ItemReviewPanel({
   inventoryNumber,
   consignor: serverConsignor,
   summary,
+  headerActions,
 }: {
   itemId: string;
+  /** buttons at the top of the panel (research, version history) */
+  headerActions?: React.ReactNode;
   values: ReviewValues;
   detailsVersion: number;
   ai: AiState;
@@ -746,9 +749,12 @@ export function ItemReviewPanel({
           </span>
         }
         actions={
-          <span className={cn("text-[12px]", status === "conflict" || status === "error" ? "text-danger" : status === "offline" ? "text-warn" : "text-muted")} role="status" aria-live="polite">
-            {STATUS_TEXT[status]}
-          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className={cn("text-[12px]", status === "conflict" || status === "error" ? "text-danger" : status === "offline" ? "text-warn" : "text-muted")} role="status" aria-live="polite">
+              {STATUS_TEXT[status]}
+            </span>
+            {headerActions}
+          </div>
         }
       >
         <div className="space-y-4 px-4 py-4 sm:px-5">
