@@ -129,6 +129,18 @@ export default async function LotPage({ params, searchParams }: { params: Promis
         title={lot.title}
         meta={
           <>
+            <span data-testid="lot-consignor">
+              מפקיד:{" "}
+              {!lot.item.consignor ? (
+                <span className="text-warn">ללא מפקיד</span>
+              ) : can(user.role, "consignor.view") ? (
+                <Link href={`/consignors/${lot.item.consignor.id}`} className="font-medium text-ink-2 hover:text-ink hover:underline">
+                  {lot.item.consignor.name}
+                </Link>
+              ) : (
+                <span className="font-medium text-ink-2">{lot.item.consignor.name}</span>
+              )}
+            </span>
             {lot.subtitle && <span>{lot.subtitle}</span>}
             {byline && <span>{byline}</span>}
             <span>
