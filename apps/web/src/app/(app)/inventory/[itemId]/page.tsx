@@ -66,6 +66,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
             <PhysicalStatusBadge status={item.physicalStatus} />
             <CommercialStatusBadge status={item.commercialStatus} />
             <ReviewStatusBadge status={item.reviewStatus} />
+            <ReviewNotesButton key={`notes-${item.id}`} itemId={item.id} initial={bookNotes} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} />
           </span>
         }
         title={item.title}
@@ -90,7 +91,6 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
         }
         actions={
           <>
-            <ReviewNotesButton key={`notes-${item.id}`} itemId={item.id} initial={bookNotes} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} />
             <InventoryItemActions
               context="page"
               subject={{

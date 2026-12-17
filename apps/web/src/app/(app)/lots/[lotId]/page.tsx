@@ -123,6 +123,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
             </span>
             <LotStatusBadge status={lot.status} />
             <CommercialStatusBadge status={lot.commercialStatus} />
+            <ReviewNotesButton key={`notes-${lot.inventoryItemId}`} itemId={lot.inventoryItemId} initial={bookNotes} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} />
           </span>
         }
         title={lot.title}
@@ -182,7 +183,6 @@ export default async function LotPage({ params, searchParams }: { params: Promis
                 showReason
               />
             )}
-            <ReviewNotesButton key={`notes-${lot.inventoryItemId}`} itemId={lot.inventoryItemId} initial={bookNotes} canAdd={canUser(user, "reviewNote.add")} canResolve={canUser(user, "reviewNote.resolve")} />
             <LotMenu lot={formValue} catalogId={lot.catalogId} canEdit={canEdit} canAudit={can(user.role, "audit.view")} />
             {canCapture && (
               <ButtonLink href={`/capture/${lot.id}${initialCategory !== "ALL" ? `?category=${initialCategory}` : ""}`} variant="capture" icon={<Camera />}>
