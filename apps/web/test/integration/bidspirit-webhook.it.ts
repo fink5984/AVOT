@@ -1,0 +1,150 @@
+import { randomUUID } from "node:crypto";
+import { beforeAll, describe, expect, it } from "vitest";
+import path from "node:path";
+import { db } from "@/server/db";
+import { assignToCatalog } from "@/server/services/assignments";
+import { createCatalog } from "@/server/services/catalogs";
+import { setStartingPrice } from "@/server/services/lot-pricing";
+import { connectionOfHouse, environmentOf, saveConnection } from "@/server/bidspirit/connection";
+import { EVENT_KIND, receiveWebhook, signForTest, verifySignature } from "@/server/bidspirit/webhook";
+import { addVerifiedPhoto, createBook, hasDb, makeOrg } from "./helpers";
+
+process.env.BIDSPIRIT_MOCK_DIR = path.resolve(__dirname, "../../.data/it-bidspirit-mock");
+
+const SECRET = "whsec_test_secret";
+const AUCTION = "555";
+
+type Org = Awaited<ReturnType<typeof makeOrg>>;
+
+async function lotWithExternal(org: Org, catalogId: string, saleId: string, title: string, externalId: string, index: string) {
+  const { item } = await createBook(org.admin, { title, catalogHeadline: title, catalogDescription: title, opId: randomUUID() });
+  await db.inventoryItem.update({ where: { id: item.id }, data: { photoStatus: "COMPLETED", photoCompletedAt: new Date(), aiStatus: "COMPLETED", aiCompletedAt: new Date() } });
+  await addVerifiedPhoto(org.org.id, item.id);
+  const lot = await assignToCatalog(org.admin, item.id, { catalogId });
+  await setStartingPrice(org.admin, lot.id, { price: "100" });
+  await db.externalLot.create({ data: { organizationId: org.org.id, saleId, lotId: lot.id, externalId, externalIndex: index, status: "SYNCED" } });
+  return lot.id;
+}
+
+const sale = (over: Record<string, unknown> = {}) => ({
+  saleId: "bill-31",
+  source: "AUCTION",
+  status: "PENDING_PAYMENT",
+  currency: "USD",
+  buyerRef: "u-4242",
+  billNumber: 31,
+  auction: { id: Number(AUCTION), number: "9" },
+  items: [
+    { itemId: 9001, lotNumber: "1", price: 250 },
+    { itemId: 9002, lotNumber: "2", price: 1300.5 },
+  ],
+  ...over,
+});
+
+async function deliver(houseId: string, body: unknown, opts: { deliveryId?: string; secret?: string; t?: number } = {}) {
+  const raw = JSON.stringify(body);
+  return receiveWebhook(houseId, new Headers({ "x-bidspirit-signature-256": signForTest(opts.secret ?? SECRET, raw, opts.t), "x-bidspirit-delivery": opts.deliveryId ?? randomUUID() }), raw);
+}
+
+describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buyer", () => {
+  let org: Org;
+  let catalogId: string;
+  let lot1: string;
+  let lot2: string;
+  let lot3: string;
+
+  beforeAll(async () => {
+    org = await makeOrg("bs-webhook");
+    catalogId = (await createCatalog(org.admin, { auctionHouseId: org.house.id, number: `W${Date.now() % 100000}`, name: "קטלוג התראות" })).id;
+    await saveConnection(org.admin, org.house.id, { mode: "MOCK", webhookSecret: SECRET });
+    const connection = (await connectionOfHouse(org.house.id))!;
+    const ext = await db.externalSale.create({ data: { organizationId: org.org.id, catalogId, connectionId: connection.id, environment: environmentOf(connection), externalId: AUCTION, externalNumber: "9", currency: "USD" } });
+    lot1 = await lotWithExternal(org, catalogId, ext.id, "ספר ראשון", "9001", "1");
+    lot2 = await lotWithExternal(org, catalogId, ext.id, "ספר שני", "9002", "2");
+    lot3 = await lotWithExternal(org, catalogId, ext.id, "ספר שלישי", "9003", "3");
+  });
+
+  it("checks the signature: wrong secret, stale time and missing header are refused", async () => {
+    const raw = JSON.stringify({ notificationType: "TEST" });
+    const now = Math.floor(Date.now() / 1000);
+    expect(verifySignature(SECRET, signForTest(SECRET, raw, now), raw, now)).toBe(true);
+    expect(verifySignature(SECRET, signForTest("other", raw, now), raw, now)).toBe(false);
+    expect(verifySignature(SECRET, signForTest(SECRET, raw, now - 400), raw, now)).toBe(false);
+    expect(verifySignature(SECRET, signForTest(SECRET, raw, now), raw + " ", now)).toBe(false);
+    expect(verifySignature(SECRET, null, raw, now)).toBe(false);
+    expect((await deliver(org.house.id, { notificationType: "TEST" }, { secret: "other" })).status).toBe(401);
+    expect((await deliver(randomUUID(), { notificationType: "TEST" })).status).toBe(404);
+    const ok = await deliver(org.house.id, { notificationType: "TEST" });
+    expect(ok).toEqual({ status: 200, body: { success: true } });
+  });
+
+  it("records every lot of the bill as sold to the buyer, and opens the buyer when unknown", async () => {
+    const r = await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale() });
+    expect(r.status).toBe(200);
+    for (const [lotId, price] of [[lot1, "250.00"], [lot2, "1300.50"]] as const) {
+      const lot = await db.lot.findUniqueOrThrow({ where: { id: lotId } });
+      expect(lot.commercialStatus).toBe("SOLD");
+      const p = await db.purchase.findFirstOrThrow({ where: { lotId, status: "ACTIVE" } });
+      expect(p.hammerPrice?.toFixed(2)).toBe(price);
+      expect(p.customerId).toBeTruthy();
+    }
+    const buyer = await db.customerExternalIdentity.findFirstOrThrow({ where: { organizationId: org.org.id, system: "bidspirit", kind: "BUYER_ID", externalId: "4242" } });
+    const customer = await db.customer.findUniqueOrThrow({ where: { id: buyer.customerId } });
+    expect(customer.needsDetails).toBe(true);
+    expect((await db.purchase.findMany({ where: { lotId: { in: [lot1, lot2] }, customerId: customer.id } })).length).toBe(2);
+    // the unsold third lot is untouched
+    expect((await db.lot.findUniqueOrThrow({ where: { id: lot3 } })).commercialStatus).not.toBe("SOLD");
+    const logged = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-31" } } });
+    expect((logged.data as { summary: string }).summary).toContain("2 נרשמו כנמכרו");
+  });
+
+  it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {
+    const id = randomUUID();
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-32", items: [{ itemId: 9003, lotNumber: "3", price: 80 }] }) }, { deliveryId: id });
+    const before = await db.purchase.count({ where: { organizationId: org.org.id } });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-32", items: [{ itemId: 9003, lotNumber: "3", price: 80 }] }) }, { deliveryId: id });
+    expect(await db.purchase.count({ where: { organizationId: org.org.id } })).toBe(before);
+    // paid: the same sale with a new status
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: sale({ saleId: "bill-32", status: "PAID", items: [{ itemId: 9003, lotNumber: "3", price: 80 }] }) });
+    expect(await db.purchase.count({ where: { organizationId: org.org.id } })).toBe(before);
+    const last = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["status"], equals: "PAID" } } });
+    expect((last.data as { summary: string }).summary).toContain("כבר היו רשומים");
+  });
+
+  it("never overwrites a different recorded deal, and never undoes anything for a cancelled bill", async () => {
+    const r = await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", sale: sale({ saleId: "bill-31", status: "PAID", items: [{ itemId: 9001, lotNumber: "1", price: 999 }] }) });
+    expect(r.status).toBe(200);
+    expect((await db.purchase.findFirstOrThrow({ where: { lotId: lot1, status: "ACTIVE" } })).hammerPrice?.toFixed(2)).toBe("250.00");
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", sale: sale({ saleId: "bill-31", status: "CANCELLED" }) });
+    expect((await db.purchase.findFirstOrThrow({ where: { lotId: lot1 } })).status).toBe("ACTIVE");
+    expect((await db.lot.findUniqueOrThrow({ where: { id: lot1 } })).commercialStatus).toBe("SOLD");
+    const flagged = await db.saleEvent.findMany({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["needsAttention"], equals: true } } });
+    expect(flagged.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("ignores what it cannot place: another sale, a lot it never sent, a shop purchase, other events", async () => {
+    const before = await db.purchase.count({ where: { organizationId: org.org.id } });
+    expect((await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-40", auction: { id: 12345 } }) })).status).toBe(200);
+    expect((await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-41", items: [{ itemId: 777, lotNumber: "77", price: 5 }] }) })).status).toBe(200);
+    expect((await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "shop-5", source: "SHOP", auction: null }) })).status).toBe(200);
+    expect((await deliver(org.house.id, { notificationType: "ITEMS_UPDATED", itemIds: [1] })).status).toBe(200);
+    expect(await db.purchase.count({ where: { organizationId: org.org.id } })).toBe(before);
+    const noLot = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-41" } } });
+    expect((noLot.data as { lots: { outcome: string }[] }).lots[0]!.outcome).toBe("NO_LOT");
+  });
+
+  it("matches a buyer that is already a customer", async () => {
+    const existing = await db.customer.create({ data: { organizationId: org.org.id, number: 900, name: "לקוח קיים", addresses: [] } });
+    await db.customerExternalIdentity.create({ data: { organizationId: org.org.id, customerId: existing.id, system: "bidspirit", context: "", kind: "BUYER_ID", externalId: "5151" } });
+    const { item } = await createBook(org.admin, { title: "ספר רביעי", catalogHeadline: "ד", catalogDescription: "ד", opId: randomUUID() });
+    await db.inventoryItem.update({ where: { id: item.id }, data: { photoStatus: "COMPLETED", photoCompletedAt: new Date(), aiStatus: "COMPLETED", aiCompletedAt: new Date() } });
+    await addVerifiedPhoto(org.org.id, item.id);
+    const lot = await assignToCatalog(org.admin, item.id, { catalogId });
+    const ext = await db.externalSale.findFirstOrThrow({ where: { catalogId } });
+    await db.externalLot.create({ data: { organizationId: org.org.id, saleId: ext.id, lotId: lot.id, externalId: "9004", externalIndex: "4", status: "SYNCED" } });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-50", buyerRef: "u-5151", items: [{ itemId: 9004, lotNumber: "4", price: 60 }] }) });
+    const p = await db.purchase.findFirstOrThrow({ where: { lotId: lot.id, status: "ACTIVE" } });
+    expect(p.customerId).toBe(existing.id);
+    expect((await db.customer.findMany({ where: { organizationId: org.org.id } })).filter((c) => c.name.startsWith("קונה ביטספיריט")).length).toBe(1);
+  });
+});

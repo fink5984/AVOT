@@ -58,7 +58,7 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
           method: "PUT",
           json: {
             mode: form.mode,
-            ...(real ? { baseUrl: form.baseUrl, user: form.user, password: form.password, token: form.token } : {}),
+            ...(real ? { baseUrl: form.baseUrl, user: form.user, password: form.password, token: form.token, webhookSecret: form.webhookSecret } : {}),
             settings: form.settings,
           },
         }),
@@ -100,7 +100,7 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
             </fieldset>
             <fieldset>
               <legend className="mb-2 text-[13px] font-semibold">API רשמי (לא חובה)</legend>
-              <Field label="טוקן" hint={c.hasToken ? "שמור. להשאיר ריק כדי לא לשנות." : "צריך לבקש מהתמיכה של ביטספיריט להפעיל, ולהוסיף את כתובת ה-IP של השרת."}>
+              <Field label="טוקן" hint={c.hasToken ? "שמור. להשאיר ריק כדי לא לשנות." : "נוצר בלוח הניהול של ביטספיריט (בית המכירות ← Api), יחד עם כתובת ה-IP של השרת. עם טוקן, קריאת המכירות לא צריכה סיסמה או קוד אימות."}>
                 {(p) => <Input {...p} dir="ltr" type="password" autoComplete="new-password" value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} />}
               </Field>
             </fieldset>
@@ -188,6 +188,8 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
           </div>
         )}
 
+        {c.configured && c.mode !== "MOCK" && <Webhook c={c} form={form} setForm={setForm} />}
+
         {c.configured && <SmokeTest url={url} connection={c} onDone={() => void api<{ connections: ConnectionDto[] }>("/api/integrations/bidspirit/connections").then((r) => setC(r.connections.find((x) => x.houseId === c.houseId) ?? c))} />}
         {c.configured && c.mode === "MOCK" && <MockControls url={`${url}/mock`} />}
       </div>
@@ -195,7 +197,70 @@ function HouseConnection({ initial }: { initial: ConnectionDto }) {
   );
 }
 
-const formOf = (c: ConnectionDto) => ({ mode: c.configured ? c.mode : ((c.mockAllowed ? "MOCK" : "TEST") as ConnectionDto["mode"]), baseUrl: c.baseUrl, user: c.user, password: "", token: "", settings: c.settings });
+interface Delivery {
+  id: string;
+  at: string;
+  data: { event?: string; saleId?: string; status?: string; summary?: string; needsAttention?: boolean; newCustomer?: boolean; lots?: { lotNumber: string | null; outcome: string; price?: string; message?: string }[] };
+}
+
+const OUTCOME_LABEL: Record<string, string> = { SOLD: "נרשם כנמכר", UNCHANGED: "כבר היה רשום", CONFLICT: "דורש טיפול", NO_LOT: "לוט לא מוכר", NO_PRICE: "בלי מחיר" };
+
+/** Where Bidspirit posts its sale notices, the secret that proves it is Bidspirit, and what arrived lately. */
+function Webhook({ c, form, setForm }: { c: ConnectionDto; form: ReturnType<typeof formOf>; setForm: (f: ReturnType<typeof formOf>) => void }) {
+  const [rows, setRows] = useState<Delivery[] | null>(null);
+  const [origin, setOrigin] = useState("");
+  const load = useCallback(() => void api<{ deliveries: Delivery[] }>("/api/integrations/bidspirit/connections/" + c.houseId + "/deliveries").then((r) => setRows(r.deliveries)).catch(() => setRows([])), [c.houseId]);
+  useEffect(() => {
+    setOrigin(window.location.origin);
+    load();
+  }, [load]);
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-rule p-4" data-testid="webhook-box">
+      <legend className="px-1 text-[13px] font-semibold">התראות על מכירות מביטספיריט (וובהוק)</legend>
+      <p className="text-[12.5px] leading-relaxed text-muted">כשביטספיריט מנפיקה חשבון לקונה, היא שולחת לכאן את הקנייה: כל ספר שנמכר נרשם כנמכר במחירו, ומשויך ללקוח. כתובת ההתראות מוזנת בביטספיריט (בית המכירות ← Api ← Webhook url).</p>
+      <Field label="כתובת להזנה בביטספיריט">{(p) => <Input {...p} dir="ltr" readOnly value={`${origin}/api/integrations/bidspirit/webhook/${c.houseId}`} onFocus={(e) => e.currentTarget.select()} />}</Field>
+      <Field label="סוד חתימה (Signing secret)" hint={c.hasWebhookSecret ? "שמור. להשאיר ריק כדי לא לשנות. נשמר בשמירה הכללית למעלה." : "מועתק מביטספיריט (Generate new secret) ונשמר כאן בשמירה הכללית למעלה, לפני שמזינים את הכתובת שם."}>
+        {(p) => <Input {...p} dir="ltr" type="password" autoComplete="new-password" value={form.webhookSecret} onChange={(e) => setForm({ ...form, webhookSecret: e.target.value })} />}
+      </Field>
+      <div className="flex items-center justify-between">
+        <h4 className="text-[13px] font-semibold">מה התקבל לאחרונה</h4>
+        <Button onClick={load}>רענון</Button>
+      </div>
+      {rows === null ? (
+        <p className="text-[12.5px] text-muted">טוען…</p>
+      ) : rows.length === 0 ? (
+        <p className="text-[12.5px] text-muted">עוד לא התקבלה התראה.</p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((r) => (
+            <li key={r.id} className="rounded-md bg-surface-2 p-3 text-[12.5px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted">{fmt.dateTime(r.at)}</span>
+                {r.data.saleId && <span dir="ltr">{r.data.saleId}</span>}
+                {r.data.status && <Badge tone="neutral">{r.data.status}</Badge>}
+                {r.data.needsAttention && <Badge tone="warn">דורש טיפול</Badge>}
+              </div>
+              <p className="mt-1">{r.data.summary}</p>
+              {r.data.lots?.length ? (
+                <ul className="mt-1 space-y-0.5 text-muted">
+                  {r.data.lots.map((l, i) => (
+                    <li key={i}>
+                      לוט {l.lotNumber ?? "?"}: {OUTCOME_LABEL[l.outcome] ?? l.outcome}
+                      {l.price ? ` · ${l.price}` : ""}
+                      {l.message ? ` · ${l.message}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </fieldset>
+  );
+}
+
+const formOf = (c: ConnectionDto) => ({ mode: c.configured ? c.mode : ((c.mockAllowed ? "MOCK" : "TEST") as ConnectionDto["mode"]), baseUrl: c.baseUrl, user: c.user, password: "", token: "", webhookSecret: "", settings: c.settings });
 
 interface MockViewData {
   faults: { op: string; kind: string; times: number }[];

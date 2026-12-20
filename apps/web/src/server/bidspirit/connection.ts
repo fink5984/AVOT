@@ -40,6 +40,8 @@ interface Secrets {
   user?: string;
   password?: string;
   token?: string;
+  /** the signing secret of the platform's webhooks: every delivery is checked against it */
+  webhookSecret?: string;
 }
 function secretsOf(c: PlatformConnection): Secrets {
   if (!c.secretsEnc) return {};
@@ -49,6 +51,8 @@ function secretsOf(c: PlatformConnection): Secrets {
     return {};
   }
 }
+
+export const webhookSecretOf = (c: PlatformConnection) => secretsOf(c).webhookSecret ?? null;
 
 export const liveWritesAllowedByServer = () => process.env.BIDSPIRIT_LIVE_WRITES === "true";
 /** the simulator is for rehearsing: in production it must be switched on explicitly, so nobody mistakes it for the real thing */
@@ -221,6 +225,7 @@ export function connectionDto(c: PlatformConnection | null, house: { id: string;
     user: secrets.user ?? "",
     hasPassword: !!secrets.password,
     hasToken: !!secrets.token,
+    hasWebhookSecret: !!secrets.webhookSecret,
     writesEnabled: !!c?.writesEnabled,
     serverAllowsWrites: liveWritesAllowedByServer(),
     mockAllowed: mockAllowed(),
@@ -248,6 +253,8 @@ export const connectionInputSchema = z.object({
   /** empty = keep the stored one */
   password: z.string().max(200).optional(),
   token: z.string().trim().max(300).optional(),
+  /** empty = keep the stored one */
+  webhookSecret: z.string().trim().max(300).optional(),
   settings: connectionSettingsSchema.partial().optional(),
 });
 
@@ -259,13 +266,13 @@ export async function saveConnection(user: UserPrincipal, houseId: string, input
   const moved = !!current && current.baseUrl !== baseUrl;
   // stored credentials never follow to another server: they are typed again
   const kept: Secrets = current && !moved ? secretsOf(current) : {};
-  const secrets: Secrets = { user: input.user ?? kept.user, password: input.password || kept.password, token: input.token || kept.token };
+  const secrets: Secrets = { user: input.user ?? kept.user, password: input.password || kept.password, token: input.token || kept.token, webhookSecret: input.webhookSecret || kept.webhookSecret };
   const changedAccess = moved || !current || current.mode !== input.mode || !!input.password || !!input.token || secrets.user !== kept.user;
   const settings = connectionSettingsSchema.parse({ ...settingsOf(current), ...input.settings });
   const data = {
     mode: input.mode,
     baseUrl,
-    secretsEnc: secrets.user || secrets.token ? encryptSecret(JSON.stringify(secrets)) : null,
+    secretsEnc: secrets.user || secrets.token || secrets.webhookSecret ? encryptSecret(JSON.stringify(secrets)) : null,
     settings: asJson(settings),
     ...(changedAccess ? { sessionEnc: null, status: "NOT_TESTED", statusMessage: null, accountLabel: null, writesEnabled: false, writesEnabledAt: null, writesEnabledById: null } : {}),
     // a new client version is how a "stale client" is cleared
@@ -293,11 +300,17 @@ export async function testConnection(user: UserPrincipal, houseId: string) {
   let patch: { status: string; statusMessage: string | null; accountLabel?: string | null };
   try {
     const { client, platform } = platformFor(c, { writes: false, interactive: true });
-    if (client.hasToken) await client.official(OFFICIAL.whoami);
-    // the sales through the admin account itself, so a token alone never hides a broken sign-in
-    await client.internal(INTERNAL.getAll);
-    const sales = await platform.listSales();
-    patch = { status: "OK", statusMessage: `החיבור תקין. ${sales.length} מכירות בחשבון.`, ...(client.account ? { accountLabel: client.account } : {}) };
+    if (client.hasToken) {
+      // with a token the sales are read through the official API: no password, no verification code, no session to lose.
+      // The admin sign-in is only needed to write lots and pictures, and is asked for when one of those is first sent.
+      await client.official(OFFICIAL.whoami);
+      const sales = await platform.listSales();
+      patch = { status: "OK", statusMessage: `החיבור תקין דרך ה-API הרשמי. ${sales.length} מכירות בחשבון.${client.hasCredentials ? " ההתחברות של מנהל (לכתיבת פריטים ותמונות) נבדקת בעת הכתיבה הראשונה." : ""}` };
+    } else {
+      await client.internal(INTERNAL.getAll);
+      const sales = await platform.listSales();
+      patch = { status: "OK", statusMessage: `החיבור תקין. ${sales.length} מכירות בחשבון.`, ...(client.account ? { accountLabel: client.account } : {}) };
+    }
   } catch (err) {
     if (!(err instanceof PlatformError)) throw err;
     patch = { status: STATUS_OF[err.kind] ?? "ERROR", statusMessage: err.message };
