@@ -10,6 +10,8 @@ import { attachIdentities, createCustomerTx, matchCustomer } from "../services/c
 import { recordSaleTx } from "../services/sales";
 import { connectionOfHouse, environmentOf, webhookSecretOf } from "./connection";
 import { AVOT_CURRENCY } from "./mapper";
+import { EVENT_KIND } from "./events";
+import { requestCustomerPull } from "./customer-sync";
 
 /*
  * Bidspirit tells us about a sale the moment a bill is issued or changes. Nothing here asks Bidspirit anything: the
@@ -24,7 +26,7 @@ import { AVOT_CURRENCY } from "./mapper";
  * writes to the sale make Bidspirit send "lots updated" all the time).
  */
 
-export const EVENT_KIND = "BIDSPIRIT_SALE";
+export { EVENT_KIND };
 const TOLERANCE_SECONDS = 300;
 
 /** t=<unix>,v1=<hex> over `${t}.${rawBody}`; a stale timestamp is refused as well */
@@ -109,7 +111,9 @@ export async function receiveWebhook(houseId: string, headers: Headers, rawBody:
   }
 
   try {
-    await applySale(connection.organizationId, environmentOf(connection), connection.id, deliveryId, type, parsed.sale, parsed.previousStatus ?? null);
+    const { openedBuyer } = await applySale(connection.organizationId, environmentOf(connection), connection.id, deliveryId, type, parsed.sale, parsed.previousStatus ?? null);
+    // a buyer we did not know was opened with a placeholder name: one look at the newest users fills the person in
+    if (openedBuyer) requestCustomerPull(connection.organizationId, houseId);
   } catch (err) {
     // not answered with success: Bidspirit sends it again (after 1, 5, 30 minutes, 2 and 12 hours)
     log.error("bidspirit webhook failed", { err, deliveryId, type });
@@ -118,25 +122,26 @@ export async function receiveWebhook(houseId: string, headers: Headers, rawBody:
   return { status: 200, body: { success: true } };
 }
 
-async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null) {
+async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null): Promise<{ openedBuyer: boolean }> {
   const base = { deliveryId, event, saleId: sale.saleId, status: sale.status, previousStatus, billNumber: sale.billNumber ?? null, buyerRef: sale.buyerRef ?? null };
   const note = (catalogId: string | null, customerId: string | null, data: Record<string, unknown>) =>
     db.saleEvent.create({ data: { organizationId: orgId, catalogId, customerId, kind: EVENT_KIND, data: asJson({ ...base, ...data }) } });
 
-  if (sale.source && sale.source !== "AUCTION") return void (await note(null, null, { summary: "קנייה מהחנות: לא נקלטת" }));
+  const noted = (_: unknown) => ({ openedBuyer: false });
+  if (sale.source && sale.source !== "AUCTION") return noted(await note(null, null, { summary: "קנייה מהחנות: לא נקלטת" }));
   const link = sale.auction ? await db.externalSale.findFirst({ where: { organizationId: orgId, connectionId, environment, externalId: String(sale.auction.id), unlinkedAt: null } }) : null;
-  if (!link) return void (await note(null, null, { summary: `המכירה ${sale.auction ? String(sale.auction.id) : "?"} אינה מקושרת לקטלוג כאן` }));
+  if (!link) return noted(await note(null, null, { summary: `המכירה ${sale.auction ? String(sale.auction.id) : "?"} אינה מקושרת לקטלוג כאן` }));
 
   if (sale.status === "CANCELLED" || sale.status === "REFUNDED") {
     // never undone by itself: the lots keep what was recorded until a person decides
     const recorded = await db.purchase.findMany({ where: { organizationId: orgId, externalTransactionId: { startsWith: `bidspirit:${sale.saleId}:` } }, select: { id: true, lotId: true, status: true } });
     const lots = recorded.map((p) => ({ purchaseId: p.id, lotId: p.lotId, purchaseStatus: p.status }));
-    return void (await note(link.catalogId, null, { summary: sale.status === "CANCELLED" ? "החשבון בוטל בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית" : "החשבון הוחזר בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית", needsAttention: true, lots }));
+    return noted(await note(link.catalogId, null, { summary: sale.status === "CANCELLED" ? "החשבון בוטל בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית" : "החשבון הוחזר בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית", needsAttention: true, lots }));
   }
-  if (sale.currency && sale.currency !== AVOT_CURRENCY) return void (await note(link.catalogId, null, { summary: `מטבע לא צפוי (${sale.currency}): לא נקלט`, needsAttention: true }));
+  if (sale.currency && sale.currency !== AVOT_CURRENCY) return noted(await note(link.catalogId, null, { summary: `מטבע לא צפוי (${sale.currency}): לא נקלט`, needsAttention: true }));
   const buyerId = buyerIdOf(sale.buyerRef);
-  if (!buyerId) return void (await note(link.catalogId, null, { summary: "בחשבון אין מזהה קונה: לא נקלט", needsAttention: true }));
-  if (!sale.items.length) return void (await note(link.catalogId, null, { summary: "בחשבון אין לוטים: לא נקלט", needsAttention: true }));
+  if (!buyerId) return noted(await note(link.catalogId, null, { summary: "בחשבון אין מזהה קונה: לא נקלט", needsAttention: true }));
+  if (!sale.items.length) return noted(await note(link.catalogId, null, { summary: "בחשבון אין לוטים: לא נקלט", needsAttention: true }));
 
   const principal = systemPrincipal(orgId);
   const out = await db.$transaction(
@@ -198,7 +203,7 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     { timeout: 30_000, maxWait: 10_000 },
   );
 
-  if (out.ambiguous) return void (await note(link.catalogId, null, { summary: "לא ברור מי הלקוח (כמה לקוחות עם אותו מזהה). לא נקלט", needsAttention: true }));
+  if (out.ambiguous) return noted(await note(link.catalogId, null, { summary: "לא ברור מי הלקוח (כמה לקוחות עם אותו מזהה). לא נקלט", needsAttention: true }));
   const count = (o: Outcome) => out.results.filter((r) => r.outcome === o).length;
   const needsAttention = out.results.some((r) => r.outcome === "CONFLICT" || r.outcome === "NO_LOT" || r.outcome === "NO_PRICE");
   await note(link.catalogId, out.customerId, {
@@ -207,6 +212,7 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     newCustomer: out.created,
     lots: out.results,
   });
+  return { openedBuyer: out.created };
 }
 
 /** the last deliveries that concerned a sale of this house, newest first */

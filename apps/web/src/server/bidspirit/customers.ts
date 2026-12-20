@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { db, type Tx } from "../db";
 import { AppError } from "../errors";
 import { audit } from "../audit";
-import type { UserPrincipal } from "../auth/principal";
+import type { Principal } from "../auth/principal";
 import { asJson } from "../json";
 import { attachIdentities, createCustomerTx, matchCustomer, normEmail, normPhone, type Address } from "../services/customers";
 import { INTERNAL, type BidspiritClient } from "./client";
@@ -119,6 +119,9 @@ export interface ImportReport {
   approvals: Record<string, number>;
 }
 
+/** the name given to a buyer a sale notice opened before the person was read from Bidspirit (webhook.ts) */
+export const PLACEHOLDER_NAME = /^קונה ביטספיריט \d+$/;
+
 const fullName = (u: RemoteUser) => [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email || `לקוח ביטספיריט ${u.id}`;
 
 class Rollback extends Error {}
@@ -129,7 +132,7 @@ async function recordUser(tx: Tx, orgId: string, customerId: string, u: RemoteUs
   await tx.customerBidspiritUser.upsert({ where: { organizationId_bidspiritId: { organizationId: orgId, bidspiritId: u.id } }, create: { organizationId: orgId, bidspiritId: u.id, ...data }, update: data });
 }
 
-async function importOne(tx: Tx, user: UserPrincipal, u: RemoteUser, rep: ImportReport) {
+async function importOne(tx: Tx, user: Principal, u: RemoteUser, rep: ImportReport) {
   const orgId = user.organizationId;
   const m = await matchCustomer(tx, orgId, { system: "bidspirit", buyerId: u.id, email: u.email, phone: u.phone });
   if (m.kind === "AMBIGUOUS") {
@@ -138,7 +141,7 @@ async function importOne(tx: Tx, user: UserPrincipal, u: RemoteUser, rep: Import
   }
   if (m.kind === "NONE") {
     const c = await createCustomerTx(tx, user, { name: fullName(u), email: u.email || null, phone: u.phone || null, addresses: u.address ? [u.address] : [], needsDetails: !normEmail(u.email) && !normPhone(u.phone) }, { system: "bidspirit", buyerId: u.id });
-    await tx.saleEvent.create({ data: { organizationId: orgId, customerId: c.id, kind: "CUSTOMER_CREATED", data: asJson({ source: "bidspirit", bidspiritId: u.id }), userId: user.userId } });
+    await tx.saleEvent.create({ data: { organizationId: orgId, customerId: c.id, kind: "CUSTOMER_CREATED", data: asJson({ source: "bidspirit", bidspiritId: u.id }), userId: user.kind === "user" ? user.userId : null } });
     await recordUser(tx, orgId, c.id, u);
     rep.created++;
     return;
@@ -156,6 +159,8 @@ async function importOne(tx: Tx, user: UserPrincipal, u: RemoteUser, rep: Import
   if (!cur.phone && normPhone(u.phone)) Object.assign(data, { phone: u.phone, phoneNorm: normPhone(u.phone) });
   const addresses = Array.isArray(cur.addresses) ? cur.addresses : [];
   if (!addresses.length && u.address) data.addresses = asJson([u.address]);
+  // a customer opened by a sale notice carries a placeholder name: the real one replaces it (never a name a person typed)
+  if (PLACEHOLDER_NAME.test(cur.name) && fullName(u) !== cur.name && (u.firstName || u.lastName)) data.name = fullName(u);
   if (cur.needsDetails && (data.emailNorm || data.phoneNorm)) data.needsDetails = false;
   if (Object.keys(data).length) {
     await tx.customer.update({ where: { id: cur.id }, data });
@@ -163,7 +168,7 @@ async function importOne(tx: Tx, user: UserPrincipal, u: RemoteUser, rep: Import
   } else if (known) rep.unchanged++;
 }
 
-export async function importBidspiritCustomers(user: UserPrincipal, houseId: string, o: ImportOptions): Promise<ImportReport> {
+export async function importBidspiritCustomers(user: Principal, houseId: string, o: ImportOptions): Promise<ImportReport> {
   const conn = await connectionOfHouse(houseId);
   if (!conn) throw new AppError("CONFLICT", "לבית המכירות אין חיבור לביטספיריט");
   const { client } = platformFor(conn, { writes: false });
@@ -175,8 +180,9 @@ export async function importBidspiritCustomers(user: UserPrincipal, houseId: str
     const page = await fetchPage(client, skip);
     total = page.total || total;
     if (o.recentOnly) {
-      const known = await db.customerExternalIdentity.findMany({ where: { organizationId: user.organizationId, system: "bidspirit", context: "", kind: "BUYER_ID", externalId: { in: page.users.map((u) => u.id) } }, select: { externalId: true } });
-      const ids = new Set(known.map((k) => k.externalId));
+      // "known" = read from Bidspirit before. A buyer a sale notice opened has our identity but was never read: it is not known yet
+      const known = await db.customerBidspiritUser.findMany({ where: { organizationId: user.organizationId, bidspiritId: { in: page.users.map((u) => u.id) } }, select: { bidspiritId: true } });
+      const ids = new Set(known.map((k) => k.bidspiritId));
       const fresh = page.users.filter((u) => !ids.has(u.id));
       users.push(...fresh);
       if (!fresh.length) break;
@@ -254,7 +260,7 @@ export interface DetailsReport {
  * record is already kept are skipped unless `again`. Fills the customer's addresses and notes from it (the customer cannot
  * be edited here, so Bidspirit's word stands).
  */
-export async function pullBidspiritDetails(user: UserPrincipal, houseId: string, o: { again?: boolean; limit?: number; say?: (line: string) => void } = {}): Promise<DetailsReport> {
+export async function pullBidspiritDetails(user: Principal, houseId: string, o: { again?: boolean; limit?: number; say?: (line: string) => void } = {}): Promise<DetailsReport> {
   const conn = await connectionOfHouse(houseId);
   if (!conn) throw new AppError("CONFLICT", "לבית המכירות אין חיבור לביטספיריט");
   const { client } = platformFor(conn, { writes: false });
