@@ -16,6 +16,7 @@ import { HEBREW_AGAIN, HEBREW_ONLY, redactPersonal } from "../ai/prompt-builder"
 import { REWRITE_PATCH_JSON_SCHEMA, REWRITE_FIELDS, InvalidAnswerError, isEnglishProse, rewritePatchZ, type RewriteField, type RewritePatch } from "../ai/schema";
 import { applyOps, type FieldValues, type PatchOutcome } from "../ai/patch";
 import { providerForRun } from "../ai/providers";
+import { budgetsFor, capabilitiesFor } from "../ai/capabilities";
 import { ProviderError, type ProviderRequest } from "../ai/providers/types";
 import { sameText } from "../ai/text";
 import { addBoldPhrases, carryFormat, ITEM_FORMAT_FIELDS, readTextFormat, type Segment } from "@/lib/rich-text";
@@ -211,6 +212,9 @@ export async function runRewrite(analysisId: string, job: Job | null = null) {
     const promptHash = createHash("sha256").update(rewritePrompt).digest("hex").slice(0, 12);
     const lib = settings.lib;
     const instructions = [rewritePrompt.trim(), CODE_RULES].join("\n\n");
+    // a model that thinks counts its thinking against the output limit: 8,000 was cut off before the answer began in about one run in six.
+    // The answer is short; the limit is the model's own (and is doubled once, up to its ceiling, when an answer is still cut off)
+    const budgets = budgetsFor(capabilitiesFor(ctx.provider.name, ctx.provider.model), {}, settings.pipeline.budgets);
     const req: ProviderRequest = {
       instructions: lib.block ? `${instructions}\n\n${lib.block}` : instructions,
       cacheKey: `avot-${promptHash}-${lib.hash}`,
@@ -218,11 +222,11 @@ export async function runRewrite(analysisId: string, job: Job | null = null) {
       images: [],
       schemaName: "catalog_patch",
       schema: REWRITE_PATCH_JSON_SCHEMA as unknown as Record<string, unknown>,
-      maxOutputTokens: 8000,
+      maxOutputTokens: Math.min(budgets.maxOutputTokens, 32_000),
       timeoutMs: settings.cfg.BOOK_AI_TIMEOUT_SECONDS * 1000,
     };
-    let r: RewritePatch = await ctx.call("patch", req, rewritePatchZ);
-    if (r.ops.some((o) => isEnglishProse(o.content))) r = await ctx.call("patch-hebrew", { ...req, userText: userText + HEBREW_AGAIN }, rewritePatchZ);
+    let r: RewritePatch = await ctx.call("patch", req, rewritePatchZ, { outputCeiling: budgets.outputCeiling });
+    if (r.ops.some((o) => isEnglishProse(o.content))) r = await ctx.call("patch-hebrew", { ...req, userText: userText + HEBREW_AGAIN }, rewritePatchZ, { outputCeiling: budgets.outputCeiling });
     const outcome = applyOps(current, r.ops);
     await finishRewrite(ctx, item, { readVersion, outcome, ops: r.ops, additions, startedAt });
     log.info("ai rewrite finished", { runId: run.id, itemId: run.inventoryItemId, ms: Date.now() - startedAt.getTime() });
