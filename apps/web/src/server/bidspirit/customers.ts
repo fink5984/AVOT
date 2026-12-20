@@ -97,6 +97,8 @@ async function fetchPage(client: BidspiritClient, skip: number): Promise<{ users
 }
 
 export interface ImportOptions {
+  /** false = never sign in by itself (background looks) */
+  autoLogin?: boolean;
   /** false = a rehearsal: everything runs, then the database work is rolled back */
   apply: boolean;
   /** stop after the first page that holds only people already known (newest first) */
@@ -171,7 +173,7 @@ async function importOne(tx: Tx, user: Principal, u: RemoteUser, rep: ImportRepo
 export async function importBidspiritCustomers(user: Principal, houseId: string, o: ImportOptions): Promise<ImportReport> {
   const conn = await connectionOfHouse(houseId);
   if (!conn) throw new AppError("CONFLICT", "לבית המכירות אין חיבור לביטספיריט");
-  const { client } = platformFor(conn, { writes: false });
+  const { client } = platformFor(conn, { writes: false, autoLogin: o.autoLogin });
 
   // read everything first (no database transaction is held open while waiting for Bidspirit)
   const users: RemoteUser[] = [];
@@ -260,10 +262,10 @@ export interface DetailsReport {
  * record is already kept are skipped unless `again`. Fills the customer's addresses and notes from it (the customer cannot
  * be edited here, so Bidspirit's word stands).
  */
-export async function pullBidspiritDetails(user: Principal, houseId: string, o: { again?: boolean; limit?: number; say?: (line: string) => void } = {}): Promise<DetailsReport> {
+export async function pullBidspiritDetails(user: Principal, houseId: string, o: { again?: boolean; limit?: number; autoLogin?: boolean; say?: (line: string) => void } = {}): Promise<DetailsReport> {
   const conn = await connectionOfHouse(houseId);
   if (!conn) throw new AppError("CONFLICT", "לבית המכירות אין חיבור לביטספיריט");
-  const { client } = platformFor(conn, { writes: false });
+  const { client } = platformFor(conn, { writes: false, autoLogin: o.autoLogin });
   const rows = await db.customerBidspiritUser.findMany({ where: { organizationId: user.organizationId, ...(o.again ? {} : { details: { equals: Prisma.DbNull } }) }, orderBy: { bidspiritId: "asc" }, take: o.limit, select: { id: true, bidspiritId: true, customerId: true } });
   const rep: DetailsReport = { total: rows.length, fetched: 0, failed: [] };
   for (const r of rows) {

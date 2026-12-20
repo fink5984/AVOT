@@ -154,6 +154,8 @@ export interface BuildOptions {
   writes: boolean;
   /** testing the connection on purpose: try to log in even after a previous failure */
   interactive?: boolean;
+  /** false = a background look: it never signs in by itself, it only uses a session that is alive */
+  autoLogin?: boolean;
   /** sees every answer (the smoke test records its structure) */
   observe?: (path: string, status: number, body: unknown) => void;
 }
@@ -181,6 +183,7 @@ export function platformFor(c: PlatformConnection, o: BuildOptions) {
     user: secrets.user,
     password: secrets.password,
     token: secrets.token,
+    autoLogin: o.autoLogin,
     clientVersion: settingsOf(c).clientVersion,
     localId: `avot-${c.id}`,
     session: {

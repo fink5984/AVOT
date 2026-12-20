@@ -4,7 +4,7 @@ import { asJson } from "../json";
 import { log } from "../log";
 import type { DevicePrincipal } from "../auth/principal";
 import { importBidspiritCustomers, pullBidspiritDetails } from "./customers";
-import { connectionOfHouse, noteConnectionError } from "./connection";
+import { connectionOfHouse } from "./connection";
 import { PlatformError } from "./platform";
 import { EVENT_KIND } from "./events";
 
@@ -14,8 +14,12 @@ import { EVENT_KIND } from "./events";
  *   - once a day, one look at the newest users adds whoever registered since (no notice exists for a registration).
  * "Look at the newest users" = the user list newest first, stopping at the first page with nobody new, so a day with
  * nobody new costs two requests. Only empty fields are ever filled and nobody is changed or removed.
- * Both need the admin sign-in. When it needs a person (verification code, refused password) nothing logs in by itself:
- * the attempt is written in the log and tried again later (an hour after a failure, a day after a success).
+ *
+ * These looks never knock on Bidspirit without a live connection: when the connection needs a person (verification
+ * code, refused password), or there is no live session, NOTHING runs and nothing is written to the log - no sign-in is
+ * attempted and no failure is recorded. What was waiting is simply found again by the hourly check once the connection
+ * works (a buyer still carrying the placeholder name, or a day without a look), so it resumes by itself after the
+ * person reconnects. Only a connection that works but answers wrongly leaves a failure in the log.
  */
 
 const ACTOR_ID = "b1d5b1f7-0000-4000-8000-000000000002";
@@ -50,8 +54,17 @@ export async function lastPull(organizationId: string, reason?: PullReason): Pro
   return row ? { at: row.createdAt, ok: (row.data as { ok?: boolean }).ok !== false } : null;
 }
 
-/** One look at the newest users, then the full record of the ones just added. Never throws: the result is in the log. */
-export async function runCustomerPull(organizationId: string, houseId: string, reason: PullReason): Promise<void> {
+/** a buyer opened by a sale notice and not yet filled in (the placeholder name), from the last week */
+async function waitingBuyers(organizationId: string): Promise<number> {
+  return db.customer.count({ where: { organizationId, needsDetails: true, name: { startsWith: "קונה ביטספיריט " }, createdAt: { gte: new Date(Date.now() - 7 * DAY_MS) } } });
+}
+
+/**
+ * One look at the newest users, then the full record of the ones just added. Never throws. Runs ONLY on a live
+ * connection (status OK and a session that is alive): otherwise it returns without a trace. "waiting" is the hourly
+ * retry for buyers still without details: it writes to the log only when it changed something.
+ */
+export async function runCustomerPull(organizationId: string, houseId: string, reason: PullReason | "waiting"): Promise<void> {
   const key = `${organizationId}:${houseId}`;
   if (running.has(key)) return;
   running.add(key);
@@ -59,31 +72,28 @@ export async function runCustomerPull(organizationId: string, houseId: string, r
     const conn = await connectionOfHouse(houseId);
     if (!conn) return;
     if (conn.mode !== "MOCK" && (!conn.baseUrl || !conn.secretsEnc)) return;
-    if (conn.status !== "OK") {
-      await logPull(organizationId, reason, false, `משיכת הלקוחות לא רצה: החיבור לביטספיריט דורש טיפול (${conn.statusMessage ?? conn.status}). תיבדק שוב אחרי שהחיבור יתוקן`);
-      return;
-    }
+    if (conn.status !== "OK") return;
     const me = actor(organizationId);
     try {
-      const rep = await importBidspiritCustomers(me, houseId, { apply: true, recentOnly: true });
-      const details = rep.created + rep.linked + rep.updated > 0 ? await pullBidspiritDetails(me, houseId, { limit: 200 }) : null;
+      const rep = await importBidspiritCustomers(me, houseId, { apply: true, recentOnly: true, autoLogin: false });
+      const details = rep.created + rep.linked + rep.updated > 0 ? await pullBidspiritDetails(me, houseId, { limit: 200, autoLogin: false }) : null;
+      const changed = rep.created + rep.updated > 0;
+      if (reason === "waiting" && !changed) return;
       const parts = [`נבדקו ${rep.read} משתמשים חדשים`, rep.created ? `${rep.created} לקוחות חדשים` : null, rep.updated ? `${rep.updated} לקוחות הושלמו` : null, rep.review.length ? `${rep.review.length} לבדיקה ידנית` : null, details?.failed.length ? `${details.failed.length} פרטים מלאים לא נמשכו` : null].filter(Boolean);
-      await logPull(organizationId, reason, true, reason === "after-sale" ? `קונה חדש: ${parts.join(", ")}` : `בדיקה יומית: ${parts.join(", ")}`, { created: rep.created, updated: rep.updated, review: rep.review.length });
+      const label = reason === "daily" ? "בדיקה יומית" : "קונה חדש";
+      await logPull(organizationId, reason === "waiting" ? "after-sale" : reason, true, `${label}: ${parts.join(", ")}`, { created: rep.created, updated: rep.updated, review: rep.review.length });
     } catch (err) {
-      if (err instanceof PlatformError) {
-        await noteConnectionError(conn.id, err);
-        await logPull(organizationId, reason, false, `משיכת הלקוחות נכשלה: ${err.message}`);
-      } else {
-        log.error("bidspirit customer pull failed", { err });
-        await logPull(organizationId, reason, false, "משיכת הלקוחות נכשלה בשגיאה לא צפויה");
-      }
+      // no live connection after all (an ended session, a code needed): not a failure to record, and nothing to flip
+      if (err instanceof PlatformError && (err.kind === "auth" || err.kind === "mfa")) return;
+      log.error("bidspirit customer pull failed", { err });
+      await logPull(organizationId, reason === "waiting" ? "after-sale" : reason, false, err instanceof PlatformError ? `משיכת הלקוחות נכשלה: ${err.message}` : "משיכת הלקוחות נכשלה בשגיאה לא צפויה");
     }
   } finally {
     running.delete(key);
   }
 }
 
-/** After a sale notice opened a buyer: look soon, once for all the buyers of the same moment. */
+/** After a sale notice opened a buyer: look soon, once for all the buyers of the same moment (if the connection is live). */
 export function requestCustomerPull(organizationId: string, houseId: string): void {
   const key = `${organizationId}:${houseId}`;
   if (pending.has(key)) return;
@@ -95,10 +105,21 @@ export function requestCustomerPull(organizationId: string, houseId: string): vo
   pending.set(key, timer);
 }
 
-/** Hourly: the daily look, for every house with a working live connection that is due. */
+/** The hourly decision for one house: the daily look when a day passed, or the retry for buyers still without details. */
+export async function pullIfNeeded(organizationId: string, houseId: string): Promise<"daily" | "waiting" | null> {
+  if (dailyDue(await lastPull(organizationId, "daily"))) {
+    await runCustomerPull(organizationId, houseId, "daily");
+    return "daily";
+  }
+  if (await waitingBuyers(organizationId)) {
+    await runCustomerPull(organizationId, houseId, "waiting");
+    return "waiting";
+  }
+  return null;
+}
+
+/** Hourly, for every house whose live connection works (a connection that needs a person is not even looked at). */
 export async function sweepCustomerPulls(): Promise<void> {
   const conns = await db.platformConnection.findMany({ where: { platform: "bidspirit", mode: { not: "MOCK" }, status: "OK", secretsEnc: { not: null }, baseUrl: { not: null } }, select: { organizationId: true, auctionHouseId: true } });
-  for (const c of conns) {
-    if (dailyDue(await lastPull(c.organizationId, "daily"))) await runCustomerPull(c.organizationId, c.auctionHouseId, "daily");
-  }
+  for (const c of conns) await pullIfNeeded(c.organizationId, c.auctionHouseId);
 }

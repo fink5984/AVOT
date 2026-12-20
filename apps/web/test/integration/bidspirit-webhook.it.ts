@@ -5,8 +5,8 @@ import { db } from "@/server/db";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
-import { connectionOfHouse, environmentOf, mockStoreOf, saveConnection } from "@/server/bidspirit/connection";
-import { dailyDue, lastPull, runCustomerPull, DAY_MS, RETRY_AFTER_FAILURE_MS } from "@/server/bidspirit/customer-sync";
+import { connectionOfHouse, environmentOf, mockStoreOf, platformFor, saveConnection } from "@/server/bidspirit/connection";
+import { dailyDue, lastPull, pullIfNeeded, runCustomerPull, DAY_MS, RETRY_AFTER_FAILURE_MS } from "@/server/bidspirit/customer-sync";
 import { EVENT_KIND, receiveWebhook, signForTest, verifySignature } from "@/server/bidspirit/webhook";
 import { addVerifiedPhoto, createBook, hasDb, makeOrg } from "./helpers";
 
@@ -149,28 +149,43 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect((await db.customer.findMany({ where: { organizationId: org.org.id } })).filter((c) => c.name.startsWith("קונה ביטספיריט")).length).toBe(1);
   });
 
-  it("fills in a buyer opened by a notice from the newest users, and says what it did", async () => {
+  it("never runs without a live connection, leaves no trace, and resumes by itself once connected", async () => {
     const connection = (await connectionOfHouse(org.house.id))!;
-    // while the connection needs a person nothing is attempted: it is written in the log
-    await db.platformConnection.update({ where: { id: connection.id }, data: { status: "MFA_REQUIRED", statusMessage: "נדרש קוד" } });
-    await runCustomerPull(org.org.id, org.house.id, "after-sale");
-    expect((await lastPull(org.org.id, "after-sale"))?.ok).toBe(false);
+    const pulls = () => db.saleEvent.count({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["event"], equals: "CUSTOMER_PULL" } } });
     const placeholder = await db.customer.findFirstOrThrow({ where: { organizationId: org.org.id, name: "קונה ביטספיריט 4242" } });
-    expect(placeholder.needsDetails).toBe(true);
-
-    await db.platformConnection.update({ where: { id: connection.id }, data: { status: "OK", statusMessage: null } });
     const store = mockStoreOf(connection.id);
     const state = store.read();
     state.sellers = [{ id: 4242, firstName: "ישראל", lastName: "ישראלי", email: "buyer4242@example.test", phone: "0501234567" }];
     store.write(state);
+    const requestsBefore = JSON.stringify(store.read().searches ?? {});
+
+    // 1. the connection needs a person: nothing runs, nothing is written, Bidspirit is not asked
+    await db.platformConnection.update({ where: { id: connection.id }, data: { status: "MFA_REQUIRED", statusMessage: "נדרש קוד" } });
+    expect(await pullIfNeeded(org.org.id, org.house.id)).toBe("daily");
     await runCustomerPull(org.org.id, org.house.id, "after-sale");
+    expect(await pulls()).toBe(0);
+    expect(JSON.stringify(store.read().searches ?? {})).toBe(requestsBefore);
+    expect((await db.customer.findUniqueOrThrow({ where: { id: placeholder.id } })).name).toBe("קונה ביטספיריט 4242");
+
+    // 2. status fine but no live session: it does not sign in by itself, no trace, the status is not touched
+    await db.platformConnection.update({ where: { id: connection.id }, data: { status: "OK", statusMessage: null, sessionEnc: null } });
+    await runCustomerPull(org.org.id, org.house.id, "daily");
+    expect(await pulls()).toBe(0);
+    expect(JSON.stringify(store.read().searches ?? {})).toBe(requestsBefore);
+    expect((await db.platformConnection.findUniqueOrThrow({ where: { id: connection.id } })).status).toBe("OK");
+
+    // 3. a person connects (a live session): the hourly check finds the waiting buyer and fills the person in
+    await platformFor((await connectionOfHouse(org.house.id))!, { writes: false, interactive: true }).client.login();
+    expect(await pullIfNeeded(org.org.id, org.house.id)).toBe("daily");
     const filled = await db.customer.findUniqueOrThrow({ where: { id: placeholder.id } });
     expect(filled.name).toBe("ישראל ישראלי");
     expect(filled.email).toBe("buyer4242@example.test");
     expect(filled.needsDetails).toBe(false);
-    // the same person, not a second customer
     expect(await db.customerExternalIdentity.count({ where: { organizationId: org.org.id, system: "bidspirit", kind: "BUYER_ID", externalId: "4242" } })).toBe(1);
-    expect((await lastPull(org.org.id, "after-sale"))?.ok).toBe(true);
+    expect((await lastPull(org.org.id, "daily"))?.ok).toBe(true);
+    expect(await pulls()).toBe(1);
+    // nothing waits and the day is not over: the next hourly check does nothing
+    expect(await pullIfNeeded(org.org.id, org.house.id)).toBe(null);
   });
 
   it("decides when the daily look is due: a day after a success, an hour after a failure", () => {

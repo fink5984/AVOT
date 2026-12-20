@@ -89,6 +89,8 @@ export interface ClientOptions {
   /** minimum gap between two requests */
   minIntervalMs?: number;
   timeoutMs?: number;
+  /** false = never sign in by itself: a call without a live session fails with "auth" (background looks that must not knock) */
+  autoLogin?: boolean;
 }
 
 export const DEFAULT_CLIENT_VERSION = "3.5.3662";
@@ -309,11 +311,14 @@ export class BidspiritClient {
    * cannot duplicate.
    */
   private async renewing<T>(call: () => Promise<T>): Promise<T> {
-    if (!this.hasSession()) await this.login();
+    if (!this.hasSession()) {
+      if (this.o.autoLogin === false) throw new PlatformError("auth", "אין התחברות פעילה לביטספיריט, והקריאה האוטומטית לא מתחברת בעצמה", { operation: "login" });
+      await this.login();
+    }
     try {
       return await call();
     } catch (err) {
-      if (!(err instanceof PlatformError) || !this.hasCredentials) throw err;
+      if (!(err instanceof PlatformError) || !this.hasCredentials || this.o.autoLogin === false) throw err;
       if (err.kind === "auth") await this.login();
       else if (err.kind === "stale_client") await this.readSettings();
       else throw err;
