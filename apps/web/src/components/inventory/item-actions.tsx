@@ -171,7 +171,7 @@ export function InventoryItemActions({ subject, perms, context }: { subject: Ite
   }
   if (perms.delete) {
     if (menu.length) menu.push("separator");
-    menu.push({ label: "מחיקה לצמיתות", icon: <Trash2 />, danger: true, onSelect: () => setDel(true) });
+    menu.push({ label: "מחיקה (לסל המחזור)", icon: <Trash2 />, danger: true, onSelect: () => setDel(true) });
   }
 
   return (

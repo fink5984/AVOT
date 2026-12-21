@@ -13,17 +13,24 @@ import { syncItemCommercial } from "./assignments";
 import { compactLotNumbers } from "./lot-members";
 
 /*
- * Permanent deletion — books (with every stored file) and catalogs (books stay).
+ * Deletion — books (with every stored file) and catalogs (books stay).
  *
- * Books:   request  → blockers checked, the book is marked "deletion requested" (hidden from everyday
- *                     work) and one DELETE_ITEMS job is queued;
+ * Books:   delete   → blockers checked, the book is marked "deletion requested" (hidden from everyday
+ *                     work, taken out of its catalogs) and waits in the recycle bin: its rows and files stay
+ *                     untouched for BIN_RETENTION_DAYS, and "restore" simply clears the mark;
+ *          purge    → after the wait (the worker's sweep) or at once by an admin: one DELETE_ITEMS job;
  *          job      → collects every storage key of the book's photos, deletes the objects (idempotent,
  *                     retried by the job worker with backoff), and only after ALL files of a book are gone
  *                     removes its rows in an explicit order (no reliance on cascades);
- *          failure  → the book stays hidden with the job in FAILED/QUEUED; the UI shows "deletion in progress".
+ *          failure  → the book stays hidden with the job in FAILED/QUEUED; from the moment a purge job exists
+ *                     the book can no longer be restored (its files may already be gone).
  * Catalogs: the catalog and its assignments are removed; the books, their photos and location stay.
  *          Sold outcomes and open pick tasks are handled explicitly (see deleteCatalogRows).
  */
+
+/** How long a deleted book waits in the recycle bin before its files and rows are really removed. */
+export const BIN_RETENTION_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const deleteRequestSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(1000) });
 
@@ -36,6 +43,7 @@ export interface ItemDeletePreview {
   files: number;
   catalogAssignments: number;
   soldAssignments: number;
+  retentionDays: number;
 }
 
 export async function previewDeleteItems(user: UserPrincipal, ids: string[]): Promise<ItemDeletePreview> {
@@ -71,27 +79,141 @@ export async function previewDeleteItems(user: UserPrincipal, ids: string[]): Pr
     db.lot.count({ where: { members: { some: { inventoryItemId: { in: ok } } } } }),
     db.lot.count({ where: { members: { some: { inventoryItemId: { in: ok } } }, commercialStatus: "SOLD" } }),
   ]);
-  return { deletable, blocked, photos, files, catalogAssignments: lots, soldAssignments: sold };
+  return { deletable, blocked, photos, files, catalogAssignments: lots, soldAssignments: sold, retentionDays: BIN_RETENTION_DAYS };
 }
 
-/** Marks the books and queues the deletion job. Returns at once; progress is read from the job. */
-export async function requestDeleteItems(user: UserPrincipal, ids: string[]) {
+/**
+ * Moves the books to the recycle bin: hidden from everyday work and taken out of their catalogs at once, nothing else
+ * is touched. Returns at once; the real deletion happens only after BIN_RETENTION_DAYS (or by `purgeBooksNow`).
+ */
+export async function moveBooksToBin(user: UserPrincipal, ids: string[]) {
   const preview = await previewDeleteItems(user, ids);
   const ok = preview.deletable.map((d) => d.id);
   if (!ok.length) throw new AppError("CONFLICT", preview.blocked[0]?.reason ?? "אין ספרים למחיקה");
-  const job = await db.$transaction(async (tx) => {
-    // re-check inside the transaction: only books not yet marked are taken
-    const marked = await tx.inventoryItem.updateMany({
-      where: { organizationId: user.organizationId, id: { in: ok }, deletionRequestedAt: null },
-      data: { deletionRequestedAt: new Date(), deletionRequestedById: user.userId },
-    });
-    if (marked.count !== ok.length) throw new AppError("CONFLICT", "חלק מהספרים כבר נמצאים במחיקה");
-    return tx.job.create({
-      data: { organizationId: user.organizationId, type: "DELETE_ITEMS", payload: { itemIds: ok } as Prisma.InputJsonValue, progressTotal: ok.length, createdById: user.userId },
-    });
+  const now = new Date();
+  await db.$transaction(
+    async (tx) => {
+      // re-check inside the transaction: only books not yet marked are taken
+      const marked = await tx.inventoryItem.updateMany({
+        where: { organizationId: user.organizationId, id: { in: ok }, deletionRequestedAt: null },
+        data: { deletionRequestedAt: now, deletionRequestedById: user.userId },
+      });
+      if (marked.count !== ok.length) throw new AppError("CONFLICT", "חלק מהספרים כבר נמצאים במחיקה");
+      // a book in the bin is in no catalog: its assignments are removed now (a sold one stays as the record of the sale)
+      const lots = await tx.lot.findMany({
+        where: { organizationId: user.organizationId, commercialStatus: { not: "SOLD" }, members: { some: { inventoryItemId: { in: ok } } } },
+        select: { id: true, catalogId: true },
+      });
+      if (lots.length) {
+        await tx.lotAiRun.deleteMany({ where: { lotId: { in: lots.map((l) => l.id) } } });
+        await tx.lot.deleteMany({ where: { id: { in: lots.map((l) => l.id) } } });
+        for (const catalogId of new Set(lots.map((l) => l.catalogId))) await compactLotNumbers(tx, catalogId);
+      }
+      for (const itemId of ok) await syncItemCommercial(tx, user, itemId, { reason: "הספר הועבר לסל המחזור" });
+      await tx.auditLog.createMany({
+        data: ok.map((itemId) => ({
+          organizationId: user.organizationId,
+          userId: user.userId,
+          action: "inventory.moved_to_bin",
+          entityType: "inventory",
+          entityId: itemId,
+          inventoryItemId: itemId,
+          data: { until: new Date(now.getTime() + BIN_RETENTION_DAYS * DAY_MS).toISOString() } as Prisma.InputJsonValue,
+        })),
+      });
+    },
+    { timeout: 60_000 },
+  );
+  return { requested: ok.length, blocked: preview.blocked, retentionDays: BIN_RETENTION_DAYS };
+}
+
+/** Books whose purge job exists and is not finished: their files may already be gone, so they cannot be restored. */
+async function booksBeingPurged(orgId: string, statuses: ("QUEUED" | "RUNNING" | "FAILED")[]) {
+  const jobs = await db.job.findMany({ where: { organizationId: orgId, type: "DELETE_ITEMS", status: { in: statuses } }, select: { payload: true } });
+  return new Set(jobs.flatMap((j) => (j.payload as { itemIds?: string[] }).itemIds ?? []));
+}
+
+export interface BinBook {
+  id: string;
+  inventoryNumber: string;
+  title: string;
+  consignor: string | null;
+  photos: number;
+  deletedAt: string;
+  deletedBy: string | null;
+  /** when the sweep removes it for good */
+  purgeAt: string;
+  daysLeft: number;
+  /** a purge job already exists: no restore any more */
+  purging: boolean;
+}
+
+/** The recycle bin of the organization, oldest first (the next to be removed on top). */
+export async function listBin(user: UserPrincipal): Promise<BinBook[]> {
+  const items = await db.inventoryItem.findMany({
+    where: { organizationId: user.organizationId, deletionRequestedAt: { not: null } },
+    select: { id: true, inventoryNumber: true, title: true, photoCount: true, deletionRequestedAt: true, deletionRequestedById: true, consignor: { select: { name: true } } },
+    orderBy: { deletionRequestedAt: "asc" },
+    take: 1000,
   });
-  await audit(user, { action: "inventory.delete_requested", entityType: "inventory", entityId: job.id, data: { count: ok.length, jobId: job.id } });
-  return { jobId: job.id, requested: ok.length, blocked: preview.blocked };
+  const [purging, users] = await Promise.all([
+    booksBeingPurged(user.organizationId, ["QUEUED", "RUNNING", "FAILED"]),
+    db.user.findMany({ where: { id: { in: [...new Set(items.map((i) => i.deletionRequestedById).filter((x): x is string => !!x))] } }, select: { id: true, name: true } }),
+  ]);
+  const names = new Map(users.map((u) => [u.id, u.name]));
+  const now = Date.now();
+  return items.map((i) => {
+    const at = i.deletionRequestedAt!;
+    const purgeAt = new Date(at.getTime() + BIN_RETENTION_DAYS * DAY_MS);
+    return {
+      id: i.id,
+      inventoryNumber: i.inventoryNumber,
+      title: i.title,
+      consignor: i.consignor?.name ?? null,
+      photos: i.photoCount,
+      deletedAt: at.toISOString(),
+      deletedBy: i.deletionRequestedById ? (names.get(i.deletionRequestedById) ?? null) : null,
+      purgeAt: purgeAt.toISOString(),
+      daysLeft: Math.max(0, Math.ceil((purgeAt.getTime() - now) / DAY_MS)),
+      purging: purging.has(i.id),
+    };
+  });
+}
+
+/** Takes books out of the bin exactly as they were (rows and files were never touched). They return to the inventory, not to a catalog. */
+export async function restoreBooks(user: UserPrincipal, ids: string[]) {
+  const purging = await booksBeingPurged(user.organizationId, ["QUEUED", "RUNNING", "FAILED"]);
+  const items = await db.inventoryItem.findMany({
+    where: { organizationId: user.organizationId, id: { in: ids }, deletionRequestedAt: { not: null } },
+    select: { id: true, inventoryNumber: true },
+  });
+  const restorable = items.filter((i) => !purging.has(i.id));
+  const failed = [
+    ...items.filter((i) => purging.has(i.id)).map((i) => ({ id: i.id, message: `${i.inventoryNumber}: המחיקה הסופית כבר התחילה — אי אפשר לשחזר` })),
+    ...ids.filter((id) => !items.some((i) => i.id === id)).map((id) => ({ id, message: "הספר אינו בסל המחזור" })),
+  ];
+  if (restorable.length) {
+    await db.$transaction(async (tx) => {
+      await tx.inventoryItem.updateMany({ where: { id: { in: restorable.map((i) => i.id) }, organizationId: user.organizationId }, data: { deletionRequestedAt: null, deletionRequestedById: null } });
+      await tx.auditLog.createMany({
+        data: restorable.map((i) => ({ organizationId: user.organizationId, userId: user.userId, action: "inventory.restored_from_bin", entityType: "inventory", entityId: i.id, inventoryItemId: i.id })),
+      });
+    });
+  }
+  return { restored: restorable.length, failed };
+}
+
+/** Removes books of the bin for good now (admin only): one DELETE_ITEMS job, as when the wait is over. */
+export async function purgeBooksNow(user: UserPrincipal, ids: string[]) {
+  const items = await db.inventoryItem.findMany({ where: { organizationId: user.organizationId, id: { in: ids }, deletionRequestedAt: { not: null } }, select: { id: true } });
+  const covered = await booksBeingPurged(user.organizationId, ["QUEUED", "RUNNING"]);
+  const todo = items.map((i) => i.id).filter((id) => !covered.has(id));
+  if (!todo.length) throw new AppError("CONFLICT", "אין ספרים בסל המחזור למחיקה");
+  const job = await db.job.create({
+    data: { organizationId: user.organizationId, type: "DELETE_ITEMS", payload: { itemIds: todo } as Prisma.InputJsonValue, progressTotal: todo.length, createdById: user.userId },
+  });
+  await audit(user, { action: "inventory.delete_requested", entityType: "inventory", entityId: job.id, data: { count: todo.length, jobId: job.id } });
+  return { jobId: job.id, requested: todo.length };
 }
 
 /** Every storage key that belongs to a book's photos. */
@@ -382,16 +504,15 @@ export async function deletedCaptureIds(orgId: string, since: Date) {
 }
 
 /**
- * Safety net for the worker: a book still marked for deletion whose job finished (FAILED after its
- * retries, or lost) gets a fresh job, so "deletion in progress" always ends.
+ * The worker's sweep: books whose wait in the recycle bin is over get their purge job, and so does a book whose purge job
+ * failed for good or was lost, so "deletion in progress" always ends. A book still waiting is never touched.
  */
-export async function resumeStalledDeletions(orgId: string) {
-  const cutoff = new Date(Date.now() - 10 * 60 * 1000);
-  const stuck = await db.inventoryItem.findMany({ where: { organizationId: orgId, deletionRequestedAt: { lt: cutoff } }, select: { id: true, deletionRequestedById: true }, take: 200 });
-  if (!stuck.length) return 0;
-  const active = await db.job.findMany({ where: { organizationId: orgId, type: "DELETE_ITEMS", status: { in: ["QUEUED", "RUNNING"] } }, select: { payload: true } });
-  const covered = new Set(active.flatMap((j) => (j.payload as { itemIds?: string[] }).itemIds ?? []));
-  const todo = stuck.filter((s) => !covered.has(s.id));
+export async function purgeBinnedBooks(orgId: string, retentionDays = BIN_RETENTION_DAYS) {
+  const cutoff = new Date(Date.now() - retentionDays * DAY_MS);
+  const marked = await db.inventoryItem.findMany({ where: { organizationId: orgId, deletionRequestedAt: { not: null } }, select: { id: true, deletionRequestedAt: true, deletionRequestedById: true }, take: 500 });
+  if (!marked.length) return 0;
+  const [running, failed] = await Promise.all([booksBeingPurged(orgId, ["QUEUED", "RUNNING"]), booksBeingPurged(orgId, ["FAILED"])]);
+  const todo = marked.filter((m) => !running.has(m.id) && (m.deletionRequestedAt! < cutoff || failed.has(m.id)));
   if (!todo.length) return 0;
   await db.job.create({
     data: { organizationId: orgId, type: "DELETE_ITEMS", payload: { itemIds: todo.map((t) => t.id) } as Prisma.InputJsonValue, progressTotal: todo.length, createdById: todo[0]!.deletionRequestedById },

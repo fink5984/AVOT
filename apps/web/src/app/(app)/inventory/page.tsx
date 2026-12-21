@@ -121,10 +121,12 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     serialFrom: serialOf(sp.numFrom),
     serialTo: serialOf(sp.numTo),
   };
-  const [data, counts, bk] = await Promise.all([
+  const [data, counts, bk, binCount] = await Promise.all([
     listInventory(user, { q: sp.q, view, houseId: house?.id, reviewStatus: review, filters, sort, page, pageSize: 100 }),
     inventoryCounts(user.organizationId),
     inventoryBreakdown(user.organizationId),
+    // the recycle bin is for those who may delete
+    can(user.role, "inventory.delete") ? db.inventoryItem.count({ where: { organizationId: user.organizationId, deletionRequestedAt: { not: null } } }) : 0,
   ]);
   const groups: FilterGroup[] = [
     { kind: "multi", key: "photo", label: "צילום", section: "מצב הספר", options: OPTS(PHOTO_STATUSES, t.photoStatus) },
@@ -173,6 +175,14 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         meta={
           <span>
             <span className="num" data-testid="active-count">{fmt.num(counts.all)}</span> ספרים במלאי הפעיל · מלאי משותף לכל בתי המכירות
+            {binCount > 0 && (
+              <>
+                {" · "}
+                <Link href="/inventory/bin" className="underline-offset-2 hover:underline" data-testid="bin-link">
+                  סל מחזור (<span className="num">{fmt.num(binCount)}</span>)
+                </Link>
+              </>
+            )}
             {can(user.role, "sales.view") && bk.soldBooks > 0 && (
               <>
                 {" · "}

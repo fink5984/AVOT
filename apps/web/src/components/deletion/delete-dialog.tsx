@@ -17,6 +17,7 @@ interface BookPreview {
   files: number;
   catalogAssignments: number;
   soldAssignments: number;
+  retentionDays: number;
 }
 interface CatalogPreview {
   catalogs: { id: string; number: string; name: string; house: string; lots: number; activeLots: number; sold: number; offered: number }[];
@@ -34,8 +35,9 @@ interface Status {
 }
 
 /**
- * One confirmation for an irreversible deletion: what will be removed, what is refused and why, then a
- * progress bar driven by the server job. Closing the window does not stop the job.
+ * One confirmation for a deletion. Books go to the recycle bin (restorable for a while); a catalog is removed for good:
+ * what will be removed, what is refused and why, then (catalogs) a progress bar driven by the server job. Closing the
+ * window does not stop the job.
  */
 export function DeleteDialog({
   kind,
@@ -109,7 +111,16 @@ export function DeleteDialog({
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ jobId: string }>(base, { method: "POST", json: { ids: kind === "books" ? (preview as BookPreview).deletable.map((d) => d.id) : ids } });
+      if (kind === "books") {
+        // the bin is instant: nothing is removed, so there is no job to follow
+        const r = await api<{ requested: number; retentionDays: number }>(base, { method: "POST", json: { ids: (preview as BookPreview).deletable.map((d) => d.id) } });
+        toast.success(`${r.requested} ספרים הועברו לסל המחזור`, { detail: `אפשר להחזיר אותם תוך ${r.retentionDays} ימים.` });
+        onDone?.();
+        onClose();
+        router.refresh();
+        return;
+      }
+      const r = await api<{ jobId: string }>(base, { method: "POST", json: { ids } });
       setJob({ id: r.jobId, status: null });
     } catch (err) {
       setError(errorMessage(err));
@@ -128,7 +139,7 @@ export function DeleteDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title={kind === "books" ? `מחיקת ${count} ספרים לצמיתות` : `מחיקת ${ids.length === 1 ? "הקטלוג" : `${ids.length} קטלוגים`} לצמיתות`}
+      title={kind === "books" ? `מחיקת ${count} ספרים (לסל המחזור)` : `מחיקת ${ids.length === 1 ? "הקטלוג" : `${ids.length} קטלוגים`} לצמיתות`}
       width="md"
     >
       {!preview && !error && <p className="py-6 text-center text-[13px] text-muted">בודק מה יימחק…</p>}
@@ -137,11 +148,11 @@ export function DeleteDialog({
           {books && (
             <>
               <p>
-                יימחקו <b className="num">{books.deletable.length}</b> ספרים, <b className="num">{fmt.num(books.photos)}</b> תמונות ו-<b className="num">{fmt.num(books.files)}</b> קבצי מקור (כולל קבצי RAW, תצוגות מקדימות וקטנות) מהאחסון.
+                <b className="num">{books.deletable.length}</b> ספרים יועברו לסל המחזור, עם <b className="num">{fmt.num(books.photos)}</b> התמונות שלהם ({fmt.num(books.files)} קבצים). הם נעלמים מהמלאי, ואפשר להחזיר אותם תוך <b className="num">{books.retentionDays}</b> ימים. אחר כך הם נמחקים לצמיתות.
               </p>
               {books.catalogAssignments > 0 && (
                 <p className="text-ink-2">
-                  הספרים יוסרו גם מ-<span className="num">{books.catalogAssignments}</span> שיוכים לקטלוגים
+                  הספרים יוצאו מיד מ-<span className="num">{books.catalogAssignments}</span> שיוכים לקטלוגים, וגם אחרי שחזור הם לא יחזרו אליהם
                   {books.soldAssignments > 0 && (
                     <>
                       {" "}
@@ -185,10 +196,12 @@ export function DeleteDialog({
               {cats.openPickTasks > 0 && <p className="text-[12.5px] text-ink-2">{cats.openPickTasks} משימות ליקוט פתוחות ימשיכו להתקיים.</p>}
             </>
           )}
-          <p className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-[13px] text-danger">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            <span>הפעולה בלתי הפיכה — אין שחזור מסל המחזור.</span>
-          </p>
+          {cats && (
+            <p className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-[13px] text-danger">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>הפעולה בלתי הפיכה — אין שחזור לקטלוג שנמחק.</span>
+            </p>
+          )}
         </div>
       )}
       {running && (
@@ -208,8 +221,8 @@ export function DeleteDialog({
       )}
       <div className="mt-5 flex gap-2">
         {!running && (
-          <Button variant="danger" loading={busy} disabled={!preview || count === 0} onClick={confirm}>
-            מחיקה לצמיתות
+          <Button variant="danger" loading={busy} disabled={!preview || count === 0} onClick={confirm} data-testid="delete-confirm">
+            {kind === "books" ? "העברה לסל המחזור" : "מחיקה לצמיתות"}
           </Button>
         )}
         <Button onClick={onClose}>{running ? "סגירה" : "ביטול"}</Button>

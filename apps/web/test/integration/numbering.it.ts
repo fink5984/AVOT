@@ -9,7 +9,7 @@ import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { processScan } from "@/server/services/scanning";
 import { createWarehouseFromWizard, manualMove } from "@/server/services/warehouse";
-import { requestDeleteItems, runDeleteItemsJob } from "@/server/services/deletion";
+import { moveBooksToBin, purgeBooksNow, runDeleteItemsJob } from "@/server/services/deletion";
 import { createPrintJobs, createPrinter, claimNextPrintJob } from "@/server/services/printing";
 import { globalSearch } from "@/server/services/search";
 import { hasDb, makeOrg, pairAgent, createPhotographedBook as createBook } from "./helpers";
@@ -46,7 +46,8 @@ describe.skipIf(!hasDb)("numeric inventory numbers (real database)", () => {
 
   it("a deleted book's number is never handed out again", async () => {
     const { item: gone } = await createBook(ctx.editor, { title: "יימחק" });
-    const { jobId } = await requestDeleteItems(ctx.admin, [gone.id]);
+    await moveBooksToBin(ctx.admin, [gone.id]);
+    const { jobId } = await purgeBooksNow(ctx.admin, [gone.id]);
     await runDeleteItemsJob(await db.job.findUniqueOrThrow({ where: { id: jobId } }));
     expect(await db.inventoryItem.count({ where: { id: gone.id } })).toBe(0);
     const { item: next } = await createBook(ctx.editor, { title: "אחריו" });

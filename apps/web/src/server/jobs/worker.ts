@@ -9,7 +9,7 @@ import { processAssetDerivatives, enqueueFinalStage } from "../services/derivati
 import { finalizeProcessedAsset, markFinalFailed } from "../services/book-processing";
 import { wakeWaitingAnalysis } from "../services/object-processing";
 import { purgeExpiredTrash } from "../services/assets";
-import { resumeStalledDeletions, runDeleteCatalogsJob, runDeleteItemsJob } from "../services/deletion";
+import { purgeBinnedBooks, runDeleteCatalogsJob, runDeleteItemsJob } from "../services/deletion";
 import { recoverOrphanRuns, runAiAnalysisJob } from "../services/ai-analysis";
 import { runAiRewriteJob } from "../services/ai-rewrite";
 import { runFinalizeJob } from "../services/finalizer";
@@ -185,7 +185,7 @@ async function maintenance() {
     const orgs = await db.organization.findMany({ select: { id: true, trashRetentionDays: true } });
     for (const org of orgs) {
       await purgeExpiredTrash(org.id, org.trashRetentionDays);
-      await resumeStalledDeletions(org.id);
+      await purgeBinnedBooks(org.id);
     }
 
     // a preview exists but the full-resolution pass was lost (restart, deleted job) → queue it again
