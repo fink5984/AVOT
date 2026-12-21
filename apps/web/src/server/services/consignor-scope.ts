@@ -1,11 +1,16 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { db, type Tx } from "../db";
-import { notFound } from "../errors";
+import { AppError, notFound } from "../errors";
 import type { PortalPrincipal } from "../auth/principal";
 
 /** Open proposals of a consignor (waiting for, or in, the staff's hands). */
 export const OPEN = ["SUBMITTED", "IN_REVIEW"] as const;
+
+/** A portal account opened for viewing only changes nothing: every write of the portal starts here (the routes refuse it too). */
+export function assertPortalMayEdit(p: PortalPrincipal) {
+  if (p.portalReadOnly) throw new AppError("FORBIDDEN", "החשבון שלכם הוא לצפייה בלבד, ולכן אי אפשר לערוך או לשנות בו דבר.", { code: "PORTAL_READ_ONLY" });
+}
 
 /** The books of a consignor's portal account: from the signed-in account, never from the browser. */
 export const bookWhere = (p: PortalPrincipal, extra: Prisma.InventoryItemWhereInput = {}): Prisma.InventoryItemWhereInput => ({

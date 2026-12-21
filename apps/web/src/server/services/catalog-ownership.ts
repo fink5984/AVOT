@@ -28,7 +28,7 @@ export async function managedConsignorIds(orgId: string, consignorIds: (string |
   const ids = [...new Set(consignorIds.filter((x): x is string => !!x))];
   if (!ids.length) return new Set();
   const rows = await tx.consignor.findMany({
-    where: { id: { in: ids }, organizationId: orgId, selfManagedCatalog: true, portalUsers: { some: { role: "CONSIGNOR", status: "ACTIVE" } } },
+    where: { id: { in: ids }, organizationId: orgId, selfManagedCatalog: true, portalUsers: { some: { role: "CONSIGNOR", status: "ACTIVE", portalReadOnly: false } } },
     select: { id: true },
   });
   return new Set(rows.map((r) => r.id));

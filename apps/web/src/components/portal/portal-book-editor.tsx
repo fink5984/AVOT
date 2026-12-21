@@ -157,6 +157,9 @@ export function PortalBookEditor({ data }: { data: PortalBook }) {
     }
   }
 
+  /* ───────── a viewing-only account: the official text, nothing to change ───────── */
+  if (data.readOnly) return <OfficialText text={data.official} />;
+
   /* ───────── an older request is still waiting (sent before direct editing): read-only until it is handled ───────── */
   if (data.open) {
     const o = data.open;
@@ -361,7 +364,7 @@ export function PortalStatusBar({ data }: { data: PortalBook }) {
           ממתין לבדיקה ולאישור
         </span>
       )}
-      <span className="text-muted">השינויים נשמרים בספר עצמו, ונראים אצל כולם מיד.</span>
+      {!data.readOnly && <span className="text-muted">השינויים נשמרים בספר עצמו, ונראים אצל כולם מיד.</span>}
     </section>
   );
 }

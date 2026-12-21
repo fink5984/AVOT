@@ -13,7 +13,7 @@ export default async function PortalLayout({ children }: { children: React.React
   const p = await requirePortalPage();
   const [consignor, selfManaged] = await Promise.all([db.consignor.findFirst({ where: { id: p.consignorId, organizationId: p.organizationId }, select: { name: true } }), isConsignorManaged(p.organizationId, p.consignorId)]);
   return (
-    <PortalShell name={p.name} consignorName={consignor?.name ?? p.name} selfManaged={selfManaged}>
+    <PortalShell name={p.name} consignorName={consignor?.name ?? p.name} selfManaged={selfManaged} readOnly={!!p.portalReadOnly}>
       {children}
     </PortalShell>
   );

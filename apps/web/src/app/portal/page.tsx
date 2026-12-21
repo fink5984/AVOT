@@ -39,7 +39,7 @@ export default async function PortalHome({ searchParams }: { searchParams: Promi
         <div>
           <h1 className="text-[24px] font-semibold tracking-[-0.02em]">הספרים שלי</h1>
           <p className="mt-1 text-[14px] text-muted">
-            <span className="num">{fmt.num(data.total)}</span> {q ? "תוצאות" : inCatalog ? "ספרים בקטלוג" : "ספרים"}. {data.selfManaged ? "פתחו ספר כדי לערוך ולאשר את הכותרת והתיאור." : "פתחו ספר כדי לבדוק ולתקן את הכותרת והתיאור."}
+            <span className="num">{fmt.num(data.total)}</span> {q ? "תוצאות" : inCatalog ? "ספרים בקטלוג" : "ספרים"}. {data.readOnly ? "פתחו ספר כדי לראות את הכותרת, התיאור, התמונות והמחיר." : data.selfManaged ? "פתחו ספר כדי לערוך ולאשר את הכותרת והתיאור." : "פתחו ספר כדי לבדוק ולתקן את הכותרת והתיאור."}
           </p>
         </div>
         <form action="/portal" method="get" role="search" className="relative w-full sm:w-80">

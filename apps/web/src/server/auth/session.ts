@@ -18,6 +18,8 @@ export interface SessionUser {
   role: Role;
   /** role CONSIGNOR only: the consignor whose books the portal shows (read from the database on every request) */
   consignorId: string | null;
+  /** role CONSIGNOR only: a portal account that may look and change nothing (read from the database on every request) */
+  portalReadOnly?: boolean;
   /** auction houses whose commercial data the user may see; null = all */
   houseIds: string[] | null;
   /** permissions granted to this user on top of the role's (see canUser) */
@@ -74,6 +76,7 @@ export async function resolveSessionToken(token: string | undefined): Promise<Se
     email: session.user.email,
     role: session.user.role,
     consignorId: session.user.consignorId,
+    portalReadOnly: session.user.portalReadOnly,
     extraPermissions: session.user.extraPermissions,
     // admins always see every house; an empty access list means "all houses"
     houseIds: session.user.role === "ADMIN" || session.user.houseAccess.length === 0 ? null : session.user.houseAccess.map((h) => h.auctionHouseId),

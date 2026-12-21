@@ -333,6 +333,8 @@ model User {
   /// role CONSIGNOR only (and always): the consignor whose books this person may see in the portal. The scope of every
   /// portal request is read from here on the server, never from the browser (CHECK "User_consignor_role_check")
   consignorId      String?    @db.Uuid
+  /// role CONSIGNOR only: the account sees the consignor's books and changes nothing (not even a price); only its own password
+  portalReadOnly   Boolean    @default(false)
   createdAt        DateTime   @default(now())
   updatedAt        DateTime   @updatedAt
 
@@ -881,6 +883,8 @@ model Invite {
   role           Role
   /// role CONSIGNOR only (and always): the consignor the account will belong to (copied to User.consignorId on acceptance)
   consignorId    String?   @db.Uuid
+  /// role CONSIGNOR only: the account will be opened for viewing only (copied to User.portalReadOnly on acceptance)
+  portalReadOnly Boolean   @default(false)
   tokenHash      String    @unique
   expiresAt      DateTime
   acceptedAt     DateTime?

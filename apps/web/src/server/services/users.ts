@@ -59,7 +59,7 @@ export async function acceptInvite(token: string, password: string) {
   return db.$transaction(async (tx) => {
     const user = await tx.user.create({
       // a portal invitation carries its consignor: the account is bound to it from the first moment (CHECK constraint on both tables)
-      data: { organizationId: invite.organizationId, email: invite.email, name: invite.name, role: invite.role, consignorId: invite.consignorId, passwordHash, status: "ACTIVE" },
+      data: { organizationId: invite.organizationId, email: invite.email, name: invite.name, role: invite.role, consignorId: invite.consignorId, portalReadOnly: invite.portalReadOnly, passwordHash, status: "ACTIVE" },
     });
     await tx.invite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } });
     await tx.auditLog.create({

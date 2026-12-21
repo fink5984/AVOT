@@ -42,7 +42,7 @@ interface GroupDef {
   since: SinceFn;
 }
 
-const ACTIVE_ACCOUNT = { portalUsers: { some: { role: "CONSIGNOR" as const, status: "ACTIVE" as const } } };
+const ACTIVE_ACCOUNT = { portalUsers: { some: { role: "CONSIGNOR" as const, status: "ACTIVE" as const, portalReadOnly: false } } };
 /** the consignor manages the catalog text (the setting is on and an account is active) */
 const MANAGED: Prisma.InventoryItemWhereInput = { consignor: { is: { selfManagedCatalog: true, ...ACTIVE_ACCOUNT } } };
 const NOT_MANAGED: Prisma.InventoryItemWhereInput = { NOT: MANAGED };

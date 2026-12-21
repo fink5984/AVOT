@@ -75,14 +75,19 @@ export async function requirePortalPage(): Promise<PortalPrincipal> {
 }
 
 /** Portal API routes: only an active consignor account. The consignor scope is the one stored on the user, never a request value. */
-export async function authenticatePortal(req: Request): Promise<PortalPrincipal> {
+export async function authenticatePortal(req: Request, opts: { allowReadOnlyWrite?: boolean } = {}): Promise<PortalPrincipal> {
   if (req.headers.get("authorization")?.startsWith("Bearer ")) throw forbidden();
   const user = await getCurrentUser();
   if (!user) throw new AppError("UNAUTHENTICATED", "נדרשת התחברות");
   const p = asPortal(user);
   if (!p) throw forbidden();
+  // an account opened for viewing only: reading is open, every other request is refused here, whatever the route does
+  // (a route that must stay open to it, the account's own password, says so)
+  if (p.portalReadOnly && !opts.allowReadOnlyWrite && req.method !== "GET" && req.method !== "HEAD") throw new AppError("FORBIDDEN", PORTAL_READ_ONLY_MESSAGE, { code: "PORTAL_READ_ONLY" });
   return p;
 }
+
+export const PORTAL_READ_ONLY_MESSAGE = "החשבון שלכם הוא לצפייה בלבד, ולכן אי אפשר לערוך או לשנות בו דבר.";
 
 export async function authenticateUser(req: Request, permission?: Permission): Promise<UserPrincipal> {
   const p = await authenticate(req);

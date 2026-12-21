@@ -11,7 +11,7 @@ import { normalizeQuery } from "@/lib/search-text";
 import type { Segment } from "@/lib/rich-text";
 import { photoReadiness } from "./photo-readiness";
 import { isConsignorManaged } from "./catalog-ownership";
-import { OPEN, bookWhere, ownBook } from "./consignor-scope";
+import { OPEN, assertPortalMayEdit, bookWhere, ownBook } from "./consignor-scope";
 import { changedFields, formatJson, lotTargetOf, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, textInputSchema, type CatalogText } from "./consignor-text";
 
 /*
@@ -100,6 +100,8 @@ export async function listMyBooks(p: PortalPrincipal, o: { q?: string; page?: nu
     pages: Math.max(1, Math.ceil(total / pageSize)),
     /** "ניהול עצמאי": the consignor edits and approves the text alone (no request to the staff) */
     selfManaged,
+    /** a viewing-only account */
+    readOnly: !!p.portalReadOnly,
     books: rows.map((r) => {
       const req = latest.get(r.id);
       const open = req && (OPEN as readonly string[]).includes(req.status);
@@ -153,6 +155,8 @@ export async function getMyBook(p: PortalPrincipal, itemId: string) {
       byline: [item.author, item.printPlace, item.printYear].filter(Boolean).join(" · ") || null,
     },
     photos: assets.map((a) => ({ id: a.id, rotation: a.rotation, thumbUrl: photoUrl(a.id, "thumb", a.updatedAt.toISOString()), previewUrl: photoUrl(a.id, a.previewKey ? "preview" : "thumb", a.updatedAt.toISOString()) })),
+    /** a viewing-only account: the page shows the official text and the history, and nothing to change */
+    readOnly: !!p.portalReadOnly,
     /** in which catalog the book is, and whether it is locked (from the sale day, or sold) */
     sale: saleDto(await saleState(p.organizationId, item)),
     /** the starting price (of the lot, or asked for while in stock); null = a lot shared with others */
@@ -237,6 +241,7 @@ export const saveDraftSchema = textInputSchema.extend({
 
 /** Autosave of the draft. Never touches the official text or the approval, never creates a request. */
 export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.infer<typeof saveDraftSchema>) {
+  assertPortalMayEdit(p);
   const text = normalizeText(input);
   return db.$transaction(async (tx) => {
     const item = await ownBook(p, itemId, tx, true);
@@ -281,6 +286,7 @@ export async function saveDraft(p: PortalPrincipal, itemId: string, input: z.inf
 
 /** "חזרה לנוסח הרשמי": throws the draft away (nothing was ever sent, so nothing else is affected). */
 export async function discardDraft(p: PortalPrincipal, itemId: string) {
+  assertPortalMayEdit(p);
   await db.$transaction(async (tx) => {
     const item = await ownBook(p, itemId, tx, true);
     await tx.consignorEditDraft.deleteMany({ where: { inventoryItemId: item.id, consignorId: p.consignorId } });
@@ -289,6 +295,7 @@ export async function discardDraft(p: PortalPrincipal, itemId: string) {
 
 /** "שליחת השינויים לאישור": freezes the draft into a request. Refused when nothing really changed. */
 export async function submitDraft(p: PortalPrincipal, itemId: string, input: { revision: number }) {
+  assertPortalMayEdit(p);
   const result = await db.$transaction(async (tx) => {
     const item = await ownBook(p, itemId, tx, true);
     const draft = await tx.consignorEditDraft.findUnique({ where: { inventoryItemId_consignorId: { inventoryItemId: item.id, consignorId: p.consignorId } } });
@@ -331,6 +338,7 @@ export async function submitDraft(p: PortalPrincipal, itemId: string, input: { r
 
 /** The consignor withdraws a request nobody started handling; its text goes back into an editable draft (same base). */
 export async function cancelRequest(p: PortalPrincipal, itemId: string, requestId: string) {
+  assertPortalMayEdit(p);
   await db.$transaction(async (tx) => {
     const item = await ownBook(p, itemId, tx, true);
     const req = await tx.consignorChangeRequest.findFirst({ where: { id: requestId, inventoryItemId: item.id, consignorId: p.consignorId, organizationId: p.organizationId } });

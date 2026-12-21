@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Copy, KeyRound, Link2, Power, PowerOff, UserPlus, X } from "lucide-react";
+import { Copy, Eye, KeyRound, Link2, Pencil, Power, PowerOff, UserPlus, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
@@ -22,6 +22,8 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState(consignorName);
   const [email, setEmail] = useState("");
+  // the kind of the new account: it edits and proposes corrections, or only looks
+  const [readOnly, setReadOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [link, setLink] = useState<{ url: string; label: string } | null>(null);
   const base = `/api/consignors/${consignorId}/portal-access`;
@@ -62,7 +64,7 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
     >
       <div className="space-y-4 px-5 py-4 text-[13px]" data-testid="portal-access">
         <p className="text-muted">
-          המפקיד נכנס לפורטל נפרד, רואה רק את הספרים שלו ומציע תיקונים לכותרת ולתיאור. התיקונים נכנסים לנוסח הרשמי רק אחרי אישור ב„עדכוני מפקידים״. אפשר כמה משתמשים לאותו מפקיד (למשל המפקיד ועוזר).
+          המפקיד נכנס לפורטל נפרד ורואה רק את הספרים שלו. בגישה לעריכה הוא מציע תיקונים לכותרת ולתיאור, ובגישה לצפייה בלבד הוא רק רואה. התיקונים נכנסים לנוסח הרשמי רק אחרי אישור ב„עדכוני מפקידים״. אפשר כמה משתמשים לאותו מפקיד (למשל המפקיד ועוזר).
         </p>
 
         {link && (
@@ -83,11 +85,11 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
 
         {adding && (
           <form
-            className="grid gap-3 rounded-md bg-stone-2 p-3 sm:grid-cols-[1fr_1fr_auto]"
+            className="grid gap-3 rounded-md bg-stone-2 p-3 sm:grid-cols-[1fr_1fr]"
             onSubmit={(e) => {
               e.preventDefault();
-              void run("add", () => api<{ url: string; expiresInDays: number }>(base, { method: "POST", json: { name, email } }), "נוצר קישור הזמנה", (r) => {
-                setLink({ url: r.url, label: `קישור הזמנה ל${name} (בתוקף ${r.expiresInDays} ימים)` });
+              void run("add", () => api<{ url: string; expiresInDays: number }>(base, { method: "POST", json: { name, email, readOnly } }), "נוצר קישור הזמנה", (r) => {
+                setLink({ url: r.url, label: `קישור הזמנה ל${name}${readOnly ? " (צפייה בלבד)" : ""} (בתוקף ${r.expiresInDays} ימים)` });
                 setAdding(false);
                 setEmail("");
               });
@@ -95,7 +97,24 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
           >
             <Field label="שם">{(p) => <Input {...p} value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} />}</Field>
             <Field label="אימייל (שם המשתמש לכניסה)">{(p) => <Input {...p} type="email" dir="ltr" value={email} onChange={(e) => setEmail(e.target.value)} required maxLength={200} />}</Field>
-            <div className="flex items-end gap-2">
+            <fieldset className="space-y-1.5 sm:col-span-2" data-testid="portal-access-kind">
+              <legend className="mb-1 text-[13px] font-medium text-ink-2">סוג הגישה</legend>
+              {(
+                [
+                  [false, "עריכה", "המפקיד רואה את ספריו, מתקן את הכותרת והתיאור ומעדכן מחיר פתיחה, לפי ההגדרות של המפקיד."],
+                  [true, "צפייה בלבד", "המפקיד רואה את ספריו, התמונות, הנוסח, המחיר וההיסטוריה, ולא יכול לשנות דבר."],
+                ] as const
+              ).map(([value, label, note]) => (
+                <label key={label} className="flex cursor-pointer items-start gap-2.5">
+                  <input type="radio" name="portal-kind" className="mt-1 size-4 accent-[var(--color-ink)]" checked={readOnly === value} onChange={() => setReadOnly(value)} />
+                  <span>
+                    <span className="block font-medium text-ink">{label}</span>
+                    <span className="block text-[12.5px] text-muted">{note}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <div className="flex items-end gap-2 sm:col-span-2">
               <Button type="submit" variant="primary" loading={busy === "add"}>
                 יצירת קישור הזמנה
               </Button>
@@ -153,8 +172,28 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
                   </div>
                 </div>
                 {u.status === "ACTIVE" ? <Badge tone="green">פעיל</Badge> : <Badge tone="danger">מושבת</Badge>}
+                {u.readOnly && (
+                  <Badge tone="info" dot={false}>
+                    <Eye className="size-3" aria-hidden /> צפייה בלבד
+                  </Badge>
+                )}
                 {u.status === "ACTIVE" ? (
                   <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={u.readOnly ? <Pencil /> : <Eye />}
+                      loading={busy === `kind-${u.id}`}
+                      disabled={!!busy}
+                      data-testid="portal-kind-toggle"
+                      onClick={() => {
+                        const msg = u.readOnly ? `לאפשר ל${u.name} לערוך? הוא יוכל לתקן כותרת ותיאור ולעדכן מחיר, לפי ההגדרות של המפקיד.` : `להפוך את הגישה של ${u.name} לצפייה בלבד? הוא ימשיך לראות את הספרים, ולא יוכל לשנות דבר.`;
+                        if (!window.confirm(msg)) return;
+                        void run(`kind-${u.id}`, () => api(`${base}/users/${u.id}`, { method: "POST", json: { action: u.readOnly ? "editing" : "readOnly" } }), u.readOnly ? "החשבון יכול לערוך" : "החשבון הוגדר לצפייה בלבד");
+                      }}
+                    >
+                      {u.readOnly ? "מתן הרשאת עריכה" : "הפיכה לצפייה בלבד"}
+                    </Button>
                     <Button
                       size="sm"
                       icon={<KeyRound />}
@@ -200,6 +239,11 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
                   </div>
                 </div>
                 <Badge tone={i.expired ? "neutral" : "warn"}>{i.expired ? "פג תוקף" : "טרם הופעל"}</Badge>
+                {i.readOnly && (
+                  <Badge tone="info" dot={false}>
+                    צפייה בלבד
+                  </Badge>
+                )}
                 <Button
                   size="sm"
                   icon={<Link2 />}

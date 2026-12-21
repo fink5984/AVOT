@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
 /** The consignor portal's frame: a slim top bar (no sidebar, no internal navigation), the content, a quiet footer. */
-export function PortalShell({ name, consignorName, selfManaged = false, children }: { name: string; consignorName: string; selfManaged?: boolean; children: React.ReactNode }) {
+export function PortalShell({ name, consignorName, selfManaged = false, readOnly = false, children }: { name: string; consignorName: string; selfManaged?: boolean; readOnly?: boolean; children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   async function logout() {
@@ -50,7 +50,7 @@ export function PortalShell({ name, consignorName, selfManaged = false, children
       </header>
       <main className="mx-auto w-full max-w-[1760px] flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-10">{children}</main>
       <footer className="border-t border-rule py-4 text-center text-[12px] text-faint">
-        {selfManaged ? "אבות | AVOT · התוכן הקטלוגי בניהול עצמאי שלכם: שמירה כטיוטה לא משנה את הקטלוג, ואישור סופי מעדכן אותו מיד" : "אבות | AVOT · השינויים שלכם נשמרים כטיוטה ונכנסים לקטלוג רק לאחר אישור צוות אבות"}
+        {readOnly ? "אבות | AVOT · חשבון לצפייה בלבד" : selfManaged ? "אבות | AVOT · התוכן הקטלוגי בניהול עצמאי שלכם: שמירה כטיוטה לא משנה את הקטלוג, ואישור סופי מעדכן אותו מיד" : "אבות | AVOT · השינויים שלכם נשמרים כטיוטה ונכנסים לקטלוג רק לאחר אישור צוות אבות"}
       </footer>
     </div>
   );

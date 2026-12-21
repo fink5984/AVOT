@@ -15,7 +15,7 @@ import { hashPassword } from "@/server/auth/password";
 import { israelToday } from "@/server/services/consignor-sale-state";
 import { approveReview } from "@/server/services/item-review";
 import { acceptInvite, updateUser } from "@/server/services/users";
-import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive } from "@/server/services/consignor-access";
+import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive, setPortalUserReadOnly, setSelfManagedCatalog } from "@/server/services/consignor-access";
 import { approveBook, cancelRequest, changeOwnPassword, discardDraft, getMyBook, saveBookText, setMyPrice, portalStamp, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
 import { consignorStamp, decide, itemConsignorChanges, listConsignorChanges, openChangeRequests, startHandling } from "@/server/services/consignor-changes";
 import { createReadyItem, hasDb, makeOrg } from "./helpers";
@@ -36,7 +36,7 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
   const tokenOf = (url: string) => url.split("/invite/")[1]!;
   const asPortal = async (userId: string): Promise<PortalPrincipal> => {
     const u = await db.user.findUniqueOrThrow({ where: { id: userId } });
-    return { kind: "user", sessionId: randomUUID(), userId: u.id, organizationId: u.organizationId, name: u.name, email: u.email, role: "CONSIGNOR", consignorId: u.consignorId!, houseIds: null, extraPermissions: [] };
+    return { kind: "user", sessionId: randomUUID(), userId: u.id, organizationId: u.organizationId, name: u.name, email: u.email, role: "CONSIGNOR", consignorId: u.consignorId!, portalReadOnly: u.portalReadOnly, houseIds: null, extraPermissions: [] };
   };
   async function invitePortalUser(consignorId: string, name: string) {
     const email = `${name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.test`;
@@ -549,5 +549,59 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     const untouched = await book(mine);
     expect(await db.consignorChangeRequest.count({ where: { inventoryItemId: untouched.id } })).toBe(0);
     expect(await db.consignorEditDraft.count({ where: { inventoryItemId: untouched.id } })).toBe(0);
+  });
+
+  it("an account opened for viewing only sees the books and changes nothing; the admin can switch the kind", async () => {
+    const viewer = await createConsignor(ctx.editor, { name: "מפקיד לצפייה" });
+    const email = `viewer-${Date.now()}@example.test`;
+    const { url } = await createPortalInvite(ctx.admin, viewer.id, { name: "צופה", email, readOnly: true });
+    const invited = (await listPortalAccess(ctx.admin, viewer.id)).invites[0]!;
+    expect(invited.readOnly).toBe(true);
+    // the link keeps the kind through a renewal, and the account that is made from it is a viewing-only one
+    const renewed = await renewPortalInvite(ctx.admin, viewer.id, invited.id);
+    const user = await acceptInvite(tokenOf(renewed.url), "Portal-Pass-2026!");
+    expect(url).not.toBe(renewed.url);
+    expect(user.portalReadOnly).toBe(true);
+    const ro = await asPortal(user.id);
+    expect(ro.portalReadOnly).toBe(true);
+
+    const item = await book(viewer.id);
+    // it sees everything: the book, the official text, the price, the history
+    const seen = await getMyBook(ro, item.id);
+    expect(seen.readOnly).toBe(true);
+    expect(seen.official.headline).toBe("ספר נועם אלימלך - דפוס ישן");
+    expect((await listMyBooks(ro, {})).total).toBe(1);
+    // and it changes nothing: every write of the portal is refused, and the book stays as it was
+    const v = await version(item.id);
+    const refused = /לצפייה בלבד/;
+    await expect(saveBookText(ro, item.id, { headline: "שינוי", expectedVersion: v })).rejects.toThrow(refused);
+    await expect(saveDraft(ro, item.id, { headline: "שינוי", description: null, format: null, revision: null, seen: { headline: seen.official.headline, description: seen.official.description, format: seen.official.format } })).rejects.toThrow(refused);
+    await expect(discardDraft(ro, item.id)).rejects.toThrow(refused);
+    await expect(submitDraft(ro, item.id, { revision: 1 })).rejects.toThrow(refused);
+    await expect(cancelRequest(ro, item.id, randomUUID())).rejects.toThrow(refused);
+    await expect(approveBook(ro, item.id, { expectedVersion: v })).rejects.toThrow(refused);
+    await expect(setMyPrice(ro, item.id, { price: "90", expectedVersion: 0 })).rejects.toThrow(refused);
+    expect(await version(item.id)).toBe(v);
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).ownerPriceAt).toBeNull();
+    expect(await db.consignorEditDraft.count({ where: { inventoryItemId: item.id } })).toBe(0);
+    // the one thing it keeps: its own password
+    await changeOwnPassword(ro, { current: "Portal-Pass-2026!", next: "Another-Pass-2026!" });
+
+    // "ניהול עצמאי" needs an account that can edit: a viewing-only one does not count
+    expect((await listPortalAccess(ctx.admin, viewer.id)).selfManaged).toBeNull();
+    await expect(setSelfManagedCatalog(ctx.admin, viewer.id, { enabled: true })).rejects.toThrow(/אין למפקיד חשבון פעיל/);
+
+    // the admin gives it the right to edit: the next request is an editing one
+    await setPortalUserReadOnly(ctx.admin, viewer.id, user.id, false);
+    const editing = await asPortal(user.id);
+    expect((await getMyBook(editing, item.id)).readOnly).toBe(false);
+    const saved = await saveBookText(editing, item.id, { headline: "כותרת של המפקיד", expectedVersion: v });
+    expect(saved.detailsVersion).toBeGreaterThan(v);
+    await setSelfManagedCatalog(ctx.admin, viewer.id, { enabled: true });
+
+    // and back: the last account that can edit becomes a viewing-only one, so the self-managed setting ends by itself
+    await setPortalUserReadOnly(ctx.admin, viewer.id, user.id, true);
+    expect((await db.consignor.findUniqueOrThrow({ where: { id: viewer.id } })).selfManagedCatalog).toBe(false);
+    await expect(saveBookText(await asPortal(user.id), item.id, { headline: "שוב", expectedVersion: saved.detailsVersion })).rejects.toThrow(refused);
   });
 });

@@ -41,6 +41,12 @@ export default async function PortalBookPage({ params }: { params: Promise<{ ite
         </p>
       </div>
 
+      {data.readOnly && (
+        <p className="rounded-md border border-rule bg-stone-2 px-3 py-2 text-[13px] text-ink-2" role="status" data-testid="portal-read-only">
+          החשבון שלכם הוא לצפייה בלבד: אפשר לראות את הספר, התמונות, הנוסח, המחיר וההיסטוריה, ואי אפשר לשנות דבר.
+        </p>
+      )}
+
       <div className="space-y-2">
         <SaleLine sale={data.sale} className="text-[13.5px]" />
         {data.sale.message && (

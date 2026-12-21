@@ -23,6 +23,8 @@ const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
 export const portalInviteSchema = z.object({
   name: z.string().trim().min(1, "שם נדרש").max(100),
   email: z.string().trim().toLowerCase().email("כתובת אימייל לא תקינה").max(200),
+  /** "צפייה בלבד": the account sees the consignor's books and can change nothing */
+  readOnly: z.boolean().default(false),
 });
 
 function assertManage(user: UserPrincipal) {
@@ -48,19 +50,20 @@ export interface SelfManagedDto {
 export interface PortalAccessDto {
   /** "ניהול עצמאי של תוכן קטלוגי": null for anybody but a system ADMIN, and while no portal account is active */
   selfManaged: SelfManagedDto | null;
-  users: { id: string; name: string; email: string; status: "ACTIVE" | "INVITED" | "DISABLED"; lastActiveAt: string | null; createdAt: string }[];
-  invites: { id: string; name: string; email: string; createdAt: string; expiresAt: string; expired: boolean }[];
+  users: { id: string; name: string; email: string; status: "ACTIVE" | "INVITED" | "DISABLED"; readOnly: boolean; lastActiveAt: string | null; createdAt: string }[];
+  invites: { id: string; name: string; email: string; readOnly: boolean; createdAt: string; expiresAt: string; expired: boolean }[];
 }
 
 export async function listPortalAccess(user: UserPrincipal, consignorId: string): Promise<PortalAccessDto> {
   assertManage(user);
   await consignorOf(user, consignorId);
   const [users, invites] = await Promise.all([
-    db.user.findMany({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR" }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, email: true, status: true, lastActiveAt: true, createdAt: true } }),
+    db.user.findMany({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR" }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, email: true, status: true, portalReadOnly: true, lastActiveAt: true, createdAt: true } }),
     db.invite.findMany({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR", acceptedAt: null, revokedAt: null }, orderBy: { createdAt: "desc" } }),
   ]);
   const now = Date.now();
-  const activeAccounts = users.filter((u) => u.status === "ACTIVE").length;
+  // only an account that can edit counts for "ניהול עצמאי": a viewing-only account cannot write or approve the text
+  const activeAccounts = users.filter((u) => u.status === "ACTIVE" && !u.portalReadOnly).length;
   let selfManaged: SelfManagedDto | null = null;
   if (user.role === "ADMIN") {
     const c = await db.consignor.findUniqueOrThrow({ where: { id: consignorId }, select: { selfManagedCatalog: true, selfManagedChangedAt: true, selfManagedChangedById: true } });
@@ -74,25 +77,25 @@ export async function listPortalAccess(user: UserPrincipal, consignorId: string)
   }
   return {
     selfManaged,
-    users: users.map((u) => ({ ...u, lastActiveAt: u.lastActiveAt?.toISOString() ?? null, createdAt: u.createdAt.toISOString() })),
-    invites: invites.map((i) => ({ id: i.id, name: i.name, email: i.email, createdAt: i.createdAt.toISOString(), expiresAt: i.expiresAt.toISOString(), expired: i.expiresAt.getTime() < now })),
+    users: users.map(({ portalReadOnly, ...u }) => ({ ...u, readOnly: portalReadOnly, lastActiveAt: u.lastActiveAt?.toISOString() ?? null, createdAt: u.createdAt.toISOString() })),
+    invites: invites.map((i) => ({ id: i.id, name: i.name, email: i.email, readOnly: i.portalReadOnly, createdAt: i.createdAt.toISOString(), expiresAt: i.expiresAt.toISOString(), expired: i.expiresAt.getTime() < now })),
   };
 }
 
-async function issueInvite(user: UserPrincipal, consignorId: string, name: string, email: string) {
+async function issueInvite(user: UserPrincipal, consignorId: string, name: string, email: string, readOnly: boolean) {
   const token = randomToken(24);
   await db.$transaction(async (tx) => {
     // one live link per person: an older, unused link for the same email stops working
     await tx.invite.updateMany({ where: { organizationId: user.organizationId, email, acceptedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
     await tx.invite.create({
-      data: { organizationId: user.organizationId, email, name, role: "CONSIGNOR", consignorId, tokenHash: sha256Hex(token), expiresAt: new Date(Date.now() + INVITE_TTL_MS), createdById: user.userId },
+      data: { organizationId: user.organizationId, email, name, role: "CONSIGNOR", consignorId, portalReadOnly: readOnly, tokenHash: sha256Hex(token), expiresAt: new Date(Date.now() + INVITE_TTL_MS), createdById: user.userId },
     });
   });
   return { url: `${env().APP_URL}/invite/${token}`, expiresInDays: 7 };
 }
 
 /** "יצירת משתמש למפקיד": a portal invitation for this consignor. The link is shown once, to be copied and sent. */
-export async function createPortalInvite(user: UserPrincipal, consignorId: string, input: z.infer<typeof portalInviteSchema>) {
+export async function createPortalInvite(user: UserPrincipal, consignorId: string, input: z.input<typeof portalInviteSchema>) {
   assertManage(user);
   const c = await consignorOf(user, consignorId);
   if (c.archivedAt) throw new AppError("VALIDATION", "המפקיד בארכיון. שחזרו אותו מהארכיון לפני מתן גישה לפורטל.");
@@ -100,8 +103,8 @@ export async function createPortalInvite(user: UserPrincipal, consignorId: strin
   if (existing) {
     throw new AppError("CONFLICT", existing.consignorId === consignorId ? "למשתמש עם אימייל זה כבר יש גישה למפקיד הזה." : "כתובת האימייל כבר משמשת משתמש אחר במערכת.");
   }
-  const link = await issueInvite(user, consignorId, input.name, input.email);
-  await audit(user, { action: "consignor.portal_invited", entityType: "consignor", entityId: consignorId, data: { email: input.email, name: input.name } });
+  const link = await issueInvite(user, consignorId, input.name, input.email, input.readOnly ?? false);
+  await audit(user, { action: "consignor.portal_invited", entityType: "consignor", entityId: consignorId, data: { email: input.email, name: input.name, readOnly: input.readOnly ?? false } });
   return link;
 }
 
@@ -116,7 +119,7 @@ export async function renewPortalInvite(user: UserPrincipal, consignorId: string
   assertManage(user);
   await consignorOf(user, consignorId);
   const inv = await inviteOf(user, consignorId, inviteId);
-  const link = await issueInvite(user, consignorId, inv.name, inv.email);
+  const link = await issueInvite(user, consignorId, inv.name, inv.email, inv.portalReadOnly);
   await audit(user, { action: "consignor.portal_invite_renewed", entityType: "consignor", entityId: consignorId, data: { email: inv.email } });
   return link;
 }
@@ -149,11 +152,24 @@ export async function setPortalUserActive(user: UserPrincipal, consignorId: stri
   await audit(user, { action: active ? "consignor.portal_enabled" : "consignor.portal_disabled", entityType: "consignor", entityId: consignorId, data: { userId: u.id, email: u.email } });
 }
 
+/** "צפייה בלבד" / "עריכה": changes the kind of an existing account. It takes effect on the account's next request. */
+export async function setPortalUserReadOnly(user: UserPrincipal, consignorId: string, userId: string, readOnly: boolean) {
+  assertManage(user);
+  await consignorOf(user, consignorId);
+  const u = await portalUserOf(user, consignorId, userId);
+  await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: u.id }, data: { portalReadOnly: readOnly } });
+    // the last account that could edit became a viewing-only one: nobody could write or approve the text any more
+    if (readOnly) await releaseSelfManagedIfNoAccount(tx, user, consignorId, "החשבון האחרון שיכול לערוך הוגדר כצפייה בלבד");
+  });
+  await audit(user, { action: readOnly ? "consignor.portal_read_only" : "consignor.portal_editing", entityType: "consignor", entityId: consignorId, data: { userId: u.id, email: u.email } });
+}
+
 /** After an account was disabled: when no active account is left, "ניהול עצמאי" is switched off and written to the log. */
 export async function releaseSelfManagedIfNoAccount(tx: Tx, actor: UserPrincipal, consignorId: string, reason: string) {
   const c = await tx.consignor.findUnique({ where: { id: consignorId }, select: { selfManagedCatalog: true } });
   if (!c?.selfManagedCatalog) return false;
-  if ((await tx.user.count({ where: { consignorId, role: "CONSIGNOR", status: "ACTIVE" } })) > 0) return false;
+  if ((await tx.user.count({ where: { consignorId, role: "CONSIGNOR", status: "ACTIVE", portalReadOnly: false } })) > 0) return false;
   await tx.consignor.update({ where: { id: consignorId }, data: { selfManagedCatalog: false, selfManagedChangedAt: new Date(), selfManagedChangedById: actor.userId } });
   await audit(actor, { action: "consignor.self_managed_disabled", entityType: "consignor", entityId: consignorId, data: { automatic: true, reason } }, tx);
   return true;
@@ -174,8 +190,8 @@ export async function setSelfManagedCatalog(user: UserPrincipal, consignorId: st
     const c = await tx.consignor.findUniqueOrThrow({ where: { id: consignorId }, select: { selfManagedCatalog: true } });
     if (c.selfManagedCatalog === input.enabled) return { enabled: c.selfManagedCatalog };
     if (input.enabled) {
-      const active = await tx.user.count({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR", status: "ACTIVE" } });
-      if (!active) throw new AppError("VALIDATION", "אי אפשר להפעיל ניהול עצמאי כשאין למפקיד חשבון פעיל בפורטל. הזמנה שטרם הופעלה אינה נחשבת.", { code: "NO_ACTIVE_ACCOUNT" });
+      const active = await tx.user.count({ where: { organizationId: user.organizationId, consignorId, role: "CONSIGNOR", status: "ACTIVE", portalReadOnly: false } });
+      if (!active) throw new AppError("VALIDATION", "אי אפשר להפעיל ניהול עצמאי כשאין למפקיד חשבון פעיל בפורטל שיכול לערוך. הזמנה שטרם הופעלה, וחשבון לצפייה בלבד, אינם נחשבים.", { code: "NO_ACTIVE_ACCOUNT" });
     }
     await tx.consignor.update({ where: { id: consignorId }, data: { selfManagedCatalog: input.enabled, selfManagedChangedAt: new Date(), selfManagedChangedById: user.userId } });
     const open = await tx.consignorChangeRequest.count({ where: { organizationId: user.organizationId, consignorId, status: { in: ["SUBMITTED", "IN_REVIEW"] } } });

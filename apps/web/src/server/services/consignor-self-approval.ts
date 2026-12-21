@@ -12,7 +12,7 @@ import { asJson } from "../json";
 import type { PortalPrincipal } from "../auth/principal";
 import { isConsignorManaged } from "./catalog-ownership";
 import { photoReadiness } from "./photo-readiness";
-import { OPEN, ownBook } from "./consignor-scope";
+import { OPEN, assertPortalMayEdit, ownBook } from "./consignor-scope";
 import { updateItem } from "./inventory";
 import { changedFields, normalizeText, officialOf, readSegments, sameDescription, sameHeadline, textInputSchema, type CatalogText } from "./consignor-text";
 
@@ -35,6 +35,7 @@ export const finalizeSchema = textInputSchema.extend({
  * text that changed since the draft started (an editor or an admin edited it meanwhile).
  */
 export async function finalizeBook(p: PortalPrincipal, itemId: string, input: z.infer<typeof finalizeSchema>) {
+  assertPortalMayEdit(p);
   const text = normalizeText(input);
   const item = await ownBook(p, itemId);
   await assertOpenForConsignor(p, item);
@@ -130,6 +131,7 @@ export const saveTextSchema = textInputSchema.extend({
  * A request the consignor sent earlier (the old flow) is superseded by the edit.
  */
 export async function saveBookText(p: PortalPrincipal, itemId: string, input: z.infer<typeof saveTextSchema>) {
+  assertPortalMayEdit(p);
   const text = normalizeText(input);
   const item = await ownBook(p, itemId);
   await activeAccount(p);
@@ -164,6 +166,7 @@ export const approveBookSchema = z.object({ expectedVersion: z.number().int().mi
  * consignor's name; photography must be complete and no AI action may run. The editors see who approved and when.
  */
 export async function approveBook(p: PortalPrincipal, itemId: string, input: z.infer<typeof approveBookSchema>) {
+  assertPortalMayEdit(p);
   const item = await ownBook(p, itemId);
   await activeAccount(p);
   await assertOpenForConsignor(p, item);
@@ -208,7 +211,7 @@ async function priceOf(p: PortalPrincipal, itemId: string, tx: Tx = db) {
 /** What the portal shows about the price (never a row); null = a lot shared with others, nothing to show. */
 export async function bookPrice(p: PortalPrincipal, itemId: string) {
   const r = await priceOf(p, itemId);
-  return r ? { price: r.price, version: r.version, editable: !r.state.locked, books: r.books } : null;
+  return r ? { price: r.price, version: r.version, editable: !r.state.locked && !p.portalReadOnly, books: r.books } : null;
 }
 
 export const myPriceSchema = z.object({
@@ -220,6 +223,7 @@ export const myPriceSchema = z.object({
 const priceMoved = () => new AppError("CONFLICT", "המחיר עודכן בינתיים. רעננו את הדף ובדקו את המחיר הנוכחי.", { code: "PRICE_CONFLICT" });
 
 export async function setMyPrice(p: PortalPrincipal, itemId: string, input: z.infer<typeof myPriceSchema>) {
+  assertPortalMayEdit(p);
   await ownBook(p, itemId);
   await activeAccount(p);
   const r = await priceOf(p, itemId);
