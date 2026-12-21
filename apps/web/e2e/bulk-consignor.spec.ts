@@ -23,6 +23,15 @@ test("choose books, give them to a consignor, with the present owners shown firs
   for (const b of books) await page.locator("tbody").getByLabel(`בחירת ${b.inventoryNumber}`).check();
   await page.getByTestId("bulk-consignor").click();
   const dialog = page.getByRole("dialog", { name: "שיוך למפקיד" });
+  // the list of consignors opens in full inside the short dialog: nothing to scroll to reach it
+  await dialog.getByRole("combobox").click();
+  const list = dialog.getByRole("listbox");
+  await expect(list).toBeVisible();
+  const scroller = dialog.locator("div.overflow-y-auto").first();
+  await expect.poll(() => scroller.evaluate((e) => e.scrollHeight - e.clientHeight)).toBeLessThanOrEqual(1);
+  const [listBox, scrollBox] = [await list.boundingBox(), await scroller.boundingBox()];
+  expect(listBox!.y + listBox!.height).toBeLessThanOrEqual(scrollBox!.y + scrollBox!.height + 1);
+  await page.keyboard.press("Escape");
   await pickConsignor(dialog, target.name);
 
   // before the confirmation: one is already the target's, the others are listed by their present owner
