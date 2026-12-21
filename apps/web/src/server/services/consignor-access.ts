@@ -124,6 +124,15 @@ export async function renewPortalInvite(user: UserPrincipal, consignorId: string
   return link;
 }
 
+/** "צפייה בלבד" / "עריכה" for an invitation not yet accepted: the link stays the same, the kind is read when the account is made. */
+export async function setPortalInviteReadOnly(user: UserPrincipal, consignorId: string, inviteId: string, readOnly: boolean) {
+  assertManage(user);
+  await consignorOf(user, consignorId);
+  const inv = await inviteOf(user, consignorId, inviteId);
+  await db.invite.update({ where: { id: inv.id }, data: { portalReadOnly: readOnly } });
+  await audit(user, { action: readOnly ? "consignor.portal_invite_read_only" : "consignor.portal_invite_editing", entityType: "consignor", entityId: consignorId, data: { email: inv.email } });
+}
+
 export async function revokePortalInvite(user: UserPrincipal, consignorId: string, inviteId: string) {
   assertManage(user);
   await consignorOf(user, consignorId);

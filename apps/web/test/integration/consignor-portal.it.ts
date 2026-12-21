@@ -15,7 +15,7 @@ import { hashPassword } from "@/server/auth/password";
 import { israelToday } from "@/server/services/consignor-sale-state";
 import { approveReview } from "@/server/services/item-review";
 import { acceptInvite, updateUser } from "@/server/services/users";
-import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalUserActive, setPortalUserReadOnly, setSelfManagedCatalog } from "@/server/services/consignor-access";
+import { createPortalInvite, listPortalAccess, renewPortalInvite, resetPortalUser, setPortalInviteReadOnly, setPortalUserActive, setPortalUserReadOnly, setSelfManagedCatalog } from "@/server/services/consignor-access";
 import { approveBook, cancelRequest, changeOwnPassword, discardDraft, getMyBook, saveBookText, setMyPrice, portalStamp, listMyBooks, ownPhoto, saveDraft, submitDraft } from "@/server/services/consignor-portal";
 import { consignorStamp, decide, itemConsignorChanges, listConsignorChanges, openChangeRequests, startHandling } from "@/server/services/consignor-changes";
 import { createReadyItem, hasDb, makeOrg } from "./helpers";
@@ -559,8 +559,13 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     expect(invited.readOnly).toBe(true);
     // the link keeps the kind through a renewal, and the account that is made from it is a viewing-only one
     const renewed = await renewPortalInvite(ctx.admin, viewer.id, invited.id);
-    const user = await acceptInvite(tokenOf(renewed.url), "Portal-Pass-2026!");
     expect(url).not.toBe(renewed.url);
+    // while it waits to be accepted the kind can still be changed (the link stays the same), and the account follows the last choice
+    const waiting = (await listPortalAccess(ctx.admin, viewer.id)).invites[0]!;
+    await setPortalInviteReadOnly(ctx.admin, viewer.id, waiting.id, false);
+    expect((await listPortalAccess(ctx.admin, viewer.id)).invites[0]!.readOnly).toBe(false);
+    await setPortalInviteReadOnly(ctx.admin, viewer.id, waiting.id, true);
+    const user = await acceptInvite(tokenOf(renewed.url), "Portal-Pass-2026!");
     expect(user.portalReadOnly).toBe(true);
     const ro = await asPortal(user.id);
     expect(ro.portalReadOnly).toBe(true);

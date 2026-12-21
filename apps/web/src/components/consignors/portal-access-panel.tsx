@@ -239,11 +239,20 @@ export function PortalAccessPanel({ consignorId, consignorName, archived, access
                   </div>
                 </div>
                 <Badge tone={i.expired ? "neutral" : "warn"}>{i.expired ? "פג תוקף" : "טרם הופעל"}</Badge>
-                {i.readOnly && (
-                  <Badge tone="info" dot={false}>
-                    צפייה בלבד
-                  </Badge>
-                )}
+                <Badge tone="info" dot={false}>
+                  {i.readOnly ? "ייפתח לצפייה בלבד" : "ייפתח עם עריכה"}
+                </Badge>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={i.readOnly ? <Pencil /> : <Eye />}
+                  loading={busy === `kind-${i.id}`}
+                  disabled={!!busy}
+                  data-testid="portal-invite-kind-toggle"
+                  onClick={() => void run(`kind-${i.id}`, () => api(`${base}/invites/${i.id}`, { method: "POST", json: { action: i.readOnly ? "editing" : "readOnly" } }), i.readOnly ? "ההזמנה תיפתח עם הרשאת עריכה" : "ההזמנה תיפתח לצפייה בלבד")}
+                >
+                  {i.readOnly ? "מתן הרשאת עריכה" : "הפיכה לצפייה בלבד"}
+                </Button>
                 <Button
                   size="sm"
                   icon={<Link2 />}
