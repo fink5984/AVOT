@@ -103,13 +103,18 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     return lot;
   };
 
+  // A lot of several books is CREATED with its first inventory number only and gets the whole list by the update that follows. The
+  // platform created a lot whose list was 258 characters long half-way (no catalog type: no picture could ever be attached to it),
+  // while lots created with one number - and lots updated to a longer list afterwards - were always fine.
+  const fullNumbers = String(payload.fields.internalCatalogNumber ?? "");
+  const createNumbers = fullNumbers.includes(",") ? fullNumbers.split(",")[0]!.trim() : fullNumbers;
   /** our own create whose answer was lost: same headline and the same inventory numbers (needs the create mark) */
   const isOurs = (lot: RemoteLot) => {
     // the headline: in the title field, or (when that one is sent empty) at the top of the description
     const sameHeadline = payload.fields.mainLangName
       ? sameValue("mainLangName", lot.fields.mainLangName, payload.fields.mainLangName)
       : !lot.fields.mainLangName && looselySame("mainLangDesc", lot.fields.mainLangDesc, payload.fields.mainLangDesc);
-    return !!state.createStartedAt && sameHeadline && (!("internalCatalogNumber" in lot.fields) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, payload.fields.internalCatalogNumber));
+    return !!state.createStartedAt && sameHeadline && (!("internalCatalogNumber" in lot.fields) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, payload.fields.internalCatalogNumber) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, createNumbers));
   };
   /** the managed fields that differ between the platform's lot and the payload (the seller has its own request) */
   const differs = (lot: RemoteLot) => managed.some((f) => f !== "sellerId" && (f in lot.fields ? !sameValue(f, lot.fields[f], payload.fields[f]) : payload.fields[f] !== ""));
@@ -207,7 +212,8 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     let id: string;
     try {
       // a new item takes the books' tags with it; no separate request
-      id = await platform.saveLot(saleId, payload.tags.length ? { ...payload.fields, tags: payload.tags.join(",") } : payload.fields, null);
+      const first = createNumbers === fullNumbers ? payload.fields : { ...payload.fields, internalCatalogNumber: createNumbers };
+      id = await platform.saveLot(saleId, payload.tags.length ? { ...first, tags: payload.tags.join(",") } : first, null);
     } catch (err) {
       // a definite refusal created nothing; an unknown outcome keeps the mark, so the next attempt looks first
       if (err instanceof PlatformError && !err.opts.outcomeUnknown) await store.save({ createStartedAt: null });
@@ -236,7 +242,9 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     note(`נוצר פריט ${id}`);
     remote = await read(id);
     await i.listLots(true);
-  } else if (i.unhide || differs(remote)) {
+  }
+  // (a lot just created with its first number only is brought to the whole list here)
+  if (remote && ((i.unhide && action !== "CREATE") || differs(remote))) {
     // (the seller is not one of these: it has its own request, below, and a lot whose only change is its seller is not saved again)
     try {
       await platform.saveLot(saleId, i.unhide ? { isHidden: "false", ...payload.fields } : payload.fields, remote);
@@ -247,7 +255,7 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
       if (!now || differs(now) || (i.unhide && String(now.fields.isHidden ?? "") === "true")) throw err;
       note(`שדות הפריט עודכנו אף ש${(err as PlatformError).message}; הערכים בביטספיריט תואמים`);
     }
-    action = "UPDATE";
+    if (action === "NOOP") action = "UPDATE";
     note("שדות הפריט עודכנו");
     remote = await read(remote.id);
   }

@@ -258,7 +258,10 @@ export class BidspiritClient {
       if (r.errorType === "SESSION_ENDED") throw new PlatformError("auth", "ההתחברות לביטספיריט פגה", { operation: e.op });
       if (r.errorType === "MFA_EXPIRED") throw new PlatformError("mfa", "נדרש קוד אימות דו-שלבי של ביטספיריט", { operation: e.op });
       if (r.errorType === "STALE_CLIENT") throw new PlatformError("stale_client", "גרסת הממשק של ביטספיריט התעדכנה. יש לעדכן את מספר הגרסה בהגדרות החיבור.", { operation: e.op });
-      throw new PlatformError("rejected", `ביטספיריט דחה את הפעולה: ${this.safeText(r.message ?? r.errorType)}`, { operation: e.op });
+      const said = this.safeText(r.message ?? r.errorType);
+      // seen on a lot the platform created half-way: its catalog type is missing, so nothing can be attached to it
+      if (/getCatalogType\(\)/.test(said) && /null/.test(said)) throw new PlatformError("rejected", `הפריט בביטספיריט נוצר חלקית (חסר בו סוג הקטלוג), ולכן אי אפשר לצרף לו תמונות. יש למחוק אותו בביטספיריט ואז לנסות שוב. תשובת ביטספיריט: ${said}`, { operation: e.op });
+      throw new PlatformError("rejected", `ביטספיריט דחה את הפעולה: ${said}`, { operation: e.op });
     }
     return r;
   }

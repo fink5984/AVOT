@@ -381,6 +381,10 @@ describe.skipIf(!hasDb)("bidspirit: a combined lot", () => {
     expect(remote).toHaveLength(1);
     expect(remote[0]).toMatchObject({ itemIndex: "1", mainLangName: "", mainLangDesc: "<b>שלושה ספרים</b> <br /><br />תיאור משותף לשלושת הספרים", startPrice: "500" });
     expect(remote[0]!.imageNames).toHaveLength(12);
+    // created with the first inventory number only, then brought to the whole list by the update that follows (never created long):
+    // three saves = the create, the update to the whole list, and the tags chosen for the lot (a single-book lot needs two)
+    expect(calls(s, "saveAuctionLot")).toBe(3);
+    expect(String(remote[0]!.internalCatalogNumber).split(",")).toHaveLength(3);
     const row = await db.externalLot.findFirstOrThrow({ where: { lotId }, include: { images: { orderBy: { position: "asc" } } } });
     expect(row.images.map((i) => i.remoteName)).toEqual(remote[0]!.imageNames);
     expect(row.images.map((i) => i.inventoryItemId)).toEqual([...Array(4).fill(books[0]!.itemId), ...Array(3).fill(books[1]!.itemId), ...Array(5).fill(books[2]!.itemId)]);
