@@ -1,3 +1,4 @@
+import { setWebSearchOverride } from "../../src/server/ai/research-providers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
 import { updateItem } from "@/server/services/inventory";
@@ -123,5 +124,25 @@ describe.skipIf(!hasDb)("description chat (real database, fake provider)", () =>
     expect(chat.turns).toHaveLength(3);
     expect(chat.turns.at(-1)!.closed?.how).toBe("discarded");
     expect((await item(id)).catalogDescription).toBe(OLD);
+  });
+
+  it("searches the web when the editor asks, writes from the findings and keeps the sources", async () => {
+    const id = (await createBook(ctx.admin, { title: "ספר לחקירה" })).item.id;
+    const searches: string[] = [];
+    setWebSearchOverride(async (req) => {
+      searches.push(req.userText);
+      return { text: JSON.stringify({ findings: "רבי אלמוני כיהן כרב בעיר (אתר לדוגמה)" }), citations: [{ url: "https://example.org/rabbi", title: "example.org" }], searched: ["רבי אלמוני"], searches: 2, hostOnly: true, usage: null, model: "gemini-3.8-flash", requestId: null };
+    });
+    try {
+      fake.answers = [answer("", { changed: false, research: ["רבי אלמוני, תולדותיו"] }), answer("תיאור עם רקע על רבי אלמוני")];
+      const chat = await sendChatMessage(ctx.admin, id, { message: "תחקור על רבי אלמוני", research: true });
+      expect(searches).toHaveLength(1);
+      expect(fake.requests.at(-1)!.userText).toContain("כיהן כרב בעיר");
+      expect(chat.draft!.catalogDescription).toContain("רבי אלמוני");
+      expect(chat.turns[0]!.sources).toEqual([{ url: "https://example.org/rabbi", title: "example.org" }]);
+      expect(chat.costUsd).toBeGreaterThan(0.02);
+    } finally {
+      setWebSearchOverride(null);
+    }
   });
 });

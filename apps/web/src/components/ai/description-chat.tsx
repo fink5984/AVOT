@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, Sparkles } from "lucide-react";
+import { ArrowUp, Check, Globe, Sparkles } from "lucide-react";
 import { fmt } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -56,6 +56,8 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
   const toast = useToast();
   const [chat, setChat] = useState<Chat | null>(null);
   const [message, setMessage] = useState("");
+  /** "חיפוש ברשת" pressed for the next message */
+  const [search, setSearch] = useState(false);
   const [busy, setBusy] = useState<"send" | "approve" | "discard" | null>(null);
   /** null = by the size of the change: marks help with an addition, and get in the way of a full rewrite */
   const [markChoice, setMarkChoice] = useState<boolean | null>(null);
@@ -105,13 +107,16 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
       if (!(await beforeSend())) return;
       setSending(text);
       setMessage("");
-      const next = await api<Chat>(url, { method: "POST", json: { message: text, requestKey: crypto.randomUUID() } });
+      const next = await api<Chat>(url, { method: "POST", json: { message: text, research: search, requestKey: crypto.randomUUID() } });
       setChat(next);
       // a failed turn gives the text back, ready to send again
       if (next.turns.at(-1)?.error) setMessage(text);
+      else setSearch(false);
     } catch (err) {
       setMessage(text);
       toast.error(errorMessage(err));
+      // the server may still be working on it (a search takes a while): the conversation says
+      await load();
     } finally {
       setSending(null);
       setBusy(null);
@@ -227,6 +232,24 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
                 <div className="max-h-40 overflow-y-auto whitespace-pre-wrap">{t.message}</div>
               </div>
               {t.reply && <div className="whitespace-pre-wrap leading-relaxed">{t.reply}</div>}
+              {t.sources.length > 0 && (
+                <details className="text-[12px] text-ink-2" data-testid="chat-sources">
+                  <summary className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border border-rule px-3">
+                    <Globe className="size-3.5" aria-hidden />
+                    {t.sources.length} מקורות מהרשת
+                  </summary>
+                  <p className="mt-1.5 text-muted">נבדק: {t.searched.join(" · ")}. המקורות לא אומתו, בדקו לפני אישור.</p>
+                  <ul className="mt-1 space-y-0.5">
+                    {t.sources.map((x) => (
+                      <li key={x.url}>
+                        <a href={x.url} target="_blank" rel="noopener noreferrer nofollow" className="text-info underline">
+                          <bdi>{x.title}</bdi>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               {t.running && <div className="animate-pulse text-muted">כותב…</div>}
               {t.error && <div className="rounded-2xl bg-danger-soft px-4 py-2.5 text-danger" role="alert">{t.error}</div>}
               {i === chat.turns.length - 1 && !sending && draftCard}
@@ -246,7 +269,7 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
           {sending && (
             <div data-turn className="space-y-3">
               <div className="ms-auto max-h-40 w-fit max-w-[85%] overflow-y-auto whitespace-pre-wrap rounded-3xl bg-stone-2 px-4 py-2.5">{sending}</div>
-              <div className="animate-pulse text-muted">כותב…</div>
+              <div className="animate-pulse text-muted">{search ? "מחפש ברשת וכותב, זה יכול לקחת דקה או שתיים…" : "כותב…"}</div>
             </div>
           )}
         </div>
@@ -266,7 +289,18 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
           </div>
         )}
         {notices}
-        <div className="flex items-end gap-2 rounded-[1.75rem] border border-rule bg-paper py-1.5 pe-1.5 ps-4 shadow-sm focus-within:border-ink/40">
+        <div className="flex items-end gap-2 rounded-[1.75rem] border border-rule bg-paper py-1.5 pe-1.5 ps-1.5 shadow-sm focus-within:border-ink/40">
+          <button
+            type="button"
+            aria-pressed={search}
+            title={chat?.searchBlocked ?? "חיפוש ברשת להודעה הזו"}
+            disabled={!!chat?.searchBlocked || !!busy}
+            onClick={() => setSearch((x) => !x)}
+            className={cn("inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-40", search ? "bg-info-soft text-info" : "text-ink-2 hover:bg-stone-2")}
+          >
+            <Globe className="size-4" aria-hidden />
+            <span className={cn(!search && "max-sm:sr-only")}>חיפוש ברשת</span>
+          </button>
           <textarea
             ref={input}
             aria-label="הודעה על התיאור"
