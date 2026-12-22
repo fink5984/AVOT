@@ -668,9 +668,43 @@ export function ItemReviewPanel({
     </div>
   );
 
+  /** what was done by an earlier change: undo it, or apply a result that was held back */
+  const aiNotices = (
+    <>
+      {lastRewrite?.undoable && !busyAi && (
+        <p className="text-[12px] text-ink-2">
+          ההוספה האחרונה הוחלה ({lastRewrite.fields.map((f) => LABEL[f as ReviewField] ?? f).join(", ")}
+          {lastRewrite.requestedBy ? ` · ${lastRewrite.requestedBy}` : ""})
+          <button type="button" className="ms-2 inline-flex min-h-8 items-center font-medium text-info underline disabled:opacity-50" disabled={!!busy} onClick={() => void undoRewrite(lastRewrite.id)}>
+            ביטול ההוספה
+          </button>
+        </p>
+      )}
+      {lastRewrite?.proposalPending && !busyAi && (
+        <div className="rounded-2xl bg-warn-soft px-3 py-2 text-[12.5px] text-warn" role="alert" data-testid="rewrite-conflict">
+          <p>
+            בזמן שה-AI עיבד את ההוספה{lastRewrite.requestedBy ? ` של ${lastRewrite.requestedBy}` : ""}, הפרטים נערכו על ידי משתמש אחר, ולכן התוצאה לא הוחלה אוטומטית ולא דרסה את העריכה החדשה. היא נשמרה כהצעה.
+          </p>
+          <Button size="sm" className="mt-2" loading={busy === "proposal"} disabled={!!busy} onClick={() => void applyProposal(lastRewrite.id)}>
+            החלת ההצעה בצורה בטוחה
+          </Button>
+        </div>
+      )}
+      {lastRewrite?.status === "FAILED" && !busyAi && (
+        <p className="rounded-2xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger" role="alert">
+          ההוספה האחרונה נכשלה{lastRewrite.requestedBy ? ` (${lastRewrite.requestedBy})` : ""}: {lastRewrite.error ?? "שגיאה לא ידועה"}. הפרטים לא שונו.
+        </p>
+      )}
+      {lastRewrite && lastRewrite.skipped.length > 0 && !busyAi && (
+        <div className="rounded-2xl bg-warn-soft px-3 py-2 text-[12.5px] text-warn">
+          חלק מהפעולות לא בוצעו כי לא ניתן היה לאמת אותן מול הטקסט הנוכחי: {lastRewrite.skipped.map((x) => `${LABEL[x.field as ReviewField] ?? x.field} (${x.reason})`).join("; ")}
+        </div>
+      )}
+    </>
+  );
+
   const aiAdditions = canRewrite && canEdit && (
-    <div className="space-y-2.5">
-      <DescriptionChat
+    <DescriptionChat
         itemId={itemId}
         detailsVersion={serverVersion}
         disabled={busyAi}
@@ -685,37 +719,8 @@ export function ItemReviewPanel({
           setValues({ ...newest, ...dirty.current });
           router.refresh();
         }}
+        notices={aiNotices}
       />
-      {lastRewrite?.undoable && !busyAi && (
-        <p className="text-[12px] text-ink-2">
-          ההוספה האחרונה הוחלה ({lastRewrite.fields.map((f) => LABEL[f as ReviewField] ?? f).join(", ")}
-          {lastRewrite.requestedBy ? ` · ${lastRewrite.requestedBy}` : ""})
-          <button type="button" className="ms-2 inline-flex min-h-8 items-center font-medium text-info underline disabled:opacity-50" disabled={!!busy} onClick={() => void undoRewrite(lastRewrite.id)}>
-            ביטול ההוספה
-          </button>
-        </p>
-      )}
-      {lastRewrite?.proposalPending && !busyAi && (
-        <div className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" role="alert" data-testid="rewrite-conflict">
-          <p>
-            בזמן שה-AI עיבד את ההוספה{lastRewrite.requestedBy ? ` של ${lastRewrite.requestedBy}` : ""}, הפרטים נערכו על ידי משתמש אחר, ולכן התוצאה לא הוחלה אוטומטית ולא דרסה את העריכה החדשה. היא נשמרה כהצעה.
-          </p>
-          <Button size="sm" className="mt-2" loading={busy === "proposal"} disabled={!!busy} onClick={() => void applyProposal(lastRewrite.id)}>
-            החלת ההצעה בצורה בטוחה
-          </Button>
-        </div>
-      )}
-      {lastRewrite?.status === "FAILED" && !busyAi && (
-        <p className="rounded-md bg-danger-soft px-3 py-2 text-[12.5px] text-danger" role="alert">
-          ההוספה האחרונה נכשלה{lastRewrite.requestedBy ? ` (${lastRewrite.requestedBy})` : ""}: {lastRewrite.error ?? "שגיאה לא ידועה"}. הפרטים לא שונו.
-        </p>
-      )}
-      {lastRewrite && lastRewrite.skipped.length > 0 && !busyAi && (
-        <div className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">
-          חלק מהפעולות לא בוצעו כי לא ניתן היה לאמת אותן מול הטקסט הנוכחי: {lastRewrite.skipped.map((x) => `${LABEL[x.field as ReviewField] ?? x.field} (${x.reason})`).join("; ")}
-        </div>
-      )}
-    </div>
   );
 
   const num = (k: (typeof MM_KEYS)[number], label: string) => (

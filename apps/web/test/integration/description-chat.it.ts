@@ -74,8 +74,17 @@ describe.skipIf(!hasDb)("description chat (real database, fake provider)", () =>
     expect(now.catalogDescription).toBe(second);
     expect(now.printYear).toBe("תקנ\"ח");
     expect(JSON.stringify(now.textFormat)).toContain("עותקו של רבי פלוני");
-    expect(chat.turns).toHaveLength(0);
+    // the conversation stays, with who wrote and who approved
+    expect(chat.turns).toHaveLength(2);
+    expect(chat.turns[0]).toMatchObject({ by: "ADMIN", closed: null });
+    expect(chat.turns[1]!.closed).toMatchObject({ how: "approved", by: "ADMIN" });
     expect(chat.draft).toBeNull();
+    // another editor sees it all and continues it
+    fake.answers = [answer(second, { changed: false })];
+    const other = await sendChatMessage(ctx.editor, id, { message: "ומה לגבי הכריכה?" });
+    expect(other.turns.map((t) => t.by)).toEqual(["ADMIN", "ADMIN", "EDITOR"]);
+    expect(fake.requests.at(-1)!.userText).toContain("בעל העותק הוא רבי פלוני");
+    expect(fake.requests.at(-1)!.userText).toContain("[הטיוטה אושרה ונשמרה]");
 
     const state = await getAiState(ctx.admin, id);
     expect(state.rewrites[0]).toMatchObject({ undoable: true, fields: expect.arrayContaining(["catalogDescription", "printYear"]) });
@@ -110,7 +119,9 @@ describe.skipIf(!hasDb)("description chat (real database, fake provider)", () =>
     chat = await sendChatMessage(ctx.admin, id, { message: "תוסיף" });
     expect(chat.draft).not.toBeNull();
     chat = await discardChat(ctx.admin, id);
-    expect(chat.turns).toHaveLength(0);
+    expect(chat.draft).toBeNull();
+    expect(chat.turns).toHaveLength(3);
+    expect(chat.turns.at(-1)!.closed?.how).toBe("discarded");
     expect((await item(id)).catalogDescription).toBe(OLD);
   });
 });

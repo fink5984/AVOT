@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, RotateCcw, Send } from "lucide-react";
+import { ArrowUp, Check, Sparkles } from "lucide-react";
+import { fmt } from "@/i18n";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/field";
 import { useToast } from "@/components/ui/toast";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -41,7 +41,7 @@ function Changes({ before, after }: { before: string; after: string }) {
   );
 }
 
-export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, onApproved }: {
+export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, onApproved, notices }: {
   itemId: string;
   /** the page's saved version: a change reloads the conversation, so the draft is compared with the current text */
   detailsVersion: number;
@@ -50,12 +50,15 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
   /** saves what is typed in the fields; false = there are unsaved edits and nothing should be sent */
   beforeSend: () => Promise<boolean>;
   onApproved: () => Promise<void>;
+  /** what the page has to say about earlier changes (undo, a held-back result): shown inside the window */
+  notices?: React.ReactNode;
 }) {
   const toast = useToast();
   const [chat, setChat] = useState<Chat | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<"send" | "approve" | "discard" | null>(null);
-  const [showChanges, setShowChanges] = useState(true);
+  /** null = by the size of the change: marks help with an addition, and get in the way of a full rewrite */
+  const [markChoice, setMarkChoice] = useState<boolean | null>(null);
   const [sending, setSending] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const url = `/api/inventory/${itemId}/ai/chat`;
@@ -77,9 +80,22 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
     return () => clearTimeout(timer);
   }, [running, busy, chat, load]);
 
+  // a new message or answer: its beginning is brought into view (a draft is long, its end would hide the answer)
+  const last = chat?.turns.at(-1);
   useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight });
-  }, [chat?.turns.length, sending]);
+    const box = list.current;
+    const turn = box?.querySelector<HTMLElement>("[data-turn]:last-of-type");
+    if (box && turn) box.scrollTo({ top: turn.offsetTop - 12 });
+  }, [last?.id, last?.reply, sending]);
+
+  // the message box grows with what is typed, up to a limit
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [message]);
 
   async function send() {
     const text = message.trim();
@@ -119,7 +135,7 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
   }
 
   async function discard() {
-    if (!window.confirm("למחוק את הטיוטה ולהתחיל שיחה חדשה? הספר עצמו לא ישתנה.")) return;
+    if (!window.confirm("לבטל את הטיוטה? הספר לא ישתנה, וההתכתבות נשארת.")) return;
     setBusy("discard");
     try {
       setChat(await api<Chat>(url, { method: "DELETE" }));
@@ -132,90 +148,148 @@ export function DescriptionChat({ itemId, detailsVersion, disabled, beforeSend, 
 
   const draft = chat?.draft;
   const rows = draft
-    ? Object.entries({ catalogHeadline: draft.catalogHeadline, ...draft.fields, catalogDescription: draft.catalogDescription })
+    ? Object.entries({ catalogHeadline: draft.catalogHeadline, catalogDescription: draft.catalogDescription, ...draft.fields })
         .map(([field, after]) => ({ field, after: after ?? "", before: (chat!.saved as Record<string, string | null>)[field] ?? "" }))
         .filter((r) => r.after && r.after !== r.before)
     : [];
   const blocked = disabled || running;
+  const description = rows.find((r) => r.field === "catalogDescription");
+  const heavy = useMemo(() => {
+    if (!description?.before) return false;
+    const removed = wordDiff(description.before, description.after).reduce((n, p) => n + (p.kind === "removed" ? p.text.length : 0), 0);
+    return removed > description.before.length * 0.3;
+  }, [description?.before, description?.after]);
+  const showChanges = markChoice ?? !heavy;
+
+  const empty = !chat?.turns.length && !sending;
+  const draftCard = draft && rows.length > 0 && (
+    <div className="overflow-hidden rounded-2xl border border-rule bg-stone-2/40" data-testid="chat-draft">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-4 py-1.5">
+        <span className="text-[12px] font-semibold text-ink-2">הנוסח המוצע</span>
+        <label className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 text-[12px] text-muted">
+          <input type="checkbox" className="accent-[var(--color-ink)]" checked={showChanges} onChange={(e) => setMarkChoice(e.target.checked)} />
+          סימון השינויים
+        </label>
+      </div>
+      <div className="space-y-3 px-4 py-3">
+        {rows.map((r) => (
+          <div key={r.field}>
+            {r.field !== "catalogHeadline" && r.field !== "catalogDescription" && <div className="text-[11.5px] font-medium text-muted">{LABEL[r.field] ?? r.field}</div>}
+            <div className={cn(r.field === "catalogHeadline" && "text-[15.5px] font-semibold text-ink")}>{showChanges ? <Changes before={r.before} after={r.after} /> : <p className="whitespace-pre-wrap leading-relaxed">{r.after}</p>}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
-    <section className="space-y-3 rounded-md border border-rule bg-stone-2/50 p-3" data-testid="description-chat">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">שיחה על התיאור</h3>
+    <section className="flex flex-col overflow-hidden rounded-3xl border border-rule bg-paper shadow-sm" data-testid="description-chat">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-4 py-2.5">
+        <h3 className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+          <span className="grid size-7 place-items-center rounded-full bg-ink text-paper">
+            <Sparkles className="size-3.5" aria-hidden />
+          </span>
+          שיחה על התיאור
+        </h3>
         <div className="flex items-center gap-3 text-[12px] text-muted">
-          {!!chat?.costUsd && <span className="num">עלות השיחות בספר: ${chat.costUsd.toFixed(2)}</span>}
-          {!!chat?.turns.length && (
-            <button type="button" className="inline-flex min-h-8 items-center gap-1 font-medium text-info underline disabled:opacity-50" disabled={!!busy || running} onClick={() => void discard()}>
-              <RotateCcw className="size-3" aria-hidden />
-              התחלה מחדש
-            </button>
-          )}
+          {!!chat?.costUsd && <span className="num">${chat.costUsd.toFixed(2)}</span>}
         </div>
-      </div>
+      </header>
 
-      {(!!chat?.turns.length || sending) && (
-        <div ref={list} className="max-h-72 space-y-2 overflow-y-auto text-[13px]" aria-live="polite">
-          {chat?.turns.map((t) => (
-            <div key={t.id} className="space-y-1.5">
-              <div className="ms-6 rounded-md bg-info-soft px-3 py-2">
-                {t.by && <div className="text-[11px] text-muted">{t.by}</div>}
-                <div className="max-h-32 overflow-y-auto whitespace-pre-wrap">{t.message}</div>
+      {empty ? (
+        <div className="px-4 pb-2 pt-8 text-center">
+          <p className="text-[18px] font-semibold text-ink">מה להוסיף או לתקן?</p>
+          <p className="mt-1 text-[13px] text-muted">כתבו בשפה חופשית או הדביקו טקסט, והתיאור ייכתב מחדש עם המידע.</p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {["בעל החתימה בספר הוא ", "תקצר את התיאור", "תנסח כותרת חזקה יותר", "להוסיף למצב העותק: "].map((x) => (
+              <button
+                key={x}
+                type="button"
+                className="min-h-9 rounded-full border border-rule px-3.5 text-[12.5px] text-ink-2 hover:bg-stone-2"
+                onClick={() => {
+                  setMessage(x);
+                  input.current?.focus();
+                }}
+              >
+                {x.replace(/[: ]+$/, "")}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div ref={list} className="relative max-h-[60vh] min-h-48 space-y-5 overflow-y-auto px-4 py-4 text-[13.5px]" aria-live="polite">
+          {chat?.turns.map((t, i) => (
+            <div key={t.id} data-turn className="space-y-3">
+              <div className="ms-auto w-fit max-w-[85%] px-2 text-end text-[11.5px] text-muted" data-testid="chat-author">
+                {t.by ?? "משתמש"} · {fmt.dateTime(new Date(t.at))}
               </div>
-              {t.reply && <div className="me-6 whitespace-pre-wrap rounded-md border border-rule bg-paper px-3 py-2">{t.reply}</div>}
-              {t.running && <div className="me-6 px-1 text-ink-2">כותב…</div>}
-              {t.error && <div className="me-6 rounded-md bg-danger-soft px-3 py-2 text-danger" role="alert">{t.error}</div>}
+              <div className="!mt-1 ms-auto w-fit max-w-[85%] rounded-3xl bg-stone-2 px-4 py-2.5">
+                <div className="max-h-40 overflow-y-auto whitespace-pre-wrap">{t.message}</div>
+              </div>
+              {t.reply && <div className="whitespace-pre-wrap leading-relaxed">{t.reply}</div>}
+              {t.running && <div className="animate-pulse text-muted">כותב…</div>}
+              {t.error && <div className="rounded-2xl bg-danger-soft px-4 py-2.5 text-danger" role="alert">{t.error}</div>}
+              {i === chat.turns.length - 1 && !sending && draftCard}
+              {t.closed && (
+                <div className="flex items-center gap-3 text-[11.5px] text-muted">
+                  <span className="h-px flex-1 bg-rule" />
+                  <span>
+                    {t.closed.how === "approved" ? "אושר ונשמר בספר" : "הטיוטה בוטלה"}
+                    {t.closed.by ? ` · ${t.closed.by}` : ""}
+                    {t.closed.at ? ` · ${fmt.dateTime(new Date(t.closed.at))}` : ""}
+                  </span>
+                  <span className="h-px flex-1 bg-rule" />
+                </div>
+              )}
             </div>
           ))}
           {sending && (
-            <div className="space-y-1.5">
-              <div className="ms-6 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-md bg-info-soft px-3 py-2">{sending}</div>
-              <div className="me-6 px-1 text-ink-2">כותב…</div>
+            <div data-turn className="space-y-3">
+              <div className="ms-auto max-h-40 w-fit max-w-[85%] overflow-y-auto whitespace-pre-wrap rounded-3xl bg-stone-2 px-4 py-2.5">{sending}</div>
+              <div className="animate-pulse text-muted">כותב…</div>
             </div>
           )}
         </div>
       )}
 
-      {chat?.draftStale && <p className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn">פרטי הספר נערכו אחרי הטיוטה האחרונה. שלחו הודעה נוספת, והנוסח ייכתב מחדש על הפרטים המעודכנים.</p>}
-
-      {draft && rows.length > 0 && (
-        <div className="space-y-3 rounded-md border border-warn/40 bg-paper p-3" data-testid="chat-draft">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-ink">טיוטה, עדיין לא נשמרה בספר</span>
-            <label className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 text-[12px] text-ink-2">
-              <input type="checkbox" checked={showChanges} onChange={(e) => setShowChanges(e.target.checked)} />
-              סימון השינויים
-            </label>
+      <footer className="space-y-2 px-3 pb-3 pt-2">
+        {chat?.draftStale && <p className="rounded-2xl bg-warn-soft px-4 py-2 text-[12.5px] text-warn">פרטי הספר נערכו אחרי הטיוטה האחרונה. שלחו הודעה נוספת, והנוסח ייכתב מחדש על הפרטים המעודכנים.</p>}
+        {draftCard && !sending && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-warn-soft px-4 py-2">
+            <span className="text-[12.5px] text-warn">הטיוטה עדיין לא נשמרה בספר</span>
+            <button type="button" className="ms-auto min-h-8 rounded-full px-3 text-[12.5px] font-medium text-ink-2 hover:bg-paper disabled:opacity-50" disabled={!!busy || running} onClick={() => void discard()}>
+              ביטול הטיוטה
+            </button>
+            <Button variant="primary" size="sm" className="rounded-full" icon={<Check />} loading={busy === "approve"} disabled={!!busy || blocked} onClick={() => void approve()} data-testid="chat-approve">
+              אשר ושמור בספר
+            </Button>
           </div>
-          {rows.map((r) => (
-            <div key={r.field} className="text-[13.5px]">
-              <div className="text-[11.5px] font-medium text-muted">{LABEL[r.field] ?? r.field}</div>
-              <div className={cn(r.field === "catalogHeadline" && "font-semibold")}>{showChanges ? <Changes before={r.before} after={r.after} /> : <p className="whitespace-pre-wrap leading-relaxed">{r.after}</p>}</div>
-            </div>
-          ))}
-          <Button variant="primary" size="sm" icon={<Check />} loading={busy === "approve"} disabled={!!busy || blocked} onClick={() => void approve()} data-testid="chat-approve">
-            אשר ושמור בספר
-          </Button>
+        )}
+        {notices}
+        <div className="flex items-end gap-2 rounded-[1.75rem] border border-rule bg-paper py-1.5 pe-1.5 ps-4 shadow-sm focus-within:border-ink/40">
+          <textarea
+            ref={input}
+            aria-label="הודעה על התיאור"
+            rows={1}
+            maxLength={20_000}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter sends, Shift+Enter is a new line (pasting keeps its lines either way)
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (!blocked) void send();
+              }
+            }}
+            placeholder={chat?.turns.length ? "מה לשנות?" : "כתבו כאן…"}
+            className="min-h-9 flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-6 outline-none placeholder:text-muted"
+          />
+          <button type="button" aria-label="שליחה" title="שליחה" className="grid size-9 shrink-0 place-items-center rounded-full bg-ink text-paper disabled:opacity-30" disabled={!!busy || blocked || !message.trim()} onClick={() => void send()}>
+            <ArrowUp className="size-4.5" aria-hidden />
+          </button>
         </div>
-      )}
-
-      <Textarea
-        aria-label="הודעה על התיאור"
-        rows={3}
-        maxLength={20_000}
-        value={message}
-        onChange={(e) => setMessage(e.target.value)}
-        onKeyDown={(e) => {
-          // Ctrl+Enter sends; Enter alone is a new line, texts are often pasted and edited here
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void send();
-        }}
-        placeholder={chat?.turns.length ? "מה לשנות? למשל: תקצר את הפסקה השנייה" : "מה להוסיף או לתקן? למשל: בעל העותק הוא... אפשר גם להדביק טקסט ארוך"}
-      />
-      <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" variant="primary" icon={<Send />} loading={busy === "send"} disabled={!!busy || blocked || !message.trim()} onClick={() => void send()}>
-          שליחה
-        </Button>
-        <span className="text-[12px] text-muted">{disabled ? "פעולת AI פעילה על הספר, אפשר לשלוח בסיומה." : "שום דבר לא משתנה בספר עד לאישור."}</span>
-      </div>
+        <p className="text-center text-[11.5px] text-muted">{disabled ? "פעולת AI פעילה על הספר, אפשר לשלוח בסיומה." : "שום דבר לא משתנה בספר עד לאישור."}</p>
+      </footer>
     </section>
   );
 }
