@@ -384,7 +384,7 @@ export async function disconnect(user: UserPrincipal, houseId: string) {
 
 export const mockActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reset") }),
-  z.object({ action: z.literal("fault"), op: z.string().max(60), kind: z.enum(["http500", "network", "lost_response", "rate_limit", "session_expired", "mfa", "stale_client", "reject", "corrupt"]), times: z.number().int().min(1).max(20), after: z.number().int().min(0).max(1000).optional() }),
+  z.object({ action: z.literal("fault"), op: z.string().max(60), kind: z.enum(["http500", "network", "lost_response", "not_json", "rate_limit", "session_expired", "mfa", "stale_client", "reject", "corrupt"]), times: z.number().int().min(1).max(20), after: z.number().int().min(0).max(1000).optional() }),
   z.object({ action: z.literal("clearFaults") }),
   z.object({ action: z.literal("editLot"), saleId: z.string(), itemIndex: z.string(), field: z.enum(["mainLangName", "mainLangDesc", "startPrice"]), value: z.string().max(5000) }),
   z.object({ action: z.literal("addForeignLot"), saleId: z.string(), itemIndex: z.string().max(10), title: z.string().max(200) }),

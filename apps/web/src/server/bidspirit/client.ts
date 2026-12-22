@@ -170,11 +170,14 @@ export class BidspiritClient {
       }
       if (res.status >= 500) throw new PlatformError("temporary", `תקלה בשרת ביטספיריט (${res.status})`, { operation: e.op, outcomeUnknown: e.write });
       let body: unknown;
+      let raw = "";
       try {
-        body = await res.json();
+        raw = await res.text();
+        body = JSON.parse(raw);
       } catch {
         if (res.status === 401 || res.status === 403) throw new PlatformError("auth", `ביטספיריט דחה את הבקשה (${res.status})`, { operation: e.op });
-        throw new PlatformError("contract", `תשובה לא צפויה מביטספיריט (${res.status}, לא JSON)`, { operation: e.op, outcomeUnknown: e.write });
+        // what the answer really was (kind, size, its first words): the next person to look sees it at once
+        throw new PlatformError("contract", `תשובה לא צפויה מביטספיריט (${res.status}, לא JSON: ${this.describeAnswer(res, raw)})`, { operation: e.op, outcomeUnknown: e.write });
       }
       return { res, body };
     });
@@ -258,6 +261,13 @@ export class BidspiritClient {
       throw new PlatformError("rejected", `ביטספיריט דחה את הפעולה: ${this.safeText(r.message ?? r.errorType)}`, { operation: e.op });
     }
     return r;
+  }
+
+  /** "text/html, 812 תווים, <ההתחלה>" of an answer that is not JSON, safe to show and to store */
+  private describeAnswer(res: Response, raw: string) {
+    const kind = (res.headers.get("content-type") ?? "ללא סוג").split(";")[0]!.trim();
+    const start = this.safeText(raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()).slice(0, 160);
+    return `${kind}, ${raw.length} תווים${start ? `, "${start}"` : ", ריקה"}`;
   }
 
   /** a message of the platform, with anything that is ours and secret removed */

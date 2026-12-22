@@ -103,6 +103,19 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     return lot;
   };
 
+  /** our own create whose answer was lost: same headline and the same inventory numbers (needs the create mark) */
+  const isOurs = (lot: RemoteLot) => {
+    // the headline: in the title field, or (when that one is sent empty) at the top of the description
+    const sameHeadline = payload.fields.mainLangName
+      ? sameValue("mainLangName", lot.fields.mainLangName, payload.fields.mainLangName)
+      : !lot.fields.mainLangName && looselySame("mainLangDesc", lot.fields.mainLangDesc, payload.fields.mainLangDesc);
+    return !!state.createStartedAt && sameHeadline && (!("internalCatalogNumber" in lot.fields) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, payload.fields.internalCatalogNumber));
+  };
+  /** the managed fields that differ between the platform's lot and the payload (the seller has its own request) */
+  const differs = (lot: RemoteLot) => managed.some((f) => f !== "sellerId" && (f in lot.fields ? !sameValue(f, lot.fields[f], payload.fields[f]) : payload.fields[f] !== ""));
+  /** a write whose answer could not be read: the platform may well have done it */
+  const unreadable = (err: unknown) => err instanceof PlatformError && !!err.opts.outcomeUnknown && (err.kind === "contract" || err.kind === "temporary");
+
   /* 1. which lot on the platform is this */
   let remote: RemoteLot | null = null;
   let adopted = false;
@@ -124,12 +137,7 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     const found = sameIndex[0];
     if (found) {
       const lot = await read(found.id);
-      // our own create whose answer was lost: same title and the same inventory numbers
-      // the headline: in the title field, or (when that one is sent empty) at the top of the description
-      const sameHeadline = payload.fields.mainLangName
-        ? sameValue("mainLangName", lot.fields.mainLangName, payload.fields.mainLangName)
-        : !lot.fields.mainLangName && looselySame("mainLangDesc", lot.fields.mainLangDesc, payload.fields.mainLangDesc);
-      const ours = !!state.createStartedAt && sameHeadline && (!("internalCatalogNumber" in lot.fields) || sameValue("internalCatalogNumber", lot.fields.internalCatalogNumber, payload.fields.internalCatalogNumber));
+      const ours = isOurs(lot);
       if (!ours && !approvals.adoptExisting?.includes(payload.lotId)) {
         return conflict({ kind: state.createStartedAt ? "uncertain" : "unknown_lot", message: `בביטספיריט כבר יש פריט מספר ${payload.fields.itemIndex} שלא נוצר מאבות: "${String(lot.fields.mainLangName ?? "").slice(0, 80)}"`, externalId: lot.id });
       }
@@ -203,7 +211,23 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     } catch (err) {
       // a definite refusal created nothing; an unknown outcome keeps the mark, so the next attempt looks first
       if (err instanceof PlatformError && !err.opts.outcomeUnknown) await store.save({ createStartedAt: null });
-      throw err;
+      // the answer could not be read, but the platform may have created the item: look NOW, here, instead of failing the lot and
+      // waiting for the next run (the item is taken only when it is exactly ours: same number, headline and inventory numbers)
+      let created: RemoteLot | null = null;
+      if (unreadable(err)) {
+        try {
+          const same = (await i.listLots(true)).filter((l) => sameValue("itemIndex", l.itemIndex, payload.fields.itemIndex) && !i.otherMapped.has(l.id));
+          if (same.length === 1) {
+            const lot = await read(same[0]!.id);
+            if (isOurs(lot)) created = lot;
+          }
+        } catch {
+          created = null;
+        }
+      }
+      if (!created) throw err;
+      note(`הפריט נוצר בביטספיריט (${created.id}) אף ש${(err as PlatformError).message}; נמצא ונמשך`);
+      id = created.id;
     }
     state.externalId = id;
     state.createStartedAt = null;
@@ -212,9 +236,17 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     note(`נוצר פריט ${id}`);
     remote = await read(id);
     await i.listLots(true);
-  } else if (i.unhide || managed.some((f) => f !== "sellerId" && (f in remote!.fields ? !sameValue(f, remote!.fields[f], payload.fields[f]) : payload.fields[f] !== ""))) {
+  } else if (i.unhide || differs(remote)) {
     // (the seller is not one of these: it has its own request, below, and a lot whose only change is its seller is not saved again)
-    await platform.saveLot(saleId, i.unhide ? { isHidden: "false", ...payload.fields } : payload.fields, remote);
+    try {
+      await platform.saveLot(saleId, i.unhide ? { isHidden: "false", ...payload.fields } : payload.fields, remote);
+    } catch (err) {
+      // the answer could not be read: if the lot now holds the wanted values, the save did happen
+      let now: RemoteLot | null = null;
+      if (unreadable(err)) now = await read(remote.id).catch(() => null);
+      if (!now || differs(now) || (i.unhide && String(now.fields.isHidden ?? "") === "true")) throw err;
+      note(`שדות הפריט עודכנו אף ש${(err as PlatformError).message}; הערכים בביטספיריט תואמים`);
+    }
     action = "UPDATE";
     note("שדות הפריט עודכנו");
     remote = await read(remote.id);

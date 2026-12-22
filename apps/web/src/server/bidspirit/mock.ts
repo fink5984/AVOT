@@ -18,6 +18,8 @@ export type FaultKind =
   | "network"
   /** the request is handled and the answer is lost */
   | "lost_response"
+  /** the request is handled and the answer is an HTML page with status 200 (seen on the real platform) */
+  | "not_json"
   | "rate_limit"
   | "session_expired"
   | "mfa"
@@ -402,6 +404,7 @@ export function mockTransport(store: MockStore): Transport {
     const res = handle(state, u, init.method, init.headers, body);
     store.write(state);
     if (fault === "lost_response") throw new TypeError("mock: response lost");
+    if (fault === "not_json") return new Response("<html><body><h1>Error</h1><p>Request failed</p></body></html>", { status: 200, headers: { "content-type": "text/html" } });
     return res;
   };
 }

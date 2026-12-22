@@ -271,6 +271,7 @@ const FAULTS = [
   { value: "saveAuctionLot|reject", label: "שמירת פריט נדחית" },
   { value: "uploadFileFromBinaryData|http500", label: "תקלת שרת בהעלאת תמונה" },
   { value: "saveAuctionLot|lost_response", label: "התשובה על שמירת פריט הולכת לאיבוד" },
+  { value: "saveAuctionLot|not_json", label: "התשובה על שמירת פריט היא עמוד ולא נתונים (הפריט נשמר)" },
   { value: "saveAuctionLot|session_expired", label: "ההתחברות פגה" },
   { value: "uploadFileFromBinaryData|rate_limit", label: "הגבלת קצב" },
   { value: "saveAuctionLot|mfa", label: "נדרש קוד אימות (הקוד: 123456)" },

@@ -525,6 +525,32 @@ describe.skipIf(!hasDb)("bidspirit: failures and recovery", () => {
     exact(s, 2, 3);
   });
 
+  it("an answer that is not JSON, after the platform saved the lot, is recovered in the same run: the lot is found, taken, finished; never a second copy", async () => {
+    const s = await fresh("bs-notjson");
+    fault(s, "saveAuctionLot", "not_json");
+    const run = await sync(s);
+    expect(run.status).toBe("SUCCEEDED");
+    expect(run.items.every((i) => i.attempts === 0)).toBe(true); // no failed attempt, no retry
+    exact(s, 2, 3);
+    const first = run.items.find((i) => i.lotNumber === 1)!;
+    expect(JSON.stringify(first.log)).toContain("נמצא ונמשך");
+  });
+
+  it("an answer that is not JSON on an UPDATE whose values did land is accepted (the run succeeds, nothing is sent twice)", async () => {
+    const s = await fresh("bs-notjson-upd");
+    await sync(s);
+    const lot = await db.lot.findFirstOrThrow({ where: { catalogId: s.catalog.id, lotNumber: 1 } });
+    await setStartingPrice(s.org.admin, lot.id, { price: "777" });
+    fault(s, "saveAuctionLot", "not_json");
+    const saves = calls(s, "saveAuctionLot");
+    const run = await sync(s);
+    expect(run.status).toBe("SUCCEEDED");
+    expect(run.items.every((i) => i.attempts === 0)).toBe(true);
+    expect(calls(s, "saveAuctionLot")).toBe(saves + 1);
+    expect(remoteLot(s, 1)).toMatchObject({ startPrice: "777" });
+    exact(s, 2, 3);
+  });
+
   it("13. a run interrupted between lots continues where it stopped", async () => {
     const s = await fresh("bs-crash", 3, 2);
     const { runId } = await startSync(s.org.admin, s.catalog.id, {});
