@@ -388,11 +388,11 @@ export async function listLots(
         : {}),
     },
     include: {
-      item: { select: { inventoryNumber: true, primaryAssetId: true, physicalStatus: true, reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true, author: true, printPlace: true, printYear: true, photoCount: true, currentLocation: { include: locationInclude } } },
+      item: { select: { inventoryNumber: true, itemType: true, primaryAssetId: true, physicalStatus: true, reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true, author: true, printPlace: true, printYear: true, photoCount: true, currentLocation: { include: locationInclude } } },
       members: {
         where: { removedAt: null },
         orderBy: { sortOrder: "asc" },
-        select: { inventoryItemId: true, item: { select: { inventoryNumber: true, title: true, photoStatus: true, reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true, author: true, printPlace: true, printYear: true, photoCount: true, primaryAssetId: true, physicalStatus: true, aiStatus: true, aiCompletedAt: true, aiError: true, consignor: { select: { id: true, name: true } }, currentLocation: { include: locationInclude } } } },
+        select: { inventoryItemId: true, item: { select: { inventoryNumber: true, title: true, itemType: true, photoStatus: true, reviewStatus: true, reviewChangedAt: true, reviewChangedById: true, approvedAt: true, approvedById: true, author: true, printPlace: true, printYear: true, photoCount: true, primaryAssetId: true, physicalStatus: true, aiStatus: true, aiCompletedAt: true, aiError: true, consignor: { select: { id: true, name: true } }, currentLocation: { include: locationInclude } } } },
       },
     },
     orderBy:
@@ -412,6 +412,8 @@ export async function listLots(
     _count: { _all: true },
   });
   const [openNotes, consignorChanges] = await Promise.all([openNoteCounts(user.organizationId, itemIds), openChangeRequests(user.organizationId, itemIds)]);
+  // the categories of every book (for the catalog's extended filter)
+  const categoryRows = await db.itemCategory.findMany({ where: { inventoryItemId: { in: itemIds } }, select: { inventoryItemId: true, categoryId: true } });
   const firstThumbs = await db.photoAsset.findMany({
     where: { inventoryItemId: { in: itemIds }, deletedAt: null, thumbKey: { not: null } },
     orderBy: [{ category: "asc" }, { sortOrder: "asc" }],
@@ -463,6 +465,9 @@ export async function listLots(
       review,
       /** identification of the book (or of the first book of a combined lot), straight from the inventory */
       bibliography: { author: bookItems[0]!.it.author, printPlace: bookItems[0]!.it.printPlace, printYear: bookItems[0]!.it.printYear },
+      /** the kinds and categories of the lot's books (the catalog's extended filter) */
+      itemTypes: [...new Set(bookItems.map(({ it }) => it.itemType).filter((x) => x !== "UNKNOWN"))] as string[],
+      categoryIds: [...new Set(categoryRows.filter((c) => ids.includes(c.inventoryItemId)).map((c) => c.categoryId))],
       consignorName: books[0]?.consignorName ?? null,
       consignorId: books[0]?.consignorId ?? null,
       inventoryNumber: item.inventoryNumber,

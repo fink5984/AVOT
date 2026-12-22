@@ -8,7 +8,10 @@ import { CSS } from "@dnd-kit/utilities";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRightLeft, Ban, GripVertical, UserRound, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Eye, EyeOff, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
-import { LOT_STATUSES, PHOTO_CATEGORIES, type CommercialStatus, type ItemReviewStatus, type LotStatus, type PhotoCategory } from "@avot/shared";
+import { AI_ANALYSIS_STATUSES, COMMERCIAL_STATUSES, ITEM_REVIEW_STATUSES, ITEM_TYPES, LOT_STATUSES, PHOTO_CATEGORIES, type CommercialStatus, type ItemReviewStatus, type LotStatus, type PhotoCategory } from "@avot/shared";
+import { ClientFilter } from "@/components/list/client-filter";
+import type { FilterGroup } from "@/components/list/list-controls";
+import { matchesLotFilters } from "@/lib/lot-filters";
 import type { LotReview } from "@/server/services/lots";
 import { Button, ButtonLink, IconButton } from "@/components/ui/button";
 import { CommercialStatusBadge, LOT_TONE, LotStatusBadge, ReviewStatusBadge, toneDot } from "@/components/ui/badge";
@@ -72,13 +75,15 @@ export interface LotRow {
   /** the book's review state, from the inventory (never stored on the lot); aggregated for a combined lot */
   review: LotReview;
   bibliography: { author: string | null; printPlace: string | null; printYear: string | null };
+  /** the kinds and categories of the lot's books (the extended filter) */
+  itemTypes: string[];
+  categoryIds: string[];
 }
 
 type Sort = "number" | "title" | "updated" | "status" | "review";
-type ReviewFilter = "ALL" | ItemReviewStatus;
 /** the books that need a person first */
 const REVIEW_ORDER: ItemReviewStatus[] = ["PENDING_REVIEW", "IN_REVIEW", "NOT_STARTED", "APPROVED"];
-const REVIEW_FILTER_LABEL: Record<ReviewFilter, string> = { ALL: "הכול", PENDING_REVIEW: "ממתין לבדיקה", IN_REVIEW: "בבדיקה", APPROVED: "מאושר", NOT_STARTED: "טרם נותח" };
+const REVIEW_FILTER_LABEL: Record<ItemReviewStatus, string> = { PENDING_REVIEW: "ממתין לבדיקה", IN_REVIEW: "בבדיקה", APPROVED: "מאושר", NOT_STARTED: "טרם נותח" };
 
 /** "מחבר · מקום · שנה" */
 const identLine = (l: LotRow) => [l.bibliography.author ?? l.author, l.bibliography.printPlace, l.bibliography.printYear].filter(Boolean).join(" · ");
@@ -118,6 +123,7 @@ export function LotsTable({
   locked = false,
   catalogLabel,
   lots: lotsFromServer,
+  categories = [],
   initialStatus,
   otherCatalogs,
   perms,
@@ -127,6 +133,8 @@ export function LotsTable({
   locked?: boolean;
   catalogLabel: string;
   lots: LotRow[];
+  /** the categories the extended filter offers (id and label) */
+  categories?: { id: string; label: string }[];
   initialStatus: string;
   otherCatalogs: { id: string; number: string; name: string; house?: string }[];
   perms: { create: boolean; edit: boolean; status: boolean; capture: boolean; commercial?: boolean; assign?: boolean; ai?: boolean; price?: boolean };
@@ -151,8 +159,8 @@ export function LotsTable({
   const [q, setQ] = useRememberedState("q", "");
   const [status, setStatus] = useRememberedState("status", initialStatus);
   const [sort, setSort] = useRememberedState<Sort>("sort", "number");
-  const [reviewFilter, setReviewFilter] = useRememberedState<ReviewFilter>("review", "ALL");
-  const [notesFilter, setNotesFilter] = useRememberedState<"ALL" | "open" | "none">("notes", "ALL");
+  /** the extended filter window ("סינון"): the same shape as the inventory's address parameters */
+  const [filters, setFilters] = useRememberedState<Record<string, string>>("filters", {});
   /** show only the active lots that still have no starting price */
   const [missingPrice, setMissingPrice] = useRememberedState("missingPrice", false);
   /** phones: the status / review / sort controls live behind one button */
@@ -207,7 +215,7 @@ export function LotsTable({
   }
 
   const visible = useMemo(() => {
-    let rows = lots.filter((l) => (status === "ALL" || l.status === status) && (reviewFilter === "ALL" || l.review.status === reviewFilter) && (notesFilter === "ALL" || (notesFilter === "open" ? l.openNotes > 0 : l.openNotes === 0)) && (!missingPrice || (l.assignmentStatus === "ACTIVE" && l.startingPrice === null)));
+    let rows = lots.filter((l) => (status === "ALL" || l.status === status) && matchesLotFilters(l, filters) && (!missingPrice || (l.assignmentStatus === "ACTIVE" && l.startingPrice === null)));
     // every word has to match something in the lot (any order); the lot number and a book's inventory number count too
     if (q.trim()) {
       rows = rows.filter((l) => matchesTokens([l.lotNumber, l.title, l.subtitle, l.author, l.inventoryNumber, l.bibliography.author, l.bibliography.printPlace, l.bibliography.printYear, ...l.books.flatMap((b) => [b.inventoryNumber, b.title])], q));
@@ -219,10 +227,10 @@ export function LotsTable({
     if (sort === "review") sorted.sort((a, b) => REVIEW_ORDER.indexOf(a.review.status) - REVIEW_ORDER.indexOf(b.review.status) || a.lotNumber - b.lotNumber);
     if (sort === "status") sorted.sort((a, b) => LOT_STATUSES.indexOf(a.status) - LOT_STATUSES.indexOf(b.status) || a.lotNumber - b.lotNumber);
     return sorted;
-  }, [lots, q, status, sort, reviewFilter, notesFilter, missingPrice]);
+  }, [lots, q, status, sort, filters, missingPrice]);
 
   /** dragging is on only when the list shows every lot in number order: otherwise a place on screen is not a place in the catalog */
-  const canDrag = !locked && !!perms.edit && sort === "number" && !q.trim() && status === "ALL" && reviewFilter === "ALL" && notesFilter === "ALL" && !missingPrice;
+  const canDrag = !locked && !!perms.edit && sort === "number" && !q.trim() && status === "ALL" && Object.keys(filters).length === 0 && !missingPrice;
   function onDragEnd(e: DragEndEvent) {
     setDragging(false);
     if (!e.over || e.active.id === e.over.id) return;
@@ -245,11 +253,31 @@ export function LotsTable({
     return m;
   }, [lots]);
 
-  const reviewCounts = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const l of lots) m.set(l.review.status, (m.get(l.review.status) ?? 0) + 1);
-    return m;
-  }, [lots]);
+  /** what the filter window offers: the statuses, and the consignors / categories that really appear in this catalog */
+  const filterGroups = useMemo<FilterGroup[]>(() => {
+    const consignors = new Map<string, string>();
+    for (const l of lots) if (l.consignorId) consignors.set(l.consignorId, l.consignorName ?? l.consignorId);
+    const usedCategories = new Set(lots.flatMap((l) => l.categoryIds));
+    const cats = categories.filter((c) => usedCategories.has(c.id));
+    return [
+      { kind: "multi", key: "rev", label: "סקירת פרטים", section: "מצב הלוט", options: ITEM_REVIEW_STATUSES.map((v) => ({ value: v, label: REVIEW_FILTER_LABEL[v] })) },
+      { kind: "multi", key: "ai", label: "ניתוח AI", section: "מצב הלוט", options: AI_ANALYSIS_STATUSES.map((v) => ({ value: v, label: t.aiStatus[v] })) },
+      { kind: "multi", key: "comm", label: "מצב מסחרי", section: "מצב הלוט", options: COMMERCIAL_STATUSES.map((v) => ({ value: v, label: t.commercialStatus[v] })) },
+      { kind: "choice", key: "notes", label: "הערות לבדיקה", section: "מצב הלוט", options: [{ value: "open", label: "עם הערות פתוחות" }, { value: "none", label: "בלי הערות פתוחות" }] },
+      { kind: "choice", key: "price", label: "מחיר פתיחה", section: "מצב הלוט", options: [{ value: "with", label: "עם מחיר" }, { value: "without", label: "ללא מחיר" }] },
+      { kind: "choice", key: "kind", label: "סוג לוט", section: "מצב הלוט", options: [{ value: "single", label: "ספר אחד" }, { value: "combined", label: "לוט משולב" }] },
+      { kind: "choice", key: "hidden", label: "הסתרה בקטלוג", section: "מצב הלוט", options: [{ value: "yes", label: "מוסתר" }, { value: "no", label: "מוצג" }] },
+      { kind: "multi", key: "type", label: "סוג פריט", section: "נתוני ספר", options: ITEM_TYPES.filter((v) => v !== "UNKNOWN").map((v) => ({ value: v, label: t.itemType[v] })) },
+      ...(cats.length ? ([{ kind: "multi", key: "cats", label: "קטגוריה / מאפיין", section: "נתוני ספר", searchable: true, options: cats.map((c) => ({ value: c.id, label: c.label })) }] satisfies FilterGroup[]) : []),
+      { kind: "text", key: "author", label: "מחבר", section: "נתוני ספר", placeholder: "חלק מהשם" },
+      { kind: "text", key: "place", label: "מקום הדפסה", section: "נתוני ספר" },
+      { kind: "text", key: "year", label: "שנת הדפסה", section: "נתוני ספר", placeholder: "כפי שנרשמה, למשל תר״ח או 1848" },
+      ...(consignors.size > 1 ? ([{ kind: "multi", key: "consignors", label: "מפקיד", section: "נתונים נוספים", searchable: true, options: [...consignors].sort((a, b) => a[1].localeCompare(b[1], "he")).map(([id, name]) => ({ value: id, label: name })) }] satisfies FilterGroup[]) : []),
+      { kind: "choice", key: "photos", label: "תמונות", section: "נתונים נוספים", options: [{ value: "yes", label: "עם תמונות" }, { value: "no", label: "בלי תמונות" }] },
+      { kind: "flag", key: "noloc", label: "ללא מיקום במחסן", section: "נתונים נוספים" },
+      { kind: "range", key: "num", label: "טווח מספרי פריט", section: "נתונים נוספים", type: "number" },
+    ];
+  }, [lots, categories]);
 
   const allChecked = visible.length > 0 && visible.every((l) => selected.has(l.id));
   const toggle = (id: string) =>
@@ -450,18 +478,7 @@ export function LotsTable({
               })),
             ]}
           />
-          <Select value={reviewFilter} onChange={(e) => setReviewFilter(e.target.value as ReviewFilter)} className="w-full sm:w-44" aria-label="סינון לפי מצב בדיקת פרטים">
-            {(Object.keys(REVIEW_FILTER_LABEL) as ReviewFilter[]).map((k) => (
-              <option key={k} value={k}>
-                {k === "ALL" ? "בדיקת פרטים: הכול" : `${REVIEW_FILTER_LABEL[k]} (${reviewCounts.get(k) ?? 0})`}
-              </option>
-            ))}
-          </Select>
-          <Select value={notesFilter} onChange={(e) => setNotesFilter(e.target.value as "ALL" | "open" | "none")} className="w-full sm:w-44" aria-label="סינון לפי הערות לבדיקה">
-            <option value="ALL">הערות לבדיקה: הכול</option>
-            <option value="open">עם הערות פתוחות</option>
-            <option value="none">בלי הערות פתוחות</option>
-          </Select>
+          <ClientFilter groups={filterGroups} values={filters} onChange={setFilters} />
           <Select value={sort} onChange={(e) => setSort(e.target.value as Sort)} className="w-full sm:w-44" aria-label="מיון">
             <option value="number">לפי מספר פריט</option>
             <option value="review">לפי מצב בדיקת פרטים (דורשים טיפול קודם)</option>

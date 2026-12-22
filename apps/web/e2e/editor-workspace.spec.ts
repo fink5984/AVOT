@@ -57,9 +57,15 @@ test.describe("review notes: one list for the inventory and the catalog", () => 
     // the catalog table: compact badge + filter
     await page.goto(`/catalogs/${catalogId}`);
     await expect(page.getByTestId("open-notes-badge").first()).toContainText("2 הערות לבדיקה");
-    await page.getByLabel("סינון לפי הערות לבדיקה").selectOption("none");
+    const notesFilter = async (label: string) => {
+      await page.getByTestId("list-filter-button").click();
+      const dlg = page.getByRole("dialog", { name: "סינון" });
+      await dlg.getByRole("button", { name: label, exact: true }).click();
+      await dlg.getByTestId("filter-apply").click();
+    };
+    await notesFilter("בלי הערות פתוחות");
     await expect(page.getByTestId("open-notes-badge")).toHaveCount(0);
-    await page.getByLabel("סינון לפי הערות לבדיקה").selectOption("open");
+    await notesFilter("עם הערות פתוחות");
     await expect(page.getByTestId("open-notes-badge").filter({ visible: true }).first()).toBeVisible();
 
     // the inventory list: badge + filter

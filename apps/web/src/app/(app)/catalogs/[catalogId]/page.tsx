@@ -37,13 +37,14 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
   const locked = catalogIsPublic(catalog);
   // lot numbers always run 1..N: closes gaps left by earlier merges or deletions
   await healLotNumbers(catalogId).catch(() => undefined);
-  const [lots, otherCatalogs] = await Promise.all([
+  const [lots, otherCatalogs, categoryRows] = await Promise.all([
     listLots(user, catalogId),
     db.catalog.findMany({
       where: { organizationId: user.organizationId, id: { not: catalogId }, status: { not: "ARCHIVED" }, ...catalogScope(user) },
       select: { id: true, number: true, name: true, auctionHouse: { select: { name: true } } },
       orderBy: [{ auctionHouse: { sortOrder: "asc" } }, { updatedAt: "desc" }],
     }),
+    db.category.findMany({ where: { organizationId: user.organizationId, active: true }, orderBy: [{ kind: "asc" }, { sortOrder: "asc" }], select: { id: true, name: true, kind: true } }),
   ]);
 
   const rows: LotRow[] = lots.map((l) => ({
@@ -74,6 +75,8 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
     consignorName: l.consignorName,
     review: l.review,
     bibliography: l.bibliography,
+    itemTypes: l.itemTypes,
+    categoryIds: l.categoryIds,
   }));
   // the status line is computed only for a catalog that is linked to a sale
   const linked = canUser(user, "bidspirit.view") && (await db.externalSale.count({ where: { catalogId, unlinkedAt: null } })) > 0;
@@ -138,6 +141,7 @@ export default async function CatalogPage({ params, searchParams }: { params: Pr
         locked={locked}
         catalogLabel={`${catalog.number} · ${catalog.name}`}
         lots={rows}
+        categories={categoryRows.map((c) => ({ id: c.id, label: c.kind === "ATTRIBUTE" ? `מאפיין: ${c.name}` : c.name }))}
         initialStatus={status ?? "ALL"}
         otherCatalogs={otherCatalogs.map((c) => ({ id: c.id, number: c.number, name: c.name, house: c.auctionHouse.name }))}
         perms={{

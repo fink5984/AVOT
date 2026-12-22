@@ -71,7 +71,7 @@ export function ListResults({ children, className }: { children: React.ReactNode
 
 const DEBOUNCE_MS = 250;
 
-function chipsOf(groups: FilterGroup[], sp: URLSearchParams) {
+export function chipsOf(groups: FilterGroup[], sp: URLSearchParams) {
   const chips: { id: string; label: string; clear: Record<string, string | null> }[] = [];
   for (const g of groups) {
     if (g.kind === "multi") {
@@ -98,7 +98,18 @@ function chipsOf(groups: FilterGroup[], sp: URLSearchParams) {
   return chips;
 }
 
-const paramsOf = (g: FilterGroup) => (g.kind === "range" ? [`${g.key}From`, `${g.key}To`] : [g.key]);
+/** the groups of the filter window, by heading (in the order they were given) */
+export function sectionsOf(groups: FilterGroup[]) {
+  const out: { name: string; groups: FilterGroup[] }[] = [];
+  for (const g of groups) {
+    let s = out.find((x) => x.name === g.section);
+    if (!s) out.push((s = { name: g.section, groups: [] }));
+    s.groups.push(g);
+  }
+  return out;
+}
+
+export const paramsOf = (g: FilterGroup) => (g.kind === "range" ? [`${g.key}From`, `${g.key}To`] : [g.key]);
 
 export function ListControls({
   placeholder,
@@ -208,15 +219,7 @@ export function ListControls({
     go(Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v || null])));
   }
 
-  const sections = useMemo(() => {
-    const out: { name: string; groups: FilterGroup[] }[] = [];
-    for (const g of groups) {
-      let s = out.find((x) => x.name === g.section);
-      if (!s) out.push((s = { name: g.section, groups: [] }));
-      s.groups.push(g);
-    }
-    return out;
-  }, [groups]);
+  const sections = useMemo(() => sectionsOf(groups), [groups]);
 
   const sortValue = sp.get("sort") ?? sort?.defaultValue ?? "";
 
@@ -331,7 +334,7 @@ export function ListControls({
   );
 }
 
-function GroupEditor({ group: g, draft, setDraft }: { group: FilterGroup; draft: Record<string, string>; setDraft: React.Dispatch<React.SetStateAction<Record<string, string>>> }) {
+export function GroupEditor({ group: g, draft, setDraft }: { group: FilterGroup; draft: Record<string, string>; setDraft: React.Dispatch<React.SetStateAction<Record<string, string>>> }) {
   const [find, setFind] = useState("");
   const set = (k: string, v: string) => setDraft((d) => ({ ...d, [k]: v }));
 
