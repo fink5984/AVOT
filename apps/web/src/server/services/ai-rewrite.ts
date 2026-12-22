@@ -413,7 +413,7 @@ export async function applyRewriteProposal(user: UserPrincipal, runId: string) {
  * changed since is left as it is (and reported): an undo never overwrites a newer edit.
  */
 export async function undoRewrite(user: UserPrincipal, runId: string) {
-  const run = await db.inventoryAnalysis.findFirst({ where: { id: runId, organizationId: user.organizationId, kind: REWRITE_KIND } });
+  const run = await db.inventoryAnalysis.findFirst({ where: { id: runId, organizationId: user.organizationId, kind: { in: [REWRITE_KIND, "catalog_chat"] } } });
   if (!run) throw notFound("הפעולה");
   const appliedRec = run.applied as { fields?: Record<string, string> } | null;
   const snap = run.snapshot as { values?: Record<string, string | null>; textFormat?: Prisma.JsonValue | null } | null;

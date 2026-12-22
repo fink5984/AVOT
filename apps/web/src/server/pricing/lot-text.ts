@@ -23,7 +23,7 @@ export async function pricingTextOfLot(db: Pick<PrismaClient, "lot" | "inventory
   const single = books.length === 1 ? books[0]! : null;
   const headline = (single ? single.catalogHeadline : null) || lot.title;
   const description = (single ? single.catalogDescription : null) || lot.description || "";
-  const analyses = await Promise.all(books.slice(0, 5).map((b) => db.inventoryAnalysis.findFirst({ where: { inventoryItemId: b.id, status: "COMPLETED" }, orderBy: { createdAt: "desc" }, select: { outputs: true } })));
+  const analyses = await Promise.all(books.slice(0, 5).map((b) => db.inventoryAnalysis.findFirst({ where: { inventoryItemId: b.id, status: "COMPLETED", kind: "catalog_ai" }, orderBy: { createdAt: "desc" }, select: { outputs: true } })));
   const highlights = analyses.map((a) => (a?.outputs as { highlight?: { main?: string; reason?: string } } | null)?.highlight).filter(Boolean).map((h) => ({ main: h!.main, reason: h!.reason }));
   const hints = single
     ? { title: single.title, author: single.author, printPlace: single.printPlace, printYear: single.printYear, edition: single.edition }

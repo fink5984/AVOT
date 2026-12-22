@@ -22,6 +22,7 @@ import { EnglishText, LanguageSwitch, type TextLanguage } from "@/components/eng
 import { ITEM_FORMAT_FIELDS, hasFormatting, plainText, readTextFormat, segmentsFor, serializeItemFormat, type Segment } from "@/lib/rich-text";
 import type { AiState } from "@/server/services/ai-analysis";
 import { RunCompare } from "./run-compare";
+import { DescriptionChat } from "./description-chat";
 
 /*
  * "פרטי הפריט ובדיקה" on the book page: the AI-writable details, editable with autosave, next to the AI's evidence.
@@ -209,7 +210,6 @@ export function ItemReviewPanel({
   const [englishDirty, setEnglishDirty] = useState(false);
   const [showRuns, setShowRuns] = useState(false);
   const [showAllReview, setShowAllReview] = useState(false);
-  const [additions, setAdditions] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [compare, setCompare] = useState<{ a: string; b: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -420,33 +420,6 @@ export function ItemReviewPanel({
       const r = await api<{ reviewStatus: ItemReviewStatus }>(`/api/inventory/${itemId}/review`, { method: "POST", json: action === "start" ? { action } : { action, detailsVersion: version.current } });
       setReviewStatus(r.reviewStatus);
       toast.success(action === "start" ? "הבדיקה התחילה" : "פרטי הפריט אושרו");
-      router.refresh();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  /**
-   * "הוספת מידע ב-AI": saves pending edits first, then queues a job on the SERVER. The page may be closed: the server
-   * applies the result (or keeps it as a proposal if somebody edited meanwhile) and every user sees the same state.
-   */
-  async function rewrite() {
-    if (!additions.trim()) {
-      toast.warning("כתבו את המידע להוספה או את התיקון המבוקש");
-      return;
-    }
-    await flush();
-    if (Object.keys(dirty.current).length) {
-      toast.warning("יש שינויים שלא נשמרו. שמרו אותם לפני ההוספה.");
-      return;
-    }
-    setBusy("rewrite");
-    try {
-      await api(`/api/inventory/${itemId}/ai/rewrite`, { method: "POST", json: { additions, mode: "patch", requestKey: crypto.randomUUID() } });
-      setAdditions("");
-      toast.info("ההוספה נשלחה לעיבוד ברקע", { detail: "אפשר להמשיך לעבוד או לצאת מהדף. התוצאה תישמר בשרת ותופיע לכל המשתמשים." });
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -696,25 +669,32 @@ export function ItemReviewPanel({
   );
 
   const aiAdditions = canRewrite && canEdit && (
-    <div className="space-y-2.5 rounded-md border border-rule bg-stone-2/50 p-3">
-      <Field label="הוספת מידע או תיקון" hint="מה שבדקתם ולא מופיע בפרטים, או מה שצריך לתקן: ייחוס חתימה, מקור העותק, רקע, ממצא מיוחד, שנה או שם. ה-AI יוסיף או יתקן רק את זה, במקום המתאים, בלי לנסח מחדש שדות ופסקאות שלא ביקשתם לשנות, ויישמר את ההדגשות הקיימות. העיבוד רץ בשרת: אפשר לצאת מהדף, וההוספה חלה מיד בסיומה ואפשר לבטל אותה.">
-        {(p) => <Textarea {...p} rows={3} maxLength={4000} value={additions} onChange={(e) => setAdditions(e.target.value)} placeholder="למשל: החתימה בשער היא של רבי משה סופר. העותק מספריית בית המדרש בפרשבורג." />}
-      </Field>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" variant="primary" icon={<Sparkles />} loading={busy === "rewrite"} disabled={!!busy || busyAi} onClick={() => void rewrite()}>
-          הוספת המידע ב-AI
-        </Button>
-        {busyAi && <span className="text-[12px] text-ink-2">פעולת AI פעילה על הספר, אפשר להוסיף מידע בסיומה.</span>}
-        {lastRewrite?.undoable && !busyAi && (
-          <span className="text-[12px] text-ink-2">
-            ההוספה האחרונה הוחלה ({lastRewrite.fields.map((f) => LABEL[f as ReviewField] ?? f).join(", ")}
-            {lastRewrite.requestedBy ? ` · ${lastRewrite.requestedBy}` : ""})
-            <button type="button" className="ms-2 inline-flex min-h-8 items-center font-medium text-info underline disabled:opacity-50" disabled={!!busy} onClick={() => void undoRewrite(lastRewrite.id)}>
-              ביטול ההוספה
-            </button>
-          </span>
-        )}
-      </div>
+    <div className="space-y-2.5">
+      <DescriptionChat
+        itemId={itemId}
+        detailsVersion={serverVersion}
+        disabled={busyAi}
+        beforeSend={async () => {
+          await flush();
+          if (!Object.keys(dirty.current).length) return true;
+          toast.warning("יש שינויים שלא נשמרו. שמרו אותם לפני השליחה.");
+          return false;
+        }}
+        onApproved={async () => {
+          const newest = await loadNewest();
+          setValues({ ...newest, ...dirty.current });
+          router.refresh();
+        }}
+      />
+      {lastRewrite?.undoable && !busyAi && (
+        <p className="text-[12px] text-ink-2">
+          ההוספה האחרונה הוחלה ({lastRewrite.fields.map((f) => LABEL[f as ReviewField] ?? f).join(", ")}
+          {lastRewrite.requestedBy ? ` · ${lastRewrite.requestedBy}` : ""})
+          <button type="button" className="ms-2 inline-flex min-h-8 items-center font-medium text-info underline disabled:opacity-50" disabled={!!busy} onClick={() => void undoRewrite(lastRewrite.id)}>
+            ביטול ההוספה
+          </button>
+        </p>
+      )}
       {lastRewrite?.proposalPending && !busyAi && (
         <div className="rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-warn" role="alert" data-testid="rewrite-conflict">
           <p>

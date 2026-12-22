@@ -211,7 +211,8 @@ export async function getAiState(user: UserPrincipal, itemId: string) {
   } catch {
     available = false;
   }
-  const rewriteRuns = await db.inventoryAnalysis.findMany({ where: { inventoryItemId: itemId, kind: REWRITE_KIND }, orderBy: { createdAt: "desc" }, take: 10 });
+  // (a chat turn is here only once its draft was approved: that is what can be undone)
+  const rewriteRuns = await db.inventoryAnalysis.findMany({ where: { inventoryItemId: itemId, OR: [{ kind: REWRITE_KIND }, { kind: "catalog_chat", applied: { not: Prisma.DbNull } }] }, orderBy: { createdAt: "desc" }, take: 10 });
   const activeRun = item.aiStatus === "QUEUED" || item.aiStatus === "RUNNING" ? (item.aiRunId ? await db.inventoryAnalysis.findUnique({ where: { id: item.aiRunId } }) : null) : null;
   const rewriterIds = [...new Set([...rewriteRuns.map((r) => r.createdById), activeRun?.createdById].filter((x): x is string => !!x))].filter((x) => !names.has(x));
   if (rewriterIds.length) for (const u of await db.user.findMany({ where: { id: { in: rewriterIds }, organizationId: user.organizationId }, select: { id: true, name: true } })) names.set(u.id, u.name);

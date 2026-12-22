@@ -162,7 +162,7 @@ test.describe("the catalog lot page is the full editing environment", () => {
     // the live sections of the book page are here: the catalog content, the AI addition, the review state and the sources area
     await expect(page.getByLabel("כותרת קטלוגית")).toBeVisible();
     await expect(page.getByRole("textbox", { name: "תיאור קטלוגי" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "הוספת המידע ב-AI" })).toBeVisible();
+    await expect(page.getByTestId("description-chat")).toBeVisible();
     await expect(page.getByTestId("review-summary")).toBeVisible();
 
     // edit from the catalog (autosave) → the inventory shows it
