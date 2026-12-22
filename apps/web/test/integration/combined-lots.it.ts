@@ -13,7 +13,8 @@ import { createItem, updateItem } from "@/server/services/inventory";
 import { healLotNumbers, DIFFERENT_CONSIGNORS_MESSAGE, addBooksToLot, dissolveLot, lotCandidates, mergeLots, removeBookFromLot, reorderLotMembers } from "@/server/services/lot-members";
 import { listCombinedLotAssets, reorderLotGallery, setLotAssetHidden, setPrimary } from "@/server/services/assets";
 import { lotFulfilment, markPacked, markShipped, pickItemTx } from "@/server/services/picking";
-import { applyLotAiRun, discardLotAiRun, generateLotDescription, getLotAiState } from "@/server/services/lot-ai";
+import { addInfoToLot, applyLotAiRun, discardLotAiRun, generateLotDescription, getLotAiState } from "@/server/services/lot-ai";
+import { readTextFormat } from "@/lib/rich-text";
 import { runExportJob, lotsCsv } from "@/server/services/exports";
 import { removeLotsFromCatalog } from "@/server/services/deletion";
 import { recountItem } from "@/server/services/lot-counters";
@@ -48,6 +49,7 @@ const lotAnswer = (over: Record<string, unknown> = {}) => ({
   description: "אוסף של ספרים — עותקים שונים.\n\nספר ראשון: חידושי תורה. מצב טוב.\n\nספר שני: שו\"ת. כתמים.",
   sharedSignificance: { status: "none", note: null },
   mainFeature: { text: null, bookId: null, verified: false },
+  boldPhrases: [],
   unverifiedInfoUsed: true,
   warnings: ["אין מידע על מצב הספר השלישי"],
   ...over,
@@ -747,6 +749,104 @@ describe.skipIf(!hasDb)("combined lots (real database)", () => {
       expect(failed.costUsd).not.toBeNull(); // the paid-for calls are recorded
       expect((await db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } })).description).toBe(before.description);
       fake.answer = () => lotAnswer();
+    });
+
+    it("is written from the books' own descriptions (text, headline, what they stress) and the bold phrases it asks for are marked in the lot", async () => {
+      const { catalog, lots } = await setup(2);
+      await db.inventoryItem.update({
+        where: { id: lots[0]!.item.id },
+        data: { catalogHeadline: "כותרת-ספר-ראשון", catalogDescription: "חידושי תורה עם הקדשה בכתב יד.\n\nמצב טוב.", textFormat: { catalogDescription: [{ t: "חידושי תורה" }, { t: " עם הקדשה בכתב יד", b: true }, { t: ".\n\nמצב טוב." }] } },
+      });
+      await merge(catalog.id, lots);
+      await approveAll(lots);
+      fake.requests = [];
+      fake.answer = () => lotAnswer({ boldPhrases: ["חידושי תורה", "לא קיים בטקסט"] });
+      const run = await gen(lots[0]!.lot.id);
+      const req = fake.requests[0]!;
+      expect(req.userText).toContain("חידושי תורה עם הקדשה בכתב יד.");
+      expect(req.userText).toContain("כותרת-ספר-ראשון");
+      const blocks = JSON.parse(req.userText.split("```json")[1]!.split("```")[0]!) as { emphasis?: string[] }[];
+      expect(blocks[0]!.emphasis).toEqual(["עם הקדשה בכתב יד"]);
+      expect(blocks[1]!.emphasis).toBeUndefined();
+      expect(req.instructions).toContain("הנוסחים");
+      expect(req.instructions).toContain("boldPhrases");
+      const lot = await db.lot.findUniqueOrThrow({ where: { id: lots[0]!.lot.id } });
+      expect(lot.description).toBe(run.proposedDescription);
+      const segs = readTextFormat(lot.textFormat).description!;
+      expect(segs.filter((x) => x.b).map((x) => x.t)).toEqual(["חידושי תורה"]); // the phrase that is not in the text is dropped
+      expect(segs.map((x) => x.t).join("")).toBe(lot.description);
+    });
+
+    describe("הוספת מידע ב-AI", () => {
+      const lotWithText = async () => {
+        const { catalog, lots } = await setup(2);
+        await merge(catalog.id, lots);
+        await approveAll(lots);
+        const id = lots[0]!.lot.id;
+        await updateLot(ctx.editor, id, { title: "כותרת הלוט", description: "פתיחה לקבוצה.\n\nספר ראשון: חידושי תורה.\n\nספר שני: שו\"ת. כתמים.", textFormat: { description: [{ t: "פתיחה לקבוצה", b: true }, { t: ".\n\nספר ראשון: חידושי תורה.\n\nספר שני: שו\"ת. כתמים." }] } });
+        return { id, lots };
+      };
+      const ops = (list: unknown[]) => ({ ops: list });
+
+      it("adds the fact where it belongs, keeps the rest and its bold byte for byte, saves a version by AI, ends the approval and touches no book", async () => {
+        const { id, lots } = await lotWithText();
+        await setLotApproval(ctx.admin, id, { approve: true });
+        const bookRows = async () => ser(await db.inventoryItem.findMany({ where: { id: { in: lots.map((l) => l.item.id) } }, orderBy: { id: "asc" } }));
+        const before = await bookRows();
+        fake.requests = [];
+        fake.answer = () => ops([{ field: "catalogDescription", op: "add", target: null, anchor: "ספר ראשון: חידושי תורה.", content: "בשער חתימה של רבי משה סופר.", boldPhrases: ["חתימה של רבי משה סופר"], reason: null }]);
+        const r = await addInfoToLot(ctx.editor, id, { additions: "בשער הספר הראשון חתימה של רבי משה סופר" });
+        expect(r.changed).toBe(true);
+        expect(fake.requests).toHaveLength(1);
+        expect(fake.requests[0]!.userText).toContain("רבי משה סופר");
+        expect(fake.requests[0]!.userText).toContain('"bookId": "book-1"');
+        const lot = await db.lot.findUniqueOrThrow({ where: { id } });
+        expect(lot.title).toBe("כותרת הלוט");
+        expect(lot.description).toBe("פתיחה לקבוצה.\n\nספר ראשון: חידושי תורה.\n\nבשער חתימה של רבי משה סופר.\n\nספר שני: שו\"ת. כתמים.");
+        const segs = readTextFormat(lot.textFormat).description!;
+        expect(segs.map((x) => x.t).join("")).toBe(lot.description);
+        expect(segs.filter((x) => x.b).map((x) => x.t)).toEqual(["פתיחה לקבוצה", "חתימה של רבי משה סופר"]);
+        const v = await db.lotDescriptionVersion.findFirstOrThrow({ where: { lotId: id }, orderBy: { version: "desc" } });
+        expect(v.source).toBe("AI");
+        expect(v.description).toBe(lot.description);
+        expect(isLotTextApproved(lot)).toBe(false);
+        expect(await bookRows()).toBe(before);
+        expect((await db.auditLog.findFirstOrThrow({ where: { lotId: id, action: "lot.ai_info_added" } })).id).toBeTruthy();
+      });
+
+      it("a correction replaces only the named text; an operation that cannot be verified, or on a book's field, changes nothing and says so", async () => {
+        const { id } = await lotWithText();
+        fake.answer = () => ops([{ field: "catalogDescription", op: "replace", target: "כתמים", anchor: null, content: "כתמי רטיבות", boldPhrases: [], reason: null }]);
+        expect((await addInfoToLot(ctx.editor, id, { additions: "הכתמים הם כתמי רטיבות" })).changed).toBe(true);
+        expect((await db.lot.findUniqueOrThrow({ where: { id } })).description).toContain("שו\"ת. כתמי רטיבות.");
+        const keep = await db.lot.findUniqueOrThrow({ where: { id } });
+        fake.answer = () => ops([{ field: "catalogDescription", op: "replace", target: "טקסט שלא קיים", anchor: null, content: "x", boldPhrases: [], reason: null }, { field: "author", op: "add", target: null, anchor: null, content: "מחבר", boldPhrases: [], reason: null }]);
+        const none = await addInfoToLot(ctx.editor, id, { additions: "משהו" });
+        expect(none.changed).toBe(false);
+        expect(none.skipped.length).toBeGreaterThan(0);
+        const after = await db.lot.findUniqueOrThrow({ where: { id } });
+        expect([after.title, after.description, ser(after.textFormat)]).toEqual([keep.title, keep.description, ser(keep.textFormat)]);
+      });
+
+      it("is refused without a text, without an instruction, and after the text was changed while the model worked (nothing is written)", async () => {
+        const { catalog, lots } = await setup(2);
+        await merge(catalog.id, lots);
+        await expect(addInfoToLot(ctx.editor, lots[0]!.lot.id, { additions: "משהו" })).rejects.toThrow(/אין עדיין תיאור/);
+        const { id } = await lotWithText();
+        await expect(addInfoToLot(ctx.editor, id, { additions: "   " })).rejects.toThrow();
+        const orig = fake.generate.bind(fake);
+        fake.answer = () => ops([{ field: "catalogDescription", op: "add", target: null, anchor: "ספר ראשון: חידושי תורה.", content: "תוספת.", boldPhrases: [], reason: null }]);
+        fake.generate = async (req) => {
+          await updateLot(ctx.editor, id, { description: "מישהו אחר שמר טקסט חדש." });
+          return orig(req);
+        };
+        try {
+          await expect(addInfoToLot(ctx.editor, id, { additions: "משהו" })).rejects.toThrow(/השתנו בזמן/);
+        } finally {
+          fake.generate = orig;
+        }
+        expect((await db.lot.findUniqueOrThrow({ where: { id } })).description).toBe("מישהו אחר שמר טקסט חדש.");
+      });
     });
 
     it("only the settings decide the model: the request has no model or provider field", async () => {

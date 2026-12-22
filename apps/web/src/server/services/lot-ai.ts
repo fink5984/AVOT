@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Prisma, type LotAiRun } from "@prisma/client";
 import { db } from "../db";
@@ -18,8 +18,10 @@ import { estimateRequestTokens } from "../ai/run-context";
 import type { PipelineSettings } from "../ai/pipeline-settings";
 import { ProviderError, type ProviderRequest } from "../ai/providers/types";
 import { CODE_RULES } from "../ai/catalog-prompt";
-import { HEBREW_AGAIN } from "../ai/prompt-builder";
-import { InvalidAnswerError, isEnglishProse, parseAnswer } from "../ai/schema";
+import { HEBREW_AGAIN, HEBREW_ONLY, redactPersonal } from "../ai/prompt-builder";
+import { InvalidAnswerError, REWRITE_FIELDS, REWRITE_PATCH_JSON_SCHEMA, isEnglishProse, parseAnswer, rewritePatchZ, type RewritePatch } from "../ai/schema";
+import { applyOps, type FieldValues } from "../ai/patch";
+import { ITEM_FORMAT_FIELDS, LOT_FORMAT_FIELDS, addBoldPhrases, boldSegments, carryFormat, formatToStore, plainText, readTextFormat } from "@/lib/rich-text";
 import { computeCost, type UsageTotals } from "../ai/pricing";
 import { cleanAiText } from "../ai/text";
 import { LOT_AI_JSON_SCHEMA, LOT_AI_MAX_LENGTH, LOT_PROMPT, LOT_PROMPT_VERSION, buildLotUserText, lotAiResultZ, type LotAiResult, type LotBookInput } from "../ai/lot-prompt";
@@ -45,6 +47,13 @@ async function loadLot(user: UserPrincipal, lotId: string) {
   if (!lot) throw notFound("הפריט");
   assertHouse(user, lot.catalog.auctionHouseId);
   return lot;
+}
+
+/** The phrases that are bold in a book's own description (what its writer chose to stress). */
+function boldPhrasesOf(description: string | null, textFormat: unknown): string[] {
+  const segs = readTextFormat(textFormat, ITEM_FORMAT_FIELDS).catalogDescription;
+  if (!description || !segs || plainText(segs) !== description) return [];
+  return segs.filter((x) => x.b && x.t.trim().length >= 3).map((x) => x.t.trim()).slice(0, 12);
 }
 
 /** The structured input for each book of the lot, in the lot's order (read only). */
@@ -77,6 +86,7 @@ export async function buildLotInput(lotId: string) {
       conditionNotes: i.conditionNotes,
       existingHeadline: i.catalogHeadline,
       existingDescription: i.catalogDescription,
+      emphasis: boldPhrasesOf(i.catalogDescription, i.textFormat),
       findings: (latest?.findings ?? []).map((f) => ({ kind: f.kind, transcription: f.transcription ?? null, reading: f.reading, attribution: f.attribution ?? null, significance: f.significance ?? null })),
       photographerNotes: i.photographerNotes,
     });
@@ -172,7 +182,7 @@ interface Quota {
   runId: string;
 }
 
-async function ask(t: Totals, provider: ReturnType<typeof providerForRun>, req: ProviderRequest, quota: Quota): Promise<LotAiResult> {
+async function ask<T>(t: Totals, provider: ReturnType<typeof providerForRun>, req: ProviderRequest, quota: Quota, validator: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<T> {
   let invalidRepeats = 0;
   for (let attempt = 1; ; attempt++) {
     const started = Date.now();
@@ -200,7 +210,7 @@ async function ask(t: Totals, provider: ReturnType<typeof providerForRun>, req: 
         t.totals.extraReasoningTokens += res.usage.extraReasoningTokens;
         t.reasoning += res.usage.reasoningTokens;
       } else t.reported = false;
-      const parsed = parseAnswer(res.text, lotAiResultZ);
+      const parsed = parseAnswer(res.text, validator);
       rec.ok = true;
       return parsed;
     } catch (err) {
@@ -293,9 +303,9 @@ export async function generateLotDescription(user: UserPrincipal, lotId: string)
   try {
     const sp = providerForRun(settings.cfg);
     const quota: Quota = { organizationId: user.organizationId, limitKey: limitKeyOf(provider.provider, provider.model, provider.apiKey), limits: settings.pipeline.limits, runId: run.id };
-    let result = await ask(t, sp, req, quota);
+    let result = await ask(t, sp, req, quota, lotAiResultZ);
     const englishy = (r: LotAiResult) => [r.title, r.description, r.shortDescription, ...r.warnings, r.sharedSignificance.note].some((x) => isEnglishProse(x));
-    if (englishy(result)) result = await ask(t, sp, { ...req, userText: userText + HEBREW_AGAIN }, quota);
+    if (englishy(result)) result = await ask(t, sp, { ...req, userText: userText + HEBREW_AGAIN }, quota, lotAiResultZ);
     const title = cleanAiText(result.title, LOT_AI_MAX_LENGTH.title);
     const description = cleanAiText(result.description, LOT_AI_MAX_LENGTH.description);
     if (!title || !description) throw new InvalidAnswerError("תשובת המודל חסרה כותרת או תיאור");
@@ -362,8 +372,10 @@ export async function applyLotAiRun(user: UserPrincipal, runId: string, raw: z.i
     const title = input.title ? cleanAiText(input.title, LOT_AI_MAX_LENGTH.title)! : (r.proposedTitle ?? lot.title);
     const shortDescription = input.shortDescription === undefined ? r.proposedShortDescription : cleanAiText(input.shortDescription, LOT_AI_MAX_LENGTH.shortDescription);
     const description = input.description ? cleanAiText(input.description, LOT_AI_MAX_LENGTH.description)! : r.proposedDescription;
-    // the new text replaces the old one, so the old text's bold / underline / colour goes with it
-    const u = await tx.lot.update({ where: { id: lot.id }, data: { title, shortDescription, description, textFormat: Prisma.DbNull, descriptionNeedsUpdate: false, aiDescriptionRunId: r.id } });
+    // the new text replaces the old one, so the old text's bold / underline / colour goes with it; the model's bold phrases are located in the EXACT text saved (never by offsets)
+    const phrases = (r.result as { boldPhrases?: string[] } | null)?.boldPhrases ?? [];
+    const bold = description ? formatToStore(boldSegments(description, phrases).segments, description) : undefined;
+    const u = await tx.lot.update({ where: { id: lot.id }, data: { title, shortDescription, description, textFormat: bold ? asJson({ description: bold }) : Prisma.DbNull, descriptionNeedsUpdate: false, aiDescriptionRunId: r.id } });
     const last = await tx.lotDescriptionVersion.aggregate({ where: { lotId: lot.id }, _max: { version: true } });
     const version = (last._max.version ?? 0) + 1;
     const edited = (input.title && input.title !== r.proposedTitle) || (input.description && input.description !== r.proposedDescription);
@@ -389,6 +401,124 @@ export async function dismissNeedsUpdate(user: UserPrincipal, lotId: string) {
   await loadLot(user, lotId);
   await db.lot.update({ where: { id: lotId }, data: { descriptionNeedsUpdate: false } });
   await audit(user, { action: "lot.description_confirmed", entityType: "lot", entityId: lotId, lotId });
+}
+
+/* ───────────────────────── "הוספת מידע" to the shared text ───────────────────────── */
+
+export const lotAdditionSchema = z.object({
+  /** facts the reviewer adds or a correction (a signature one book carries, a changed year, a defect) */
+  additions: z.string().trim().min(1, "יש לכתוב את המידע להוספה או את התיקון המבוקש").max(4000),
+});
+
+/**
+ * "הוספת מידע ב-AI" for the shared text of a combined lot, as it is for a book: the model returns a few MINIMAL operations
+ * (add / replace / delete) on the SAVED headline and description, the server applies them, so everything else stays
+ * byte-identical and the bold / underline / colour of untouched text is carried over. Saved as a new LotDescriptionVersion
+ * (source AI); a saved change ends an earlier approval. Nothing is written to a book. If somebody saves the lot's text
+ * (or its books change) while the model works, nothing is written.
+ */
+export async function addInfoToLot(user: UserPrincipal, lotId: string, raw: z.input<typeof lotAdditionSchema>) {
+  const { additions } = lotAdditionSchema.parse(raw);
+  const lot = await loadLot(user, lotId);
+  if (lot.mergedIntoLotId) throw new AppError("CONFLICT", "הפריט אוחד ללוט אחר");
+  if (lot.assignmentStatus !== "ACTIVE") throw new AppError("CONFLICT", "השיוך הסתיים - לא ניתן לשנות את תיאור הלוט");
+  await assertLotCatalogEditable(user, lotId);
+  if (!lot.description?.trim()) throw new AppError("CONFLICT", "אין עדיין תיאור ללוט. צרו תיאור משותף ב-AI, או כתבו אחד, ואז הוסיפו מידע.");
+  const settings = await getAiSettings(user.organizationId);
+  const provider = activeProvider(settings.cfg);
+  const startedAt = new Date();
+  const { books } = await buildLotInput(lotId);
+
+  const current = Object.fromEntries(REWRITE_FIELDS.map((f) => [f, null])) as FieldValues;
+  current.catalogHeadline = lot.title;
+  current.catalogDescription = lot.description;
+  const fence = "```";
+  const userText = [
+    "# זה לוט משולב: כמה ספרים שנמכרים יחד. הכותרת והתיאור הם של הלוט כולו (catalogHeadline הוא כותרת הלוט)",
+    "התיאור מפרט את הספרים בסדר הלוט, כל ספר בפסקה משלו. תוספת על ספר מסוים נכנסת לפסקה של אותו ספר (anchor מתוך הפסקה הזו); תוספת על הקבוצה כולה נכנסת בפסקת הפתיחה.",
+    "הרשימה הבאה היא הקשר בלבד, כדי לזהות על איזה ספר מדברת ההוראה. אין לשנות אותה.",
+    `${fence}json`,
+    JSON.stringify(books.map((b) => ({ bookId: b.bookId, title: b.title, author: b.author, printYear: b.printYear })), null, 2),
+    fence,
+    "",
+    "# שדות הלוט כרגע (null = ריק)",
+    `${fence}json`,
+    JSON.stringify({ catalogHeadline: current.catalogHeadline, catalogDescription: current.catalogDescription }, null, 2),
+    fence,
+    "",
+    "# ההוראה של הבודק (מידע להוספה או תיקון)",
+    `"""\n${redactPersonal(additions)}\n"""`,
+    "",
+    "החזר פעולות רק על השדות catalogHeadline ו-catalogDescription.",
+    HEBREW_ONLY,
+  ].join("\n");
+
+  const instructions = [settings.rewritePrompt.trim(), CODE_RULES].join("\n\n");
+  const promptHash = createHash("sha256").update(instructions).digest("hex").slice(0, 12);
+  const lib = settings.lib;
+  const req: ProviderRequest = {
+    instructions: lib.block ? `${instructions}\n\n${lib.block}` : instructions,
+    cacheKey: `avot-lot-add-${promptHash}-${lib.hash}`,
+    userText,
+    images: [],
+    schemaName: "catalog_patch",
+    schema: REWRITE_PATCH_JSON_SCHEMA as unknown as Record<string, unknown>,
+    maxOutputTokens: 12_000,
+    timeoutMs: settings.cfg.BOOK_AI_TIMEOUT_SECONDS * 1000,
+  };
+  const t = new Totals();
+  const sp = providerForRun(settings.cfg);
+  const quota: Quota = { organizationId: user.organizationId, limitKey: limitKeyOf(provider.provider, provider.model, provider.apiKey), limits: settings.pipeline.limits, runId: randomUUID() };
+  let r: RewritePatch;
+  try {
+    r = await ask(t, sp, req, quota, rewritePatchZ);
+    if (r.ops.some((o) => isEnglishProse(o.content))) r = await ask(t, sp, { ...req, userText: userText + HEBREW_AGAIN }, quota, rewritePatchZ);
+  } catch (err) {
+    const message = err instanceof AppError || err instanceof ProviderError || err instanceof InvalidAnswerError ? err.message : "שגיאה פנימית בהוספת המידע";
+    log.warn("lot ai addition failed", { lotId, err });
+    throw new AppError("CONFLICT", `הוספת המידע נכשלה: ${message}`);
+  }
+
+  // only the lot's two texts exist here: an operation on any other field is not applied
+  const ops = r.ops.filter((o) => o.field === "catalogHeadline" || o.field === "catalogDescription");
+  const outcome = applyOps(current, ops);
+  const newTitle = outcome.fields.catalogHeadline;
+  const newDescription = outcome.fields.catalogDescription;
+  const costUsd = computeCost(provider.model, t.totals.inputTokens + t.totals.outputTokens > 0 ? t.totals : null, { usageReported: t.reported }).costUsd;
+  const skipped = outcome.skipped.map((x) => x.reason);
+  if (!newTitle && !newDescription) {
+    await audit(user, { action: "lot.ai_info_no_change", entityType: "lot", entityId: lotId, lotId, data: asJson({ provider: provider.provider, model: provider.model, skipped: skipped.length, costUsd }) });
+    return { changed: false as const, version: null, skipped };
+  }
+
+  const version = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Lot" WHERE id = ${lotId}::uuid FOR UPDATE`;
+    const now = await tx.lot.findUniqueOrThrow({ where: { id: lotId } });
+    if (now.title !== lot.title || now.description !== lot.description || now.compositionVersion !== lot.compositionVersion || now.assignmentStatus !== "ACTIVE") {
+      throw new AppError("CONFLICT", "הטקסט או ההרכב של הלוט השתנו בזמן שה-AI עבד, ולכן לא נשמר דבר. הוסיפו את המידע שוב.");
+    }
+    let format: ReturnType<typeof asJson> | typeof Prisma.DbNull | undefined;
+    if (newDescription !== undefined) {
+      // the formatting of untouched text is carried over; a new important fact may be bold
+      let segs = carryFormat(lot.description ?? "", readTextFormat(lot.textFormat, LOT_FORMAT_FIELDS).description, newDescription);
+      for (const o of ops) {
+        if (o.field !== "catalogDescription" || !o.content || !o.boldPhrases?.length) continue;
+        const content = o.content.trim();
+        const at = newDescription.indexOf(content);
+        if (at < 0) continue;
+        segs = addBoldPhrases(newDescription, segs, o.boldPhrases.filter((p) => content.includes(p)), [at, at + content.length]);
+      }
+      const store = formatToStore(segs, newDescription);
+      format = store ? asJson({ description: store }) : Prisma.DbNull;
+    }
+    const u = await tx.lot.update({ where: { id: lotId }, data: { ...(newTitle ? { title: newTitle } : {}), ...(newDescription !== undefined ? { description: newDescription } : {}), ...(format !== undefined ? { textFormat: format } : {}) } });
+    const last = await tx.lotDescriptionVersion.aggregate({ where: { lotId }, _max: { version: true } });
+    const next = (last._max.version ?? 0) + 1;
+    await tx.lotDescriptionVersion.create({ data: { lotId, version: next, title: u.title, shortDescription: u.shortDescription, description: u.description, source: "AI", createdById: user.userId } });
+    await audit(user, { action: "lot.ai_info_added", entityType: "lot", entityId: lotId, lotId, data: asJson({ version: next, fields: [...(newTitle ? ["title"] : []), ...(newDescription !== undefined ? ["description"] : [])], skipped: skipped.length, provider: provider.provider, model: provider.model, costUsd, ms: Date.now() - startedAt.getTime(), instruction: additions.slice(0, 500) }) }, tx);
+    return next;
+  });
+  return { changed: true as const, version, skipped };
 }
 
 

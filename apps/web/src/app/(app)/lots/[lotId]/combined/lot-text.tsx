@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, History, RotateCcw, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, Input } from "@/components/ui/field";
+import { Field, Input, Textarea } from "@/components/ui/field";
 import { Panel } from "@/components/ui/misc";
 import { RichTextEditor } from "@/components/ui/rich-text";
 import { useToast } from "@/components/ui/toast";
@@ -77,7 +77,8 @@ export function LotTextPanel({
   const saved = { title, description: description ?? "", segs: JSON.stringify(mergeSegments(savedSegs)) };
   const [titleV, setTitleV] = useState(saved.title);
   const [desc, setDesc] = useState<Segment[]>(savedSegs);
-  const [busy, setBusy] = useState<"save" | "approve" | "ai" | "dismiss" | null>(null);
+  const [busy, setBusy] = useState<"save" | "approve" | "ai" | "dismiss" | "add" | null>(null);
+  const [additions, setAdditions] = useState("");
   const [ai, setAi] = useState<AiState | null>(null);
   const [language, setLanguage] = useState<TextLanguage>("he");
   const [englishDirty, setEnglishDirty] = useState(false);
@@ -135,6 +136,23 @@ export function LotTextPanel({
     } catch (err) {
       toast.error(errorMessage(err));
       await loadAi().catch(() => undefined);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** "הוספת מידע ב-AI": a few minimal edits of the SAVED text (so unsaved typing must be saved first) */
+  async function addInfo() {
+    setBusy("add");
+    try {
+      const r = await api<{ changed: boolean; skipped: string[] }>(`/api/lots/${lotId}/ai/additions`, { method: "POST", json: { additions } });
+      if (r.changed) {
+        toast.success("המידע נוסף לפרטי הלוט", { detail: "בדקו ואשרו. הנוסח הקודם נשמר בהיסטוריה." });
+        setAdditions("");
+      } else toast.error("ה-AI לא מצא מה לשנות בטקסט", { detail: r.skipped.length ? r.skipped.join("; ") : undefined });
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
     } finally {
       setBusy(null);
     }
@@ -242,6 +260,19 @@ export function LotTextPanel({
         </Field>
         <p className="text-[12px] text-muted">אפשר לסמן מילים ולהדגיש אותן, להוסיף קו תחתון וצבע, כמו בפריט רגיל.</p>
         </div>
+        {canGenerate && language === "he" && !!description?.trim() && (
+          <div className="space-y-2.5 rounded-md border border-rule bg-stone-2/50 p-3" data-testid="lot-add-info">
+            <Field label="הוספת מידע או תיקון" hint="מה שבדקתם ולא מופיע בתיאור, או מה שצריך לתקן: חתימה או הקדשה באחד הספרים, מקור הקבוצה, רקע, שנה או שם. אפשר לציין על איזה ספר מדובר. ה-AI יוסיף או יתקן רק את זה, בפסקה המתאימה, בלי לנסח מחדש את שאר הטקסט, וישמור את ההדגשות הקיימות. הנוסח הקודם נשמר בהיסטוריה.">
+              {(p) => <Textarea {...p} rows={3} maxLength={4000} value={additions} onChange={(e) => setAdditions(e.target.value)} placeholder="למשל: בשער הספר השני חתימה של רבי משה סופר. כל הספרים מספריית בית המדרש בפרשבורג." />}
+            </Field>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" variant="primary" icon={<Sparkles />} loading={busy === "add"} disabled={!!busy || dirty || !additions.trim() || (!!ai && !ai.available)} onClick={addInfo}>
+                הוספת המידע ב-AI
+              </Button>
+              {dirty && <span className="text-[12px] text-warn">יש לשמור את השינויים בפרטי הלוט לפני הוספת מידע.</span>}
+            </div>
+          </div>
+        )}
         {dirty && canEdit && (
           <div className="flex gap-2">
             <Button variant="primary" loading={busy === "save"} disabled={!!busy || !titleV.trim()} onClick={save}>

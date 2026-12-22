@@ -73,10 +73,18 @@ test.describe("combined lots", () => {
 
     // manual shared description
     const text = page.getByTestId("lot-text");
+    await expect(page.getByTestId("lot-add-info")).toHaveCount(0); // no text yet: nothing to add to
     await text.getByLabel("תיאור קטלוגי").fill("שלושה ספרים מאוסף אחד.");
     await text.getByRole("button", { name: "שמירה" }).click();
     await expect(page.getByText("פרטי הלוט נשמרו")).toBeVisible();
     await expect(page.getByText("שלושה ספרים מאוסף אחד.").first()).toBeVisible();
+    // "הוספת מידע ב-AI" as in an ordinary book: shown once the lot has a text, off until something is written
+    const addInfo = page.getByTestId("lot-add-info");
+    await expect(addInfo.getByText("הוספת מידע או תיקון")).toBeVisible();
+    await expect(addInfo.getByRole("button", { name: "הוספת המידע ב-AI" })).toBeDisabled();
+    await addInfo.getByLabel("הוספת מידע או תיקון").fill("בשער הספר הראשון חתימה.");
+    await expect(addInfo.getByRole("button", { name: "הוספת המידע ב-AI" })).toBeEnabled();
+    await addInfo.getByLabel("הוספת מידע או תיקון").fill("");
 
     // remove one book: back to its own lot, the description is flagged as needing an update
     await page.getByRole("button", { name: /הסרת ספר ג של אנה מהלוט/ }).click();
