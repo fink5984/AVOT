@@ -225,6 +225,20 @@ export function onlyHiddenChanged(row: Pick<ExternalLot, "externalId" | "hiddenA
   return payloadHash({ ...was, fields: { ...was.fields, isHidden: hidden } }) === payloadHash(payload);
 }
 
+/**
+ * A lot that is on the platform but held back (its approval was withdrawn, a cover is being made...) still has to follow
+ * AVOT's numbering: kept at its old number it holds what its neighbours need, and their moves are refused. Only its number
+ * goes: what was last sent, under the new number; its text waits for the approval as before. Not when the hold is about
+ * the number or the lot's place in the catalog.
+ */
+export function numberMoveOf(row: Pick<ExternalLot, "externalId" | "hiddenAt" | "syncedSnapshot"> | undefined, payload: LotPayload, issues: Pick<Issue, "type" | "blocking">[]): LotPayload | null {
+  const was = row?.syncedSnapshot as LotPayload | null | undefined;
+  const to = payload.fields.itemIndex;
+  if (!row?.externalId || row.hiddenAt || !was || !to || was.fields.itemIndex === to) return null;
+  if (issues.some((i) => i.blocking && (i.type === "NUMBER" || i.type === "ASSIGNMENT"))) return null;
+  return { ...was, fields: { ...was.fields, itemIndex: to } };
+}
+
 /** `auto` = the server's own run: only these lots (ready ones) plus the items to hide, whatever the rest of the catalog is */
 export async function queueRun(target: RunTarget, input: z.infer<typeof startSchema>, approvals: Approvals, auto?: { lotIds: string[]; hide: ExternalLot[] }): Promise<StartResult & { kind: string }> {
   const { organizationId, catalog, connection, link } = target;
@@ -285,6 +299,14 @@ export async function queueRun(target: RunTarget, input: z.infer<typeof startSch
   }
   const blocked = new Set(issues.map((i) => i.lotId));
   for (const l of chosen) if (onlyHiddenChanged(rowOf.get(l.source.lotId), l.payload)) blocked.delete(l.source.lotId);
+  // a held lot that is already up still moves to its new number (only that goes)
+  chosen = chosen.map((l) => {
+    if (!blocked.has(l.source.lotId)) return l;
+    const moved = numberMoveOf(rowOf.get(l.source.lotId), l.payload, issues.filter((i) => i.lotId === l.source.lotId));
+    if (!moved) return l;
+    blocked.delete(l.source.lotId);
+    return { ...l, payload: moved, hash: payloadHash(moved) };
+  });
   chosen = chosen.filter((l) => !blocked.has(l.source.lotId));
   const hide = auto?.hide ?? [];
   const kind = auto ? "AUTO" : wholeCatalog ? "INITIAL" : input.kind;

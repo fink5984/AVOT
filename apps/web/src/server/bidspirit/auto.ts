@@ -15,7 +15,7 @@ import { payloadHash, type LotPayload } from "./mapper";
 import { PlatformError } from "./platform";
 import { evaluate, storageIssues } from "./readiness";
 import { catalogContext } from "./sales";
-import { ACTIVE_RUN, currentLots, type CurrentLot, goneLots, isPending, LIGHT_ROW, onlyHiddenChanged, queueRun, sentFactsOf, waitingForCombined } from "./sync";
+import { ACTIVE_RUN, currentLots, type CurrentLot, goneLots, isPending, LIGHT_ROW, numberMoveOf, onlyHiddenChanged, queueRun, sentFactsOf, waitingForCombined } from "./sync";
 
 /*
  * Automatic synchronization. The server looks at every catalog that has it switched on and starts an ordinary run for
@@ -41,6 +41,9 @@ const MAX_FAILURES = 3;
 const heldBack = new Map<string, number>();
 
 type Sale = ExternalSale & { connection: PlatformConnection; catalog: Catalog };
+
+/** the lot is on the platform under another number than AVOT's now (read without the large columns) */
+const movesOn = (row: Pick<ExternalLot, "externalId" | "hiddenAt" | "externalIndex"> | undefined, lotNumber: number) => !!row?.externalId && !row.hiddenAt && !!row.externalIndex && row.externalIndex !== String(lotNumber);
 
 const STOPPED_CONNECTION: Record<string, string> = {
   AUTH_FAILED: "ההתחברות לביטספיריט נכשלה. יש לבדוק את החיבור בהגדרות.",
@@ -138,13 +141,30 @@ export async function autoSyncSale(sale: Sale, { full = false }: { full?: boolea
     const { lots } = await lightLots(connection, sale, sale.organizationId, catalog.id);
     numbers = lots.map((l) => ({ source: { lotId: l.lotId, lotNumber: l.lotNumber } })) as unknown as CurrentLot[];
     // a lot that waits for a person (and hides nothing) is not read again to find that it still waits
-    const due = lots.filter((l) => isPending(rowOf.get(l.lotId), l.hash) && (l.hides || !l.issues.some((i) => i.blocking))).map((l) => l.lotId);
+    // (a held lot whose number changed is read too: it still has to move, so that it does not hold a number its neighbours need)
+    const due = lots.filter((l) => isPending(rowOf.get(l.lotId), l.hash) && (l.hides || !l.issues.some((i) => i.blocking) || movesOn(rowOf.get(l.lotId), l.lotNumber))).map((l) => l.lotId);
     all = due.length ? await read(due) : [];
   }
   const pending = all.filter((l) => isPending(rowOf.get(l.source.lotId), l.hash));
-  const blocked = new Set((await evaluate(pending, numbers, { publishedCover: (await sentFactsOf(sale.id)).cover })).filter((i) => i.blocking).map((i) => i.lotId));
+  const blocking = (await evaluate(pending, numbers, { publishedCover: (await sentFactsOf(sale.id)).cover })).filter((i) => i.blocking);
+  const blocked = new Set(blocking.map((i) => i.lotId));
   // the files are looked up only for lots that would otherwise go: a catalog being prepared has hundreds of pictures
-  for (const i of await storageIssues(pending.filter((l) => !blocked.has(l.source.lotId)))) blocked.add(i.lotId);
+  for (const i of await storageIssues(pending.filter((l) => !blocked.has(l.source.lotId)))) {
+    blocked.add(i.lotId);
+    blocking.push(i);
+  }
+  // a held lot that is already up still moves to its new number: only the number goes, its text waits as before
+  const movedHash = new Map<string, string>();
+  const held = pending.filter((l) => blocked.has(l.source.lotId) && movesOn(rowOf.get(l.source.lotId), l.source.lotNumber));
+  if (held.length) {
+    const sent = await db.externalLot.findMany({ where: { saleId: sale.id, lotId: { in: held.map((l) => l.source.lotId) } }, select: { lotId: true, externalId: true, hiddenAt: true, syncedSnapshot: true } });
+    for (const l of held) {
+      const moved = numberMoveOf(sent.find((r) => r.lotId === l.source.lotId), l.payload, blocking.filter((i) => i.lotId === l.source.lotId));
+      if (!moved) continue;
+      blocked.delete(l.source.lotId);
+      movedHash.set(l.source.lotId, payloadHash(moved));
+    }
+  }
   // hiding goes by itself even when the lot is held back for something else
   const hidden = pending.filter((l) => blocked.has(l.source.lotId) && l.payload.fields.isHidden !== undefined);
   if (hidden.length) {
@@ -154,7 +174,7 @@ export async function autoSyncSale(sale: Sale, { full = false }: { full?: boolea
   const ready: string[] = [];
   for (const l of pending) {
     const row = rowOf.get(l.source.lotId);
-    if (!blocked.has(l.source.lotId) && !(row && (await failedTooOften(row, l.hash)))) ready.push(l.source.lotId);
+    if (!blocked.has(l.source.lotId) && !(row && (await failedTooOften(row, movedHash.get(l.source.lotId) ?? l.hash)))) ready.push(l.source.lotId);
   }
   const gone = await goneLots(sale.id, catalog.id, rows);
   // what was combined into a lot that cannot go up yet stays as it is until it can

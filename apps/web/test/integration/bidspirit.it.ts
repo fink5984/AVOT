@@ -963,6 +963,28 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteLot(s, 4).startPrice).toBe("555");
   });
 
+  it("a lot whose approval was withdrawn still moves to its new number (only the number goes, never the unapproved text), so it never holds a number its neighbours need", async () => {
+    const s = await automatic("bs-held-move", 4);
+    await auto(s.catalog.id);
+    const wasText = String(remoteLot(s, 2).mainLangDesc);
+    // book 2 is back in review with new text; then the first lot is dragged to the end: every number shifts, book 2's too
+    await updateLot(s.org.admin, s.lots[1]!.lotId, { description: "טקסט חדש שלא אושר" });
+    await db.inventoryItem.update({ where: { id: s.lots[1]!.itemId }, data: { reviewStatus: "IN_REVIEW" } });
+    await moveLotInCatalog(s.org.admin, s.catalog.id, s.lots[0]!.lotId, 4, 1);
+    const run = (await auto(s.catalog.id))!;
+    expect(run.status).toBe("SUCCEEDED");
+    // every number is held by one item and the order is AVOT's; the held lot sits at its new number
+    expect(shown(s).map(([n, name]) => `${n}:${name}`)).toEqual(["1:כותרת: ספר 2", "2:כותרת: ספר 3", "3:כותרת: ספר 4", "4:כותרת: ספר 1"]);
+    // ...and still carries the last approved text
+    expect(String(remoteLot(s, 1).mainLangDesc)).toBe(wasText);
+    // it is still waiting for its approval: nothing more goes, and nothing keeps trying
+    expect(await auto(s.catalog.id)).toBeNull();
+    // approving it sends its text
+    await db.inventoryItem.update({ where: { id: s.lots[1]!.itemId }, data: { reviewStatus: "APPROVED" } });
+    expect((await auto(s.catalog.id))!.status).toBe("SUCCEEDED");
+    expect(String(remoteLot(s, 1).mainLangDesc)).toContain("טקסט חדש שלא אושר");
+  });
+
   it("after one lot is edited the automatic look reads that lot alone, not the catalog", async () => {
     const s = await automatic("bs-narrow", 4);
     await auto(s.catalog.id);
