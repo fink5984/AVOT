@@ -569,16 +569,23 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
   await db.syncRunItem.updateMany({ where: { runId, status: "RUNNING" }, data: { status: "PENDING" } });
   await renumber(run, platform, listLots);
   await settleRenumbered(run, listLots);
+  let placement: Placement | undefined;
   for (;;) {
     const state = await db.syncRun.findUniqueOrThrow({ where: { id: runId }, select: { cancelRequestedAt: true, status: true } });
     if (state.status !== "RUNNING") return;
     if (state.cancelRequestedAt) return closeRun(runId, "CANCELLED");
     if (!(await alive())) throw new LeaseLost();
-    const item = await db.syncRunItem.findFirst({ where: { runId, status: "PENDING", OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] }, orderBy: { lotNumber: "asc" } });
-    if (!item) break;
+    const due = await db.syncRunItem.findMany({ where: { runId, status: "PENDING", OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] }, orderBy: { lotNumber: "asc" }, select: { id: true, lotNumber: true, externalLotId: true, action: true } });
+    if (!due.length) break;
+    // the lot whose number is free goes first, and the number it leaves frees the next: lots that moved around in one go
+    // then each find their number empty (a number that is still held is refused by the platform)
+    placement ??= await Placement.read(run.id, listLots);
+    const next = placement.pick(due) ?? due[0]!;
+    const item = await db.syncRunItem.findUniqueOrThrow({ where: { id: next.id } });
     await db.syncRunItem.update({ where: { id: item.id }, data: { status: "RUNNING" } });
     try {
       await syncItem(run, item, platform, listLots);
+      await placement.settle(item);
     } catch (err) {
       if (err instanceof PlatformError && needsPerson(err)) {
         await db.syncRunItem.update({ where: { id: item.id }, data: { status: "PENDING", error: err.message, errorKind: "auth" } });
@@ -615,6 +622,56 @@ export async function processRun(runId: string, alive: () => Promise<boolean> = 
   // first, so that nobody reading a finished run sees the catalog as not uploaded yet
   await markFirstSync(run.sale);
   await closeRun(runId, status, { summary });
+}
+
+/**
+ * Who holds which number on the platform during one run, kept up to date by hand after every lot, so the next lot can be
+ * chosen without another reading. Only the order of the run depends on it: a wrong guess changes nothing worse than
+ * the order (the platform has the last word).
+ */
+export class Placement {
+  private constructor(private held: Map<number, string>, private placeOf: Map<string, number>, private idOf: Map<string, string | null>) {}
+
+  static async read(runId: string, listLots: (fresh?: boolean) => Promise<RemoteLot[]>) {
+    const held = new Map<number, string>();
+    const placeOf = new Map<string, number>();
+    for (const l of await listLots()) {
+      const n = Number(l.itemIndex);
+      if (Number.isInteger(n)) {
+        held.set(n, l.id);
+        placeOf.set(l.id, n);
+      }
+    }
+    const items = await db.syncRunItem.findMany({ where: { runId, status: "PENDING" }, select: { externalLotId: true } });
+    const rows = await db.externalLot.findMany({ where: { id: { in: items.map((i) => i.externalLotId) } }, select: { id: true, externalId: true } });
+    return new Placement(held, placeOf, new Map(rows.map((r) => [r.id, r.externalId])));
+  }
+
+  /** the first of the items (listed by number) whose number is free, or one that holds its own; null when every number is held */
+  pick<T extends { lotNumber: number; externalLotId: string; action: string | null }>(due: T[]) {
+    return due.find((d) => {
+      if (d.action === "HIDE" || !(d.lotNumber > 0)) return true;
+      const holder = this.held.get(d.lotNumber);
+      return !holder || holder === this.idOf.get(d.externalLotId);
+    });
+  }
+
+  /** after a lot was dealt with: the number it left is free, the number it took is held */
+  async settle(item: { id: string; lotNumber: number; externalLotId: string; action: string | null }) {
+    const done = await db.syncRunItem.findUnique({ where: { id: item.id }, select: { status: true, externalId: true } });
+    if (!done || (done.status !== "DONE" && done.status !== "NOOP")) return;
+    const id = done.externalId ?? this.idOf.get(item.externalLotId);
+    if (!id) return;
+    const was = this.placeOf.get(id);
+    if (was !== undefined && this.held.get(was) === id) this.held.delete(was);
+    this.idOf.set(item.externalLotId, id);
+    if (item.action === "HIDE" || !(item.lotNumber > 0)) {
+      this.placeOf.delete(id);
+      return;
+    }
+    this.held.set(item.lotNumber, id);
+    this.placeOf.set(id, item.lotNumber);
+  }
 }
 
 /**

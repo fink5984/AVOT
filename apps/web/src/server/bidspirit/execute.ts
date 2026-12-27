@@ -177,7 +177,9 @@ export async function executeLot(i: ExecuteInput): Promise<ExecuteResult> {
     // a picture we attached just before an interruption is ours, not a change made on the platform
     const mine = state.images.filter((x) => x.status === "ATTACHED" && x.remoteName).map((x) => x.remoteName!);
     if (state.baseline.images) state.baseline.images = [...state.baseline.images, ...mine.filter((n) => !state.baseline!.images!.includes(n))];
-    const changes = remoteChanges(state.baseline, remote, payload.fields);
+    // the number is AVOT's to decide, and the platform itself shifts the numbers of the lots a move passes: a number that is
+    // not where we left it is no sign that somebody edited the lot (a number held by another lot is stopped just below)
+    const changes = remoteChanges(state.baseline, remote, payload.fields).filter((c) => c.field !== "itemIndex");
     if (changes.length && !approvals.overwriteRemote) return conflict({ kind: "remote_changed", message: `הפריט שונה ישירות בביטספיריט: ${changes.map((c) => c.label).join(", ")}`, changes, externalId: remote.id });
     if (changes.length) note(`שינויים שבוצעו בביטספיריט מוחלפים באישור: ${changes.map((c) => c.label).join(", ")}`);
   }

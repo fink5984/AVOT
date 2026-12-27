@@ -985,6 +985,26 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(String(remoteLot(s, 1).mainLangDesc)).toContain("טקסט חדש שלא אושר");
   });
 
+  it("a lot whose number the platform shifted by itself is no conflict: the number is AVOT's, and the lots take their numbers in the order the free numbers allow", async () => {
+    const s = await automatic("bs-shifted", 4);
+    await auto(s.catalog.id);
+    // the platform moved lots 2 and 3 away (a move passed them): their numbers 2 and 3 are empty there, 6 and 7 are held
+    const state = s.mock.read();
+    const sale = state.sales.find((x) => String(x.id) === "227")!;
+    sale.lots.find((l) => String(l.itemIndex) === "2")!.itemIndex = "6";
+    sale.lots.find((l) => String(l.itemIndex) === "3")!.itemIndex = "7";
+    s.mock.write(state);
+    await setStartingPrice(s.org.admin, s.lots[1]!.lotId, { price: "260" });
+    await setStartingPrice(s.org.admin, s.lots[2]!.lotId, { price: "270" });
+    // a person presses "sync all changes": no approval to replace anything
+    const run = await sync(s, { kind: "CHANGES" });
+    expect(run.items.map((i) => i.status)).not.toContain("CONFLICT");
+    expect(run.status).toBe("SUCCEEDED");
+    expect(shown(s).map(([n, name]) => `${n}:${name}`)).toEqual(["1:כותרת: ספר 1", "2:כותרת: ספר 2", "3:כותרת: ספר 3", "4:כותרת: ספר 4"]);
+    expect(remoteLot(s, 2).startPrice).toBe("260");
+    expect(remoteLot(s, 3).startPrice).toBe("270");
+  });
+
   it("after one lot is edited the automatic look reads that lot alone, not the catalog", async () => {
     const s = await automatic("bs-narrow", 4);
     await auto(s.catalog.id);
