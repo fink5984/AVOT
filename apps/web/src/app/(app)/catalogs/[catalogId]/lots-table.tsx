@@ -155,6 +155,8 @@ export function LotsTable({
     }
   }, [lotsFromServer]);
   const [dragging, setDragging] = useState(false);
+  /** how many lots go together with the one being dragged (it is one of several chosen): 0 when it goes alone */
+  const [dragGroup, setDragGroup] = useState(0);
   // the screen state of this list is remembered for a return from a lot (see lib/nav-memory.ts); a new entry from the menu starts clean
   const [q, setQ] = useRememberedState("q", "");
   const [status, setStatus] = useRememberedState("status", initialStatus);
@@ -216,6 +218,42 @@ export function LotsTable({
       });
   }
 
+  /**
+   * Several chosen lots dragged together: dropped on a row, the dragged one ends where that row was and the rest of the
+   * chosen lots stay with it in the order they have. Same rules as a single drop: the screen changes at once, the request
+   * waits its turn in the chain and says which numbers the lots had.
+   */
+  function commitBlock(ids: string[], activeId: string, dropNumber: number) {
+    const current = lotsRef.current;
+    const block = current.filter((l) => ids.includes(l.id)).sort((a, b) => a.lotNumber - b.lotNumber);
+    const at = block.findIndex((l) => l.id === activeId);
+    if (block.length < 2 || at < 0) return;
+    const to = dropNumber - at;
+    const changes = applyBlockMove(current, block.map((l) => l.id), to);
+    if (!changes.size) return;
+    const expected = block.map((l) => ({ lotId: l.id, number: l.lotNumber }));
+    lotsRef.current = current.map((l) => (changes.has(l.id) ? { ...l, lotNumber: changes.get(l.id)! } : l));
+    setLots(lotsRef.current);
+    saving.current++;
+    chain.current = chain.current
+      .then(async () => {
+        if (failed.current) return;
+        try {
+          await api(`/api/catalogs/${catalogId}/lots/move-many`, { method: "POST", json: { lots: expected, toNumber: to } });
+        } catch (err) {
+          failed.current = true;
+          toast.error(errorMessage(err));
+        }
+      })
+      .finally(() => {
+        saving.current--;
+        if (saving.current === 0) {
+          failed.current = false;
+          router.refresh();
+        }
+      });
+  }
+
   const visible = useMemo(() => {
     let rows = lots.filter((l) => (status === "ALL" || l.status === status) && matchesLotFilters(l, filters) && (!missingPrice || (l.assignmentStatus === "ACTIVE" && l.startingPrice === null)));
     // every word has to match something in the lot (any order); the lot number and a book's inventory number count too
@@ -235,11 +273,29 @@ export function LotsTable({
   const canDrag = !locked && !!perms.edit && sort === "number" && !q.trim() && status === "ALL" && Object.keys(filters).length === 0 && !missingPrice;
   function onDragEnd(e: DragEndEvent) {
     setDragging(false);
+    setDragGroup(0);
     if (!e.over || e.active.id === e.over.id) return;
     const target = lotsRef.current.find((l) => l.id === e.over!.id);
-    if (target) commitMove(String(e.active.id), target.lotNumber);
+    if (!target) return;
+    const id = String(e.active.id);
+    // a chosen lot dragged while others are chosen too: all of them go
+    if (selected.size > 1 && selected.has(id)) commitBlock([...selected], id, target.lotNumber);
+    else commitMove(id, target.lotNumber);
   }
-  const dnd = { sensors, collisionDetection: closestCenter, onDragStart: () => setDragging(true), onDragEnd, onDragCancel: () => setDragging(false), autoScroll: { threshold: { x: 0.1, y: 0.2 }, acceleration: 18 } };
+  const dnd = {
+    sensors,
+    collisionDetection: closestCenter,
+    onDragStart: (e: { active: { id: string | number } }) => {
+      setDragging(true);
+      setDragGroup(selected.size > 1 && selected.has(String(e.active.id)) ? selected.size : 0);
+    },
+    onDragEnd,
+    onDragCancel: () => {
+      setDragging(false);
+      setDragGroup(0);
+    },
+    autoScroll: { threshold: { x: 0.1, y: 0.2 }, acceleration: 18 },
+  };
   const sortIds = visible.map((l) => l.id);
 
   /** "200 לוטים · 180 עם מחיר · 20 ללא מחיר" (active lots only; a combined lot is one lot) */
@@ -670,6 +726,11 @@ export function LotsTable({
         )}
       </div>
 
+      {dragGroup > 1 && (
+        <div className="pointer-events-none fixed inset-x-0 top-20 z-40 mx-auto w-fit rounded-full bg-ink px-4 py-1.5 text-[13px] text-paper shadow-pop" data-testid="drag-group-chip">
+          מעבירים <span className="num font-semibold">{dragGroup}</span> פריטים יחד
+        </div>
+      )}
       {selected.size > 0 && (
         <div className="animate-pop fixed inset-x-0 bottom-6 z-30 mx-auto flex w-fit max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2 rounded-xl bg-ink py-2 pe-2 ps-4 text-[13.5px] text-paper shadow-pop ring-1 ring-white/10">
           <span>
