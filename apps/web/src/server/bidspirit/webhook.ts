@@ -10,7 +10,7 @@ import { attachIdentities, createCustomerTx, matchCustomer } from "../services/c
 import { recordSaleTx } from "../services/sales";
 import { connectionOfHouse, environmentOf, webhookSecretOf } from "./connection";
 import { AVOT_CURRENCY } from "./mapper";
-import { EVENT_KIND } from "./events";
+import { EVENT_KIND, RAW_KIND } from "./events";
 import { requestCustomerPull } from "./customer-sync";
 
 /*
@@ -26,7 +26,7 @@ import { requestCustomerPull } from "./customer-sync";
  * writes to the sale make Bidspirit send "lots updated" all the time).
  */
 
-export { EVENT_KIND };
+export { EVENT_KIND, RAW_KIND };
 const TOLERANCE_SECONDS = 300;
 
 /** t=<unix>,v1=<hex> over `${t}.${rawBody}`; a stale timestamp is refused as well */
@@ -83,43 +83,115 @@ export interface WebhookReply {
   body: Record<string, unknown>;
 }
 
+const RAW_MAX_BYTES = 512 * 1024;
+const RAW_BAD_SIGNATURE_MAX_BYTES = 16 * 1024;
+const RAW_BAD_SIGNATURE_PER_HOUR = 100;
+const HIDDEN_HEADERS = new Set(["cookie", "authorization", "x-forwarded-for", "x-real-ip", "forwarded"]);
+
+/**
+ * Every delivery that reaches a known house is kept exactly as it came (headers and the body text as received) in its
+ * own log entry (kind BIDSPIRIT_RAW), before anything is read from it - whether the signature was good or not, whether
+ * we understood it or not, and whether it was processed or not. This is the record to go back to when a notice turns out
+ * to look different from what was expected: the entry says what came, what we answered and what happened to it.
+ * Nothing reads these entries to act on them; they only wait to be looked at (or replayed by a person).
+ */
+async function keepRaw(orgId: string, headers: Headers, rawBody: string, signatureValid: boolean): Promise<string | null> {
+  try {
+    if (!signatureValid) {
+      const recent = await db.saleEvent.count({ where: { organizationId: orgId, kind: RAW_KIND, createdAt: { gte: new Date(Date.now() - 3_600_000) }, data: { path: ["signatureValid"], equals: false } } });
+      if (recent >= RAW_BAD_SIGNATURE_PER_HOUR) return null;
+    }
+    const cap = signatureValid ? RAW_MAX_BYTES : RAW_BAD_SIGNATURE_MAX_BYTES;
+    const bytes = Buffer.byteLength(rawBody, "utf8");
+    const kept: Record<string, string> = {};
+    headers.forEach((v, k) => { if (!HIDDEN_HEADERS.has(k.toLowerCase())) kept[k.toLowerCase()] = v; });
+    const row = await db.saleEvent.create({
+      data: {
+        organizationId: orgId,
+        kind: RAW_KIND,
+        data: asJson({
+          receivedAt: new Date().toISOString(),
+          signatureValid,
+          event: headers.get("x-bidspirit-event"),
+          deliveryId: headers.get("x-bidspirit-delivery"),
+          headers: kept,
+          bodyBytes: bytes,
+          truncated: bytes > cap,
+          body: bytes > cap ? rawBody.slice(0, cap) : rawBody,
+        }),
+      },
+      select: { id: true },
+    });
+    return row.id;
+  } catch (err) {
+    // keeping the copy must never stop the delivery from being handled
+    log.error("bidspirit webhook: raw copy not kept", { err });
+    return null;
+  }
+}
+
+async function noteReply(rawId: string | null, reply: WebhookReply, extra: Record<string, unknown> = {}) {
+  if (!rawId) return;
+  try {
+    const row = await db.saleEvent.findUnique({ where: { id: rawId }, select: { data: true } });
+    await db.saleEvent.update({ where: { id: rawId }, data: { data: asJson({ ...((row?.data as Record<string, unknown> | null) ?? {}), ...extra, replyStatus: reply.status, repliedAt: new Date().toISOString() }) } });
+  } catch (err) {
+    log.error("bidspirit webhook: reply not noted", { err });
+  }
+}
+
 export async function receiveWebhook(houseId: string, headers: Headers, rawBody: string): Promise<WebhookReply> {
   if (!/^[0-9a-f-]{36}$/i.test(houseId)) return { status: 404, body: { success: false } };
   const connection = await connectionOfHouse(houseId);
   const secret = connection ? webhookSecretOf(connection) : null;
   if (!connection || !secret) return { status: 404, body: { success: false } };
-  if (!verifySignature(secret, headers.get("x-bidspirit-signature-256"), rawBody)) return { status: 401, body: { success: false } };
+  const valid = verifySignature(secret, headers.get("x-bidspirit-signature-256"), rawBody);
+  const rawId = await keepRaw(connection.organizationId, headers, rawBody, valid);
+  if (!valid) {
+    const reply = { status: 401, body: { success: false } };
+    await noteReply(rawId, reply, { result: "חתימה לא תקינה: נדחתה" });
+    return reply;
+  }
+  let reply: WebhookReply;
+  let result: string;
+  try {
+    ({ reply, result } = await processDelivery(connection, houseId, headers, rawBody));
+  } catch (err) {
+    log.error("bidspirit webhook failed", { err });
+    reply = { status: 500, body: { success: false } };
+    result = "שגיאה בעיבוד: נענה בכישלון, ביטספיריט ישלח שוב";
+  }
+  await noteReply(rawId, reply, { result });
+  return reply;
+}
 
+async function processDelivery(connection: NonNullable<Awaited<ReturnType<typeof connectionOfHouse>>>, houseId: string, headers: Headers, rawBody: string): Promise<{ reply: WebhookReply; result: string }> {
+  const ok = (result: string) => ({ reply: { status: 200, body: { success: true } }, result });
   let parsed: z.infer<typeof bodySchema>;
   try {
     parsed = bodySchema.parse(JSON.parse(rawBody));
   } catch {
-    return { status: 400, body: { success: false } };
+    return { reply: { status: 400, body: { success: false } }, result: "גוף לא מובן: נדחה" };
   }
   const type = parsed.notificationType;
   const deliveryId = headers.get("x-bidspirit-delivery");
   if (type === "TEST") {
     await db.saleEvent.create({ data: { organizationId: connection.organizationId, kind: EVENT_KIND, data: asJson({ deliveryId, event: "TEST", summary: "אירוע בדיקה התקבל והחתימה אומתה" }) } });
-    return { status: 200, body: { success: true } };
+    return ok("אירוע בדיקה");
   }
-  if ((type !== "SALE_CREATED" && type !== "SALE_STATUS_CHANGED") || !parsed.sale) return { status: 200, body: { success: true } };
+  if ((type !== "SALE_CREATED" && type !== "SALE_STATUS_CHANGED") || !parsed.sale) return ok(`סוג ${type}: אושר ולא טופל`);
 
   // the same delivery arrives again after a failed answer: it is settled once
   if (deliveryId) {
     const done = await db.saleEvent.findFirst({ where: { organizationId: connection.organizationId, kind: EVENT_KIND, data: { path: ["deliveryId"], equals: deliveryId } }, select: { id: true } });
-    if (done) return { status: 200, body: { success: true } };
+    if (done) return ok("משלוח שכבר טופל: אושר");
   }
 
-  try {
-    const { openedBuyer } = await applySale(connection.organizationId, environmentOf(connection), connection.id, deliveryId, type, parsed.sale, parsed.previousStatus ?? null);
-    // a buyer we did not know was opened with a placeholder name: one look at the newest users fills the person in
-    if (openedBuyer) requestCustomerPull(connection.organizationId, houseId);
-  } catch (err) {
-    // not answered with success: Bidspirit sends it again (after 1, 5, 30 minutes, 2 and 12 hours)
-    log.error("bidspirit webhook failed", { err, deliveryId, type });
-    return { status: 500, body: { success: false } };
-  }
-  return { status: 200, body: { success: true } };
+  // an error here is not caught: the caller answers with failure and Bidspirit sends it again (after 1, 5, 30 minutes, 2 and 12 hours)
+  const { openedBuyer } = await applySale(connection.organizationId, environmentOf(connection), connection.id, deliveryId, type, parsed.sale, parsed.previousStatus ?? null);
+  // a buyer we did not know was opened with a placeholder name: one look at the newest users fills the person in
+  if (openedBuyer) requestCustomerPull(connection.organizationId, houseId);
+  return ok("טופל");
 }
 
 async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null): Promise<{ openedBuyer: boolean }> {

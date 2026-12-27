@@ -7,7 +7,7 @@ import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { connectionOfHouse, environmentOf, mockStoreOf, platformFor, saveConnection } from "@/server/bidspirit/connection";
 import { dailyDue, lastPull, pullIfNeeded, runCustomerPull, DAY_MS, RETRY_AFTER_FAILURE_MS } from "@/server/bidspirit/customer-sync";
-import { EVENT_KIND, receiveWebhook, signForTest, verifySignature } from "@/server/bidspirit/webhook";
+import { EVENT_KIND, RAW_KIND, receiveWebhook, recentDeliveries, signForTest, verifySignature } from "@/server/bidspirit/webhook";
 import { addVerifiedPhoto, createBook, hasDb, makeOrg } from "./helpers";
 
 process.env.BIDSPIRIT_MOCK_DIR = path.resolve(__dirname, "../../.data/it-bidspirit-mock");
@@ -77,6 +77,27 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect((await deliver(randomUUID(), { notificationType: "TEST" })).status).toBe(404);
     const ok = await deliver(org.house.id, { notificationType: "TEST" });
     expect(ok).toEqual({ status: 200, body: { success: true } });
+  });
+
+  it("keeps every delivery exactly as it came - good signature, bad signature, unknown kind, unreadable body", async () => {
+    const rawRows = () => db.saleEvent.findMany({ where: { organizationId: org.org.id, kind: RAW_KIND }, orderBy: { createdAt: "asc" } });
+    const before = (await rawRows()).length;
+    const body = { notificationType: "ITEMS_UPDATED", weird: { nested: [1, 2, 3] } };
+    const raw = JSON.stringify(body);
+    const id = randomUUID();
+    await deliver(org.house.id, body, { deliveryId: id });
+    await deliver(org.house.id, { notificationType: "TEST" }, { secret: "other" });
+    const badRaw = "{not json";
+    const r = await receiveWebhook(org.house.id, new Headers({ "x-bidspirit-signature-256": signForTest(SECRET, badRaw), "x-bidspirit-delivery": randomUUID(), cookie: "secret" }), badRaw);
+    expect(r.status).toBe(400);
+    const rows = (await rawRows()).slice(before).map((x) => x.data as Record<string, unknown>);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({ signatureValid: true, deliveryId: id, body: raw, replyStatus: 200, truncated: false });
+    expect(rows[1]).toMatchObject({ signatureValid: false, replyStatus: 401 });
+    expect(rows[2]).toMatchObject({ signatureValid: true, body: badRaw, replyStatus: 400 });
+    expect((rows[2]!.headers as Record<string, string>).cookie).toBeUndefined();
+    // the entries of the raw copies are not the ones the screen lists
+    expect((await recentDeliveries(org.org.id)).some((d) => d.data.body !== undefined)).toBe(false);
   });
 
   it("records every lot of the bill as sold to the buyer, and opens the buyer when unknown", async () => {
