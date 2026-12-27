@@ -13,6 +13,23 @@ import { db } from "../db";
  */
 export const MOVED_REASON = "הועבר ל";
 
+/**
+ * The test of a lot that was left behind by a move, as SQL on a "Lot" row called `alias` (the caller has already
+ * limited the row to ended, withdrawn or not sold lots): its books are in it, and each of them was put in a later lot or
+ * the ending was a move. Shared by the screens (movedOnLotIds) and by the numbering of the catalog (lot-members), so
+ * that what a screen does not show never holds a number.
+ */
+export function leftBehindSql(alias: string) {
+  const l = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`(
+      EXISTS (SELECT 1 FROM "LotMember" m WHERE m."lotId" = ${l}.id AND m."removedAt" IS NULL)
+      AND (${l}."endReason" LIKE ${`${MOVED_REASON}%`} OR NOT EXISTS (
+        SELECT 1 FROM "LotMember" m WHERE m."lotId" = ${l}.id AND m."removedAt" IS NULL
+          AND NOT EXISTS (SELECT 1 FROM "LotMember" later WHERE later."inventoryItemId" = m."inventoryItemId" AND later."lotId" <> ${l}.id AND later."addedAt" > m."addedAt")))
+      AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p."lotId" = ${l}.id)
+    )`;
+}
+
 export async function movedOnLotIds(scope: { catalogIds: string[] } | { organizationId: string } | { lotIds: string[] }): Promise<string[]> {
   if ("catalogIds" in scope && !scope.catalogIds.length) return [];
   if ("lotIds" in scope && !scope.lotIds.length) return [];
@@ -25,11 +42,7 @@ export async function movedOnLotIds(scope: { catalogIds: string[] } | { organiza
   const rows = await db.$queryRaw<{ id: string }[]>`
     SELECT l.id FROM "Lot" l
     WHERE ${within} AND l."assignmentStatus" = 'ENDED' AND l."commercialStatus" IN ('UNSOLD', 'WITHDRAWN')
-      AND EXISTS (SELECT 1 FROM "LotMember" m WHERE m."lotId" = l.id AND m."removedAt" IS NULL)
-      AND (l."endReason" LIKE ${`${MOVED_REASON}%`} OR NOT EXISTS (
-        SELECT 1 FROM "LotMember" m WHERE m."lotId" = l.id AND m."removedAt" IS NULL
-          AND NOT EXISTS (SELECT 1 FROM "LotMember" later WHERE later."inventoryItemId" = m."inventoryItemId" AND later."lotId" <> l.id AND later."addedAt" > m."addedAt")))
-      AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p."lotId" = l.id)`;
+      AND ${leftBehindSql("l")}`;
   return rows.map((r) => r.id);
 }
 

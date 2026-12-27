@@ -61,6 +61,21 @@ describe.skipIf(!hasDb)("a book that moved to another catalog", () => {
     expect(detail.pastAssignments).toHaveLength(1);
   });
 
+  it("removed from the new catalog, the old lot does not hold a number of the old catalog: it starts at 1 again", async () => {
+    const s = await setup("moved-removed-numbers");
+    const [a, b, c] = [await createLotReady(s.org.admin, s.from.id, { title: "א" }), await createLotReady(s.org.admin, s.from.id, { title: "ב" }), await createLotReady(s.org.admin, s.from.id, { title: "ג" })];
+    const now = await assignToCatalog(s.org.admin, a.inventoryItemId, { catalogId: s.to.id, replaceActive: true, endOutcome: "WITHDRAWN" });
+    await deleteLot(s.org.admin, now.id);
+    const { healLotNumbers } = await import("@/server/services/lot-members");
+    await healLotNumbers(s.from.id);
+    await healLotNumbers(s.from.id); // idempotent
+    expect(await s.rows(s.from.id)).toEqual([[1, "ב"], [2, "ג"]]);
+    expect((await db.lot.findUniqueOrThrow({ where: { id: b.id } })).lotNumber).toBe(1);
+    expect((await db.lot.findUniqueOrThrow({ where: { id: c.id } })).lotNumber).toBe(2);
+    // the old lot is only history: never a number of the catalog
+    expect((await db.lot.findUniqueOrThrow({ where: { id: a.id } })).lotNumber).toBeLessThan(1);
+  });
+
   it("a book moved before this rule is cleared when its old catalog is opened", async () => {
     const s = await setup("moved-before");
     const lot = await createLotReady(s.org.admin, s.from.id, { title: "ישן" });

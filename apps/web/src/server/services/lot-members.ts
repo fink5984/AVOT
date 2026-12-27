@@ -15,6 +15,7 @@ import { assertConsignorCatalogEditable } from "./catalog-ownership";
 import { parseUsd } from "@/lib/money";
 import { Prisma as PrismaNs } from "@prisma/client";
 import { requestLotFinalize } from "./finalize-request";
+import { leftBehindSql } from "./moved-lots";
 
 /*
  * COMBINED LOTS. A lot is a catalog sale unit; its books are the LotMember rows (one for an ordinary lot, two or more
@@ -227,12 +228,21 @@ export async function compactLotNumbers(tx: Tx, catalogId: string) {
   await tx.$executeRaw`
     UPDATE "Lot" l SET "lotNumber" = r.n
     FROM (
-      SELECT id,
-        CASE WHEN "mergedIntoLotId" IS NULL THEN row_number() OVER (PARTITION BY ("mergedIntoLotId" IS NULL) ORDER BY "lotNumber")
-             ELSE -row_number() OVER (PARTITION BY ("mergedIntoLotId" IS NULL) ORDER BY "lotNumber") END AS n
-      FROM "Lot" WHERE "catalogId" = ${catalogId}::uuid
+      SELECT x.id,
+        CASE WHEN x.visible THEN row_number() OVER (PARTITION BY x.visible ORDER BY x."lotNumber")
+             ELSE -row_number() OVER (PARTITION BY x.visible ORDER BY x."lotNumber") END AS n
+      FROM (SELECT l.id, l."lotNumber", ${visibleLotSql("l")} AS visible FROM "Lot" l WHERE l."catalogId" = ${catalogId}::uuid) x
     ) r WHERE l.id = r.id`;
 }
+
+/**
+ * A lot that takes a number of the catalog: not merged into another lot, and not a withdrawn lot that a move left
+ * behind. The second kind is history that no screen shows (see moved-lots.ts): when the lot it moved into was removed
+ * later, it lost its "merged" mark (the link is cleared with the lot it points to) and, with its negative number, came
+ * first in line - and took number 1, so that the real lots began at 2.
+ */
+const visibleLotSql = (alias: string) =>
+  PrismaNs.sql`("${PrismaNs.raw(alias)}"."mergedIntoLotId" IS NULL AND NOT ("${PrismaNs.raw(alias)}"."assignmentStatus" = 'ENDED' AND "${PrismaNs.raw(alias)}"."commercialStatus" = 'WITHDRAWN' AND ${leftBehindSql(alias)}))`;
 
 /**
  * A book that moved on leaves its earlier catalog: a lot that was withdrawn, and whose books have all been put somewhere
@@ -274,11 +284,11 @@ export async function settleMovedBooks(itemIds: string[]) {
 export async function healLotNumbers(catalogId: string) {
   await retireMovedLots(catalogId);
   const rows = await db.$queryRaw<{ visible: bigint; maxn: number | null; minn: number | null; merged_positive: bigint }[]>`
-    SELECT count(*) FILTER (WHERE "mergedIntoLotId" IS NULL) AS visible,
-           max("lotNumber") FILTER (WHERE "mergedIntoLotId" IS NULL) AS maxn,
-           min("lotNumber") FILTER (WHERE "mergedIntoLotId" IS NULL) AS minn,
-           count(*) FILTER (WHERE "mergedIntoLotId" IS NOT NULL AND "lotNumber" > 0) AS merged_positive
-    FROM "Lot" WHERE "catalogId" = ${catalogId}::uuid`;
+    SELECT count(*) FILTER (WHERE x.visible) AS visible,
+           max(x."lotNumber") FILTER (WHERE x.visible) AS maxn,
+           min(x."lotNumber") FILTER (WHERE x.visible) AS minn,
+           count(*) FILTER (WHERE NOT x.visible AND x."lotNumber" > 0) AS merged_positive
+    FROM (SELECT l."lotNumber", ${visibleLotSql("l")} AS visible FROM "Lot" l WHERE l."catalogId" = ${catalogId}::uuid) x`;
   const r = rows[0];
   if (!r || (Number(r.visible) === 0 && Number(r.merged_positive) === 0)) return;
   if (Number(r.visible) === Number(r.maxn ?? 0) && r.minn === 1 && Number(r.merged_positive) === 0) return;
