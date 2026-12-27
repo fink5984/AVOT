@@ -9,7 +9,6 @@ import type { DevicePrincipal } from "../auth/principal";
 import { attachIdentities, createCustomerTx, matchCustomer } from "../services/customers";
 import { recordSaleTx } from "../services/sales";
 import { connectionOfHouse, environmentOf, webhookSecretOf } from "./connection";
-import { AVOT_CURRENCY } from "./mapper";
 import { EVENT_KIND, RAW_KIND } from "./events";
 import { requestCustomerPull } from "./customer-sync";
 
@@ -195,7 +194,9 @@ async function processDelivery(connection: NonNullable<Awaited<ReturnType<typeof
 }
 
 async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null): Promise<{ openedBuyer: boolean }> {
-  const base = { deliveryId, event, saleId: sale.saleId, status: sale.status, previousStatus, billNumber: sale.billNumber ?? null, buyerRef: sale.buyerRef ?? null };
+  const base = { deliveryId, event, saleId: sale.saleId, status: sale.status, previousStatus, billNumber: sale.billNumber ?? null, buyerRef: sale.buyerRef ?? null,
+    // the currency written on the bill is only kept in the log: Bidspirit labels this house's bills ILS while the prices are the dollar prices of the sale, so it is not a reason to refuse
+    billCurrency: sale.currency ?? null };
   const note = (catalogId: string | null, customerId: string | null, data: Record<string, unknown>) =>
     db.saleEvent.create({ data: { organizationId: orgId, catalogId, customerId, kind: EVENT_KIND, data: asJson({ ...base, ...data }) } });
 
@@ -210,7 +211,6 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     const lots = recorded.map((p) => ({ purchaseId: p.id, lotId: p.lotId, purchaseStatus: p.status }));
     return noted(await note(link.catalogId, null, { summary: sale.status === "CANCELLED" ? "החשבון בוטל בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית" : "החשבון הוחזר בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית", needsAttention: true, lots }));
   }
-  if (sale.currency && sale.currency !== AVOT_CURRENCY) return noted(await note(link.catalogId, null, { summary: `מטבע לא צפוי (${sale.currency}): לא נקלט`, needsAttention: true }));
   const buyerId = buyerIdOf(sale.buyerRef);
   if (!buyerId) return noted(await note(link.catalogId, null, { summary: "בחשבון אין מזהה קונה: לא נקלט", needsAttention: true }));
   if (!sale.items.length) return noted(await note(link.catalogId, null, { summary: "בחשבון אין לוטים: לא נקלט", needsAttention: true }));
@@ -291,4 +291,38 @@ async function applySale(orgId: string, environment: string, connectionId: strin
 export async function recentDeliveries(organizationId: string, limit = 30) {
   const rows = await db.saleEvent.findMany({ where: { organizationId, kind: EVENT_KIND }, orderBy: { createdAt: "desc" }, take: limit });
   return rows.map((r) => ({ id: r.id, at: r.createdAt.toISOString(), catalogId: r.catalogId, customerId: r.customerId, data: r.data as Record<string, unknown> }));
+}
+
+/**
+ * Goes over the kept copies (valid signature, sale notices) of this house since a time and settles each bill by the latest
+ * notice of it, exactly as a delivery would - for notices that were turned away or only logged before a fix. Nothing is
+ * undone: what is already recorded stays (an identical record is "unchanged"). With apply false it only counts the bills.
+ */
+export async function replayKeptDeliveries(houseId: string, opts: { since: Date; apply: boolean }): Promise<{ bills: number; applied: number; openedBuyers: number }> {
+  const connection = await connectionOfHouse(houseId);
+  if (!connection) throw new AppError("NOT_FOUND", "אין חיבור לבית המכירות");
+  const rows = await db.saleEvent.findMany({ where: { organizationId: connection.organizationId, kind: RAW_KIND, createdAt: { gte: opts.since }, data: { path: ["signatureValid"], equals: true } }, orderBy: { createdAt: "asc" } });
+  const latest = new Map<string, { sale: z.infer<typeof saleSchema>; event: string; previousStatus: string | null; deliveryId: string | null }>();
+  for (const r of rows) {
+    const d = r.data as { body?: string; deliveryId?: string | null; truncated?: boolean };
+    if (!d.body || d.truncated) continue;
+    try {
+      const parsed = bodySchema.parse(JSON.parse(d.body));
+      if ((parsed.notificationType !== "SALE_CREATED" && parsed.notificationType !== "SALE_STATUS_CHANGED") || !parsed.sale) continue;
+      latest.set(parsed.sale.saleId, { sale: parsed.sale, event: parsed.notificationType, previousStatus: parsed.previousStatus ?? null, deliveryId: d.deliveryId ?? null });
+    } catch {
+      /* an unreadable copy stays as it is */
+    }
+  }
+  let applied = 0;
+  let openedBuyers = 0;
+  if (opts.apply) {
+    for (const v of latest.values()) {
+      const out = await applySale(connection.organizationId, environmentOf(connection), connection.id, v.deliveryId, v.event, v.sale, v.previousStatus);
+      applied++;
+      if (out.openedBuyer) openedBuyers++;
+    }
+    if (openedBuyers) requestCustomerPull(connection.organizationId, houseId);
+  }
+  return { bills: latest.size, applied, openedBuyers };
 }

@@ -7,7 +7,7 @@ import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { connectionOfHouse, environmentOf, mockStoreOf, platformFor, saveConnection } from "@/server/bidspirit/connection";
 import { dailyDue, lastPull, pullIfNeeded, runCustomerPull, DAY_MS, RETRY_AFTER_FAILURE_MS } from "@/server/bidspirit/customer-sync";
-import { EVENT_KIND, RAW_KIND, receiveWebhook, recentDeliveries, signForTest, verifySignature } from "@/server/bidspirit/webhook";
+import { EVENT_KIND, RAW_KIND, receiveWebhook, recentDeliveries, replayKeptDeliveries, signForTest, verifySignature } from "@/server/bidspirit/webhook";
 import { addVerifiedPhoto, createBook, hasDb, makeOrg } from "./helpers";
 
 process.env.BIDSPIRIT_MOCK_DIR = path.resolve(__dirname, "../../.data/it-bidspirit-mock");
@@ -118,6 +118,26 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot3 } })).commercialStatus).not.toBe("SOLD");
     const logged = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-31" } } });
     expect((logged.data as { summary: string }).summary).toContain("2 נרשמו כנמכרו");
+  });
+
+  it("a bill labelled in another currency is still recorded at its prices, and kept notices can be replayed", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lot9 = await lotWithExternal(org, catalogId, link.id, "ספר בשקלים", "9009", "9");
+    const body = { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-77", currency: "ILS", buyerRef: "u-4242", items: [{ itemId: 9009, lotNumber: "9", price: 55 }] }) };
+    const r = await deliver(org.house.id, body);
+    expect(r.status).toBe(200);
+    const p = await db.purchase.findFirstOrThrow({ where: { lotId: lot9, status: "ACTIVE" } });
+    expect(p.hammerPrice?.toFixed(2)).toBe("55.00");
+    const logged = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-77" } } });
+    expect((logged.data as { billCurrency: string }).billCurrency).toBe("ILS");
+    // replaying the kept notices changes nothing that is already recorded
+    const before = await db.purchase.count({ where: { organizationId: org.org.id } });
+    const dry = await replayKeptDeliveries(org.house.id, { since: new Date(Date.now() - 3_600_000), apply: false });
+    expect(dry.bills).toBeGreaterThan(0);
+    expect(dry.applied).toBe(0);
+    const done = await replayKeptDeliveries(org.house.id, { since: new Date(Date.now() - 3_600_000), apply: true });
+    expect(done.applied).toBe(done.bills);
+    expect(await db.purchase.count({ where: { organizationId: org.org.id } })).toBe(before);
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {
