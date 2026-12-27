@@ -53,6 +53,8 @@ export const INTERNAL = {
   searchResult: { path: "/admin/users/data/getAsyncSearchUsersResult", write: false, op: "listSellers" },
   // one user in full (read): addresses, tax details, notes, flags
   userFull: { path: "/admin/users/data/getFullUserInfo", write: false, op: "listSellers" },
+  // the bills of one user for one sale (read): the open bill with its state (DRAFT until it is issued)
+  userBills: { path: "/admin/auctions/payments/users/bills/getUserBillsForAuction", write: false, op: "listSellers" },
   saveUser: { path: "/admin/users/update/saveDetails", write: true, op: "createSeller" },
   setSeller: { path: "/admin/users/sellers/contracts/items/bulkUpdateSeller", write: true, op: "setSeller" },
 } as const satisfies Record<string, Endpoint>;

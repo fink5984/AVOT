@@ -7,6 +7,7 @@ import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
 import { connectionOfHouse, environmentOf, mockStoreOf, platformFor, saveConnection } from "@/server/bidspirit/connection";
 import { dailyDue, lastPull, pullIfNeeded, runCustomerPull, DAY_MS, RETRY_AFTER_FAILURE_MS } from "@/server/bidspirit/customer-sync";
+import { describeBuyer, groupUnrecorded } from "@/server/bidspirit/bills-check";
 import { EVENT_KIND, RAW_KIND, receiveWebhook, recentDeliveries, replayKeptDeliveries, signForTest, verifySignature } from "@/server/bidspirit/webhook";
 import { addVerifiedPhoto, createBook, hasDb, makeOrg } from "./helpers";
 
@@ -138,6 +139,28 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     const done = await replayKeptDeliveries(org.house.id, { since: new Date(Date.now() - 3_600_000), apply: true });
     expect(done.applied).toBe(done.bills);
     expect(await db.purchase.count({ where: { organizationId: org.org.id } })).toBe(before);
+  });
+
+  it("finds the winners whose bill never came: sold in Bidspirit, not recorded here, grouped by buyer; the end of a day is acknowledged", async () => {
+    const sold = [
+      { id: 1, itemIndex: "35", buyerId: 3220, soldPrice: 160 },
+      { id: 2, itemIndex: "92", buyerId: 3220, soldPrice: 300 },
+      { id: 3, itemIndex: "50", buyerId: 3341, soldPrice: 60 },
+      { id: 4, itemIndex: "2", buyerId: 3975, soldPrice: 80 },
+    ];
+    const lotOf = new Map([["1", "L1"], ["2", "L2"], ["3", "L3"], ["4", "L4"]]);
+    const groups = groupUnrecorded(sold, lotOf, new Set(["L4"]));
+    expect([...groups.keys()]).toEqual(["3220", "3341"]);
+    expect(groups.get("3220")).toMatchObject({ total: 460, lots: [{ lotNumber: "35" }, { lotNumber: "92" }] });
+    const b = groups.get("3220")!;
+    b.billState = "DRAFT";
+    b.billId = "421";
+    expect(describeBuyer(b)).toContain("בטיוטה");
+    expect(describeBuyer(b)).toContain("35, 92");
+    // a lot unknown here (no Bidspirit id on our side) counts as not recorded
+    expect(groupUnrecorded([{ id: 9, itemIndex: "7", buyerId: 1, soldPrice: 5 }], new Map(), new Set()).get("1")?.lots).toHaveLength(1);
+    const r = await deliver(org.house.id, { notificationType: "AUCTION_DAY_ENDED", auctionId: Number(AUCTION), auctionNumber: "9", endedDayIndex: 1 });
+    expect(r).toEqual({ status: 200, body: { success: true } });
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {

@@ -11,6 +11,7 @@ import { recordSaleTx } from "../services/sales";
 import { connectionOfHouse, environmentOf, webhookSecretOf } from "./connection";
 import { EVENT_KIND, RAW_KIND } from "./events";
 import { requestCustomerPull } from "./customer-sync";
+import { requestBillsCheck } from "./bills-check";
 
 /*
  * Bidspirit tells us about a sale the moment a bill is issued or changes. Nothing here asks Bidspirit anything: the
@@ -177,6 +178,12 @@ async function processDelivery(connection: NonNullable<Awaited<ReturnType<typeof
   if (type === "TEST") {
     await db.saleEvent.create({ data: { organizationId: connection.organizationId, kind: EVENT_KIND, data: asJson({ deliveryId, event: "TEST", summary: "אירוע בדיקה התקבל והחתימה אומתה" }) } });
     return ok("אירוע בדיקה");
+  }
+  if (type === "AUCTION_DAY_ENDED") {
+    // the bills of the day are issued around now: look soon (and again later) for winners whose bill did not come
+    const auctionId = (parsed as { auctionId?: string | number }).auctionId;
+    if (auctionId !== undefined && auctionId !== null) requestBillsCheck(connection.organizationId, houseId, String(auctionId));
+    return ok("סיום יום מכירה: נקבעה בדיקת חשבונות");
   }
   if ((type !== "SALE_CREATED" && type !== "SALE_STATUS_CHANGED") || !parsed.sale) return ok(`סוג ${type}: אושר ולא טופל`);
 

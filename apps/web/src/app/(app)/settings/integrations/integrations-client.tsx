@@ -209,6 +209,20 @@ const OUTCOME_LABEL: Record<string, string> = { SOLD: "נרשם כנמכר", UNC
 function Webhook({ c, form, setForm }: { c: ConnectionDto; form: ReturnType<typeof formOf>; setForm: (f: ReturnType<typeof formOf>) => void }) {
   const [rows, setRows] = useState<Delivery[] | null>(null);
   const [origin, setOrigin] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [check, setCheck] = useState<string[] | null>(null);
+  const runCheck = async () => {
+    setChecking(true);
+    try {
+      const r = await api<{ ran: boolean; reason?: string; sales?: { summary: string }[] }>("/api/integrations/bidspirit/connections/" + c.houseId + "/bills-check", { method: "POST", json: {} });
+      setCheck(r.ran ? (r.sales?.length ? r.sales.map((x) => x.summary) : ["אין לוטים שנמכרו בביטספיריט במכירה המקושרת"]) : [r.reason ?? "הבדיקה לא רצה"]);
+      load();
+    } catch (e) {
+      setCheck([errorMessage(e)]);
+    } finally {
+      setChecking(false);
+    }
+  };
   const load = useCallback(() => void api<{ deliveries: Delivery[] }>("/api/integrations/bidspirit/connections/" + c.houseId + "/deliveries").then((r) => setRows(r.deliveries)).catch(() => setRows([])), [c.houseId]);
   useEffect(() => {
     setOrigin(window.location.origin);
@@ -224,8 +238,16 @@ function Webhook({ c, form, setForm }: { c: ConnectionDto; form: ReturnType<type
       </Field>
       <div className="flex items-center justify-between">
         <h4 className="text-[13px] font-semibold">מה התקבל לאחרונה</h4>
-        <Button onClick={load}>רענון</Button>
+        <div className="flex gap-2">
+          <Button onClick={runCheck} loading={checking} data-testid="bills-check">בדיקת זוכים ללא חשבון</Button>
+          <Button onClick={load}>רענון</Button>
+        </div>
       </div>
+      {check && (
+        <div className="rounded-md border border-rule p-3 text-[12.5px]" data-testid="bills-check-result">
+          {check.map((t, i) => <p key={i} className={i ? "mt-1" : ""}>{t}</p>)}
+        </div>
+      )}
       {rows === null ? (
         <p className="text-[12.5px] text-muted">טוען…</p>
       ) : rows.length === 0 ? (
