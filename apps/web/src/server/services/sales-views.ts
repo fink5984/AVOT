@@ -99,7 +99,8 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
       ...(catalogOnly ? { catalog: { ...catalogScope(user), ...(houseIds.length ? { auctionHouseId: { in: houseIds } } : {}) } } : user.houseIds === null ? {} : { OR: [{ catalogId: null }, { catalog: catalogScope(user) }] }),
       ...(catalogIds.length ? { catalogId: { in: catalogIds } } : {}),
       ...(f.customerId ? { customerId: f.customerId } : {}),
-      ...(words.length ? { AND: words.map(wordMatch) } : {}),
+      // a legacy sale of a book that was moved to the recycle bin leaves this list with it (restoring the book brings it back)
+      AND: [{ OR: [{ item: null }, { item: { deletionRequestedAt: null } }] }, ...words.map(wordMatch)],
     },
     include: {
       lot: { select: { id: true, lotNumber: true, title: true, primaryAssetId: true, startingPrice: true } },

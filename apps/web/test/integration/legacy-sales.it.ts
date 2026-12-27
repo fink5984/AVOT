@@ -78,6 +78,16 @@ describe.skipIf(!hasDb)("active stock vs sold vs warehouse, and sales from the o
     expect((await row(item.id)).title).toBe(item.title);
   });
 
+  it("an old sale of a book that went to the recycle bin leaves 'נמכרו', and comes back when the book is restored", async () => {
+    const item = await shelved();
+    await markLegacySold(ctx.editor, item.id);
+    expect((await listSold(ctx.editor, { q: item.inventoryNumber })).rows).toHaveLength(1);
+    await db.inventoryItem.update({ where: { id: item.id }, data: { deletionRequestedAt: new Date() } });
+    expect((await listSold(ctx.editor, { q: item.inventoryNumber })).rows).toHaveLength(0);
+    await db.inventoryItem.update({ where: { id: item.id }, data: { deletionRequestedAt: null } });
+    expect((await listSold(ctx.editor, { q: item.inventoryNumber })).rows).toHaveLength(1);
+  });
+
   it("a double click and two parallel requests make ONE sale", async () => {
     const item = await shelved();
     const rs = await Promise.all([markLegacySold(ctx.editor, item.id), markLegacySold(ctx.editor, item.id), markLegacySold(ctx.admin, item.id)]);
