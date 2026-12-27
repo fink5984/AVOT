@@ -1,13 +1,14 @@
 import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { db } from "../db";
+import { db, type Tx } from "../db";
 import { asJson } from "../json";
 import { log } from "../log";
 import { AppError } from "../errors";
 import type { DevicePrincipal } from "../auth/principal";
 import { attachIdentities, createCustomerTx, matchCustomer } from "../services/customers";
 import { recordSaleTx } from "../services/sales";
+import { addMoney, cmpMoney } from "@/lib/money";
 import { connectionOfHouse, environmentOf, webhookSecretOf } from "./connection";
 import { EVENT_KIND, RAW_KIND } from "./events";
 import { requestCustomerPull } from "./customer-sync";
@@ -51,6 +52,8 @@ const saleSchema = z.object({
   currency: z.string().nullish(),
   buyerRef: z.union([z.string(), z.number()]).nullish(),
   billNumber: z.union([z.string(), z.number()]).nullish(),
+  paymentMethod: z.string().nullish(),
+  statusTime: z.string().nullish(),
   auction: z.object({ id: z.union([z.string(), z.number()]) }).passthrough().nullish(),
   items: z.array(z.object({ itemId: z.union([z.string(), z.number()]), lotNumber: z.union([z.string(), z.number()]).nullish(), price: z.number().nullish() })).default([]),
 });
@@ -200,6 +203,32 @@ async function processDelivery(connection: NonNullable<Awaited<ReturnType<typeof
   return ok("טופל");
 }
 
+
+const PAYMENT_METHOD_LABEL: Record<string, string> = { CARD: "כרטיס אשראי (ביטספיריט)", OTHER: "ביטספיריט - אחר", BANK_TRANSFER: "העברה בנקאית (ביטספיריט)" };
+
+/**
+ * A bill that Bidspirit reports PAID is paid in full: one payment is written on the buyer's order for what AVOT charges
+ * for the bill's lots (hammer, and commission/tax where known) - never the bill's own amounts, which are in shekels at
+ * the bill's rate. It is written once per bill and order (the external id is the bill), so a repeated or later notice
+ * adds nothing. A bill that goes back to unpaid, is cancelled or refunded never voids a payment by itself.
+ */
+async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSchema>, results: LotResult[], customerId: string, catalogId: string): Promise<{ amount: string; created: boolean } | null> {
+  const ids = results.filter((r) => (r.outcome === "SOLD" || r.outcome === "UNCHANGED") && r.purchaseId).map((r) => r.purchaseId!);
+  if (!ids.length) return null;
+  const purchases = await tx.purchase.findMany({ where: { id: { in: ids }, status: "ACTIVE", orderId: { not: null } }, select: { orderId: true, hammerPrice: true, buyerPremium: true, tax: true } });
+  const orderId = purchases[0]?.orderId;
+  if (!orderId) return null;
+  const externalId = `bidspirit:${sale.saleId}:${orderId}`;
+  if (await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true } })) return { amount: "", created: false };
+  const amount = addMoney(...purchases.filter((p) => p.orderId === orderId).map((p) => addMoney(p.hammerPrice?.toFixed(2), p.buyerPremium?.toFixed(2), p.tax?.toFixed(2))));
+  if (cmpMoney(amount, "0.00") <= 0) return null;
+  const at = sale.statusTime ? new Date(sale.statusTime) : null;
+  const method = (sale.paymentMethod && PAYMENT_METHOD_LABEL[sale.paymentMethod]) || (sale.paymentMethod ? `ביטספיריט - ${sale.paymentMethod}` : "ביטספיריט");
+  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: `חשבון ${sale.billNumber ?? sale.saleId}`, source: "IMPORT", externalId } });
+  await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: pay.id, amount, method, source: "bidspirit", saleId: sale.saleId }) } });
+  return { amount, created: true };
+}
+
 async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null): Promise<{ openedBuyer: boolean }> {
   const base = { deliveryId, event, saleId: sale.saleId, status: sale.status, previousStatus, billNumber: sale.billNumber ?? null, buyerRef: sale.buyerRef ?? null,
     // the currency written on the bill is only kept in the log: Bidspirit labels this house's bills ILS while the prices are the dollar prices of the sale, so it is not a reason to refuse
@@ -216,7 +245,9 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     // never undone by itself: the lots keep what was recorded until a person decides
     const recorded = await db.purchase.findMany({ where: { organizationId: orgId, externalTransactionId: { startsWith: `bidspirit:${sale.saleId}:` } }, select: { id: true, lotId: true, status: true } });
     const lots = recorded.map((p) => ({ purchaseId: p.id, lotId: p.lotId, purchaseStatus: p.status }));
-    return noted(await note(link.catalogId, null, { summary: sale.status === "CANCELLED" ? "החשבון בוטל בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית" : "החשבון הוחזר בביטספיריט. הרכישות שנרשמו לא שונו - יש לטפל ידנית", needsAttention: true, lots }));
+    const paid = await db.payment.count({ where: { organizationId: orgId, status: "RECORDED", externalId: { startsWith: `bidspirit:${sale.saleId}:` } } });
+    const tail = paid ? " התשלום שנרשם לא בוטל." : "";
+    return noted(await note(link.catalogId, null, { summary: (sale.status === "CANCELLED" ? "החשבון בוטל בביטספיריט. הרכישות שנרשמו לא שונו" : "החשבון הוחזר בביטספיריט. הרכישות שנרשמו לא שונו") + `.${tail} יש לטפל ידנית`, needsAttention: true, lots }));
   }
   const buyerId = buyerIdOf(sale.buyerRef);
   if (!buyerId) return noted(await note(link.catalogId, null, { summary: "בחשבון אין מזהה קונה: לא נקלט", needsAttention: true }));
@@ -235,7 +266,7 @@ async function applySale(orgId: string, environment: string, connectionId: strin
         customerId = c.id;
         created = true;
       } else {
-        return { customerId: null as string | null, created: false, results: [] as LotResult[], ambiguous: true };
+        return { customerId: null as string | null, created: false, results: [] as LotResult[], ambiguous: true, payment: null as { amount: string; created: boolean } | null };
       }
       await attachIdentities(tx, orgId, customerId, { system: "bidspirit", buyerId });
 
@@ -277,7 +308,8 @@ async function applySale(orgId: string, environment: string, connectionId: strin
           results.push({ itemId, lotNumber, lotId: ext.lotId, price, outcome: "CONFLICT", message: e.message });
         }
       }
-      return { customerId, created, results, ambiguous: false };
+      const payment = sale.status === "PAID" ? await recordBillPaid(tx, orgId, sale, results, customerId, link.catalogId) : null;
+      return { customerId, created, results, ambiguous: false, payment };
     },
     { timeout: 30_000, maxWait: 10_000 },
   );
@@ -285,9 +317,12 @@ async function applySale(orgId: string, environment: string, connectionId: strin
   if (out.ambiguous) return noted(await note(link.catalogId, null, { summary: "לא ברור מי הלקוח (כמה לקוחות עם אותו מזהה). לא נקלט", needsAttention: true }));
   const count = (o: Outcome) => out.results.filter((r) => r.outcome === o).length;
   const needsAttention = out.results.some((r) => r.outcome === "CONFLICT" || r.outcome === "NO_LOT" || r.outcome === "NO_PRICE");
+  // a bill that went back to unpaid after being paid: the payment already written stays until a person decides
+  const reverted = previousStatus === "PAID" && sale.status === "PENDING_PAYMENT";
   await note(link.catalogId, out.customerId, {
-    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}`,
-    needsAttention,
+    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount})` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
+    needsAttention: needsAttention || reverted,
+    payment: out.payment?.created ? { amount: out.payment.amount } : undefined,
     newCustomer: out.created,
     lots: out.results,
   });
@@ -305,7 +340,7 @@ export async function recentDeliveries(organizationId: string, limit = 30) {
  * notice of it, exactly as a delivery would - for notices that were turned away or only logged before a fix. Nothing is
  * undone: what is already recorded stays (an identical record is "unchanged"). With apply false it only counts the bills.
  */
-export async function replayKeptDeliveries(houseId: string, opts: { since: Date; apply: boolean }): Promise<{ bills: number; applied: number; openedBuyers: number }> {
+export async function replayKeptDeliveries(houseId: string, opts: { since: Date; apply: boolean; /** only these bills ("bill-432") */ onlySaleIds?: string[] }): Promise<{ bills: number; applied: number; openedBuyers: number }> {
   const connection = await connectionOfHouse(houseId);
   if (!connection) throw new AppError("NOT_FOUND", "אין חיבור לבית המכירות");
   const rows = await db.saleEvent.findMany({ where: { organizationId: connection.organizationId, kind: RAW_KIND, createdAt: { gte: opts.since }, data: { path: ["signatureValid"], equals: true } }, orderBy: { createdAt: "asc" } });
@@ -316,6 +351,7 @@ export async function replayKeptDeliveries(houseId: string, opts: { since: Date;
     try {
       const parsed = bodySchema.parse(JSON.parse(d.body));
       if ((parsed.notificationType !== "SALE_CREATED" && parsed.notificationType !== "SALE_STATUS_CHANGED") || !parsed.sale) continue;
+      if (opts.onlySaleIds && !opts.onlySaleIds.includes(parsed.sale.saleId)) continue;
       latest.set(parsed.sale.saleId, { sale: parsed.sale, event: parsed.notificationType, previousStatus: parsed.previousStatus ?? null, deliveryId: d.deliveryId ?? null });
     } catch {
       /* an unreadable copy stays as it is */

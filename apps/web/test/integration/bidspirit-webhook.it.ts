@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import path from "node:path";
 import { db } from "@/server/db";
+import { orderLedger } from "@/server/services/sales";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
@@ -161,6 +162,38 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(groupUnrecorded([{ id: 9, itemIndex: "7", buyerId: 1, soldPrice: 5 }], new Map(), new Set()).get("1")?.lots).toHaveLength(1);
     const r = await deliver(org.house.id, { notificationType: "AUCTION_DAY_ENDED", auctionId: Number(AUCTION), auctionNumber: "9", endedDayIndex: 1 });
     expect(r).toEqual({ status: 200, body: { success: true } });
+  });
+
+  it("a paid bill writes one payment on the buyer's order for what AVOT charges; repeats add nothing; going back to unpaid or a refund never voids it", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lotP1 = await lotWithExternal(org, catalogId, link.id, "ספר ששולם א", "9101", "11");
+    const lotP2 = await lotWithExternal(org, catalogId, link.id, "ספר ששולם ב", "9102", "12");
+    const items = [{ itemId: 9101, lotNumber: "11", price: 120 }, { itemId: 9102, lotNumber: "12", price: 30.5 }];
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-88", items }) });
+    expect(await db.payment.count({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-88:" } } })).toBe(0);
+    const paidSale = sale({ saleId: "bill-88", status: "PAID", paymentMethod: "CARD", statusTime: "2026-12-27T21:17:50.045Z", items });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: paidSale });
+    const pays = await db.payment.findMany({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-88:" } } });
+    expect(pays).toHaveLength(1);
+    expect(pays[0]).toMatchObject({ source: "IMPORT", status: "RECORDED", method: "כרטיס אשראי (ביטספיריט)" });
+    expect(pays[0]!.amount.toFixed(2)).toBe("150.50");
+    const p1 = await db.purchase.findFirstOrThrow({ where: { lotId: lotP1, status: "ACTIVE" } });
+    const ledger = await orderLedger(db, p1.orderId);
+    // payments settle an order's purchases in lot order (this buyer has other unpaid bills in the same order), so the order's paid total is what is checked
+    expect(ledger.paid).toBe("150.50");
+    // the same notice again (new delivery id), then back to unpaid, then a refund: nothing more is written, nothing voided
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: paidSale });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-88", status: "PENDING_PAYMENT", items }) });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-88", status: "REFUNDED", items }) });
+    const after = await db.payment.findMany({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-88:" } } });
+    expect(after).toHaveLength(1);
+    expect(after[0]!.status).toBe("RECORDED");
+    const logs = await db.saleEvent.findMany({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-88" } }, orderBy: { createdAt: "asc" } });
+    const texts = logs.map((l) => (l.data as { summary: string }).summary);
+    expect(texts.some((t) => t.includes("נרשם תשלום"))).toBe(true);
+    expect(texts.some((t) => t.includes("חזר למצב ממתין לתשלום"))).toBe(true);
+    expect(texts.some((t) => t.includes("התשלום שנרשם לא בוטל") && t.includes("הוחזר"))).toBe(true);
+    expect(lotP2).toBeTruthy();
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {
