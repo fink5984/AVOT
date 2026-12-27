@@ -451,7 +451,11 @@ async function syncItem(run: RunWithSale, item: SyncRunItem, platform: SalesPlat
   const row = await db.externalLot.findUniqueOrThrow({ where: { id: item.externalLotId }, include: { images: { where: { status: { not: "RETIRED" } } } } });
   const lot = await db.lot.findFirst({ where: { id: item.lotId, catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null } });
   if (!lot) return failLot(item, "הלוט הוצא מהקטלוג בזמן הסנכרון", "manual");
-  if (!(await picturesUnchanged(run, payload, run.sale.catalogId))) return failLot(item, "תמונה של הלוט השתנתה בזמן הסנכרון. הלוט ממתין לסנכרון הבא.", "temporary");
+  // a lot held back that only follows its number goes with what was last sent, pictures included: nothing of them is new, so the pictures having changed since is no reason to wait
+  const was = row.syncedSnapshot as LotPayload | null;
+  const to = payload.fields.itemIndex;
+  const onlyItsNumber = !!was && !!to && to !== was.fields.itemIndex && payloadHash({ ...was, fields: { ...was.fields, itemIndex: to } }) === payloadHash(payload);
+  if (!onlyItsNumber && !(await picturesUnchanged(run, payload, run.sale.catalogId))) return failLot(item, "תמונה של הלוט השתנתה בזמן הסנכרון. הלוט ממתין לסנכרון הבא.", "temporary");
 
   const active = await db.lot.findMany({ where: { catalogId: run.sale.catalogId, assignmentStatus: "ACTIVE", mergedIntoLotId: null }, select: { id: true } });
   const others = await db.externalLot.findMany({ where: { saleId: run.saleId, id: { not: row.id }, externalId: { not: null }, lotId: { in: active.map((l) => l.id) } }, select: { externalId: true } });
