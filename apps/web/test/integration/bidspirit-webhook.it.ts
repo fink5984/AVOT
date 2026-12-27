@@ -168,19 +168,27 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
     const lotP1 = await lotWithExternal(org, catalogId, link.id, "ספר ששולם א", "9101", "11");
     const lotP2 = await lotWithExternal(org, catalogId, link.id, "ספר ששולם ב", "9102", "12");
-    const items = [{ itemId: 9101, lotNumber: "11", price: 120 }, { itemId: 9102, lotNumber: "12", price: 30.5 }];
-    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-88", items }) });
+    const items = [{ itemId: 9101, lotNumber: "11", price: 100 }, { itemId: 9102, lotNumber: "12", price: 50 }];
+    // the bill's amounts are shekels at 3.31: lots 496.5 (= 150 x 3.31), commission 124, tax 3.31, total 640 (a little more than the sum: a fee)
+    const amounts = { items: 496.5, buyersPremium: 124, tax: 3.31, shipping: 0, total: 640 };
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-88", amounts, items }) });
     expect(await db.payment.count({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-88:" } } })).toBe(0);
-    const paidSale = sale({ saleId: "bill-88", status: "PAID", paymentMethod: "CARD", statusTime: "2026-12-27T21:17:50.045Z", items });
+    const paidSale = sale({ saleId: "bill-88", amounts, status: "PAID", paymentMethod: "CARD", statusTime: "2026-12-27T21:17:50.045Z", items });
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: paidSale });
     const pays = await db.payment.findMany({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-88:" } } });
     expect(pays).toHaveLength(1);
     expect(pays[0]).toMatchObject({ source: "IMPORT", status: "RECORDED", method: "כרטיס אשראי (ביטספיריט)" });
-    expect(pays[0]!.amount.toFixed(2)).toBe("150.50");
+    // charged: hammer 150 + commission 124/3.31 = 37.46 + tax 3.31/3.31 = 1.00
+    expect(pays[0]!.amount.toFixed(2)).toBe("188.46");
+    expect(pays[0]!.reference).toContain("₪640");
+    const bought = await db.purchase.findMany({ where: { lotId: { in: [lotP1, lotP2] }, status: "ACTIVE" }, orderBy: { hammerPrice: "desc" } });
+    expect(bought.map((x) => x.hammerPrice?.toFixed(2))).toEqual(["100.00", "50.00"]);
+    expect(bought.reduce((n, x) => n + Number(x.buyerPremium), 0).toFixed(2)).toBe("37.46");
+    expect(bought.reduce((n, x) => n + Number(x.tax), 0).toFixed(2)).toBe("1.00");
     const p1 = await db.purchase.findFirstOrThrow({ where: { lotId: lotP1, status: "ACTIVE" } });
     const ledger = await orderLedger(db, p1.orderId);
     // payments settle an order's purchases in lot order (this buyer has other unpaid bills in the same order), so the order's paid total is what is checked
-    expect(ledger.paid).toBe("150.50");
+    expect(ledger.paid).toBe("188.46");
     // the same notice again (new delivery id), then back to unpaid, then a refund: nothing more is written, nothing voided
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: paidSale });
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-88", status: "PENDING_PAYMENT", items }) });
@@ -194,6 +202,41 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(texts.some((t) => t.includes("חזר למצב ממתין לתשלום"))).toBe(true);
     expect(texts.some((t) => t.includes("התשלום שנרשם לא בוטל") && t.includes("הוחזר"))).toBe(true);
     expect(lotP2).toBeTruthy();
+  });
+
+  it("a purchase recorded with the hammer only gets the bill's commission and tax later, and never over what is already known", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lotF = await lotWithExternal(org, catalogId, link.id, "ספר להשלמה", "9201", "21");
+    const items = [{ itemId: 9201, lotNumber: "21", price: 200 }];
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-91", items }) });
+    const first = await db.purchase.findFirstOrThrow({ where: { lotId: lotF, status: "ACTIVE" } });
+    expect(first.buyerPremium).toBeNull();
+    const amounts = { items: 662, buyersPremium: 165.5, tax: 0, shipping: 0, total: 827.5 };
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: sale({ saleId: "bill-91", amounts, items }) });
+    const filled = await db.purchase.findUniqueOrThrow({ where: { id: first.id } });
+    expect(filled.buyerPremium?.toFixed(2)).toBe("50.00");
+    expect(filled.tax?.toFixed(2)).toBe("0.00");
+    // a different amount in a later notice does not overwrite what is now known
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: sale({ saleId: "bill-91", amounts: { ...amounts, buyersPremium: 331 }, items }) });
+    expect((await db.purchase.findUniqueOrThrow({ where: { id: first.id } })).buyerPremium?.toFixed(2)).toBe("50.00");
+  });
+
+  it("a payment this import wrote at the hammer only is brought up to the charge once the commission is read, never a payment a person wrote", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lotG = await lotWithExternal(org, catalogId, link.id, "ספר לתיקון תשלום", "9301", "31");
+    const items = [{ itemId: 9301, lotNumber: "31", price: 100 }];
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-93", items }) });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: sale({ saleId: "bill-93", status: "PAID", paymentMethod: "CARD", items }) });
+    const pay = () => db.payment.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-93:" } } });
+    expect((await pay()).amount.toFixed(2)).toBe("100.00");
+    const amounts = { items: 331, buyersPremium: 82.75, tax: 0, shipping: 0, total: 413.75 };
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-93", status: "PAID", paymentMethod: "CARD", amounts, items }) });
+    expect((await db.purchase.findFirstOrThrow({ where: { lotId: lotG, status: "ACTIVE" } })).buyerPremium?.toFixed(2)).toBe("25.00");
+    expect((await pay()).amount.toFixed(2)).toBe("125.00");
+    // a person's own correction is left alone
+    await db.payment.update({ where: { id: (await pay()).id }, data: { source: "MANUAL" } });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-93", status: "PAID", paymentMethod: "CARD", amounts: { ...amounts, buyersPremium: 0 }, items }) });
+    expect((await pay()).amount.toFixed(2)).toBe("125.00");
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {

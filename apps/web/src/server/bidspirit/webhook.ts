@@ -52,6 +52,7 @@ const saleSchema = z.object({
   currency: z.string().nullish(),
   buyerRef: z.union([z.string(), z.number()]).nullish(),
   billNumber: z.union([z.string(), z.number()]).nullish(),
+  amounts: z.object({ items: z.number().nullish(), buyersPremium: z.number().nullish(), tax: z.number().nullish(), shipping: z.number().nullish(), total: z.number().nullish() }).passthrough().nullish(),
   paymentMethod: z.string().nullish(),
   statusTime: z.string().nullish(),
   auction: z.object({ id: z.union([z.string(), z.number()]) }).passthrough().nullish(),
@@ -204,6 +205,40 @@ async function processDelivery(connection: NonNullable<Awaited<ReturnType<typeof
 }
 
 
+/**
+ * What the bill charged on top of the hammer prices, in dollars. The bill's amounts are in shekels at the bill's own rate,
+ * which the notice does not name but gives away: the lots' total in shekels over the hammer prices' total. The buyer's
+ * commission and the tax are split over the lots by hammer price (the last lot takes the cent that is left). A bill
+ * without usable amounts gives null and everything stays hammer only.
+ */
+export interface BillMoney {
+  rate: number;
+  premiumUsd: number;
+  taxUsd: number;
+  totalUsd: number;
+  hammerSum: number;
+}
+export function billMoney(sale: { amounts?: { items?: number | null; buyersPremium?: number | null; tax?: number | null; total?: number | null } | null; items: { price?: number | null }[] }): BillMoney | null {
+  const a = sale.amounts;
+  const hammerSum = sale.items.reduce((n, i) => n + (i.price ?? 0), 0);
+  if (!a || !a.items || a.items <= 0 || hammerSum <= 0) return null;
+  const rate = a.items / hammerSum;
+  if (!Number.isFinite(rate) || rate < 0.5 || rate > 20) return null;
+  const usd = (v: number | null | undefined) => Math.round(((v ?? 0) / rate) * 100) / 100;
+  return { rate, premiumUsd: usd(a.buyersPremium), taxUsd: usd(a.tax), totalUsd: usd(a.total ?? a.items), hammerSum };
+}
+/** a share of `total` (dollars) for each weight, to the cent, the last share taking what is left */
+export function splitByWeight(total: number, weights: number[]): number[] {
+  const sum = weights.reduce((n, w) => n + w, 0);
+  if (sum <= 0) return weights.map(() => 0);
+  let left = Math.round(total * 100);
+  return weights.map((w, i) => {
+    const part = i === weights.length - 1 ? left : Math.round((total * 100 * w) / sum);
+    left -= part;
+    return part / 100;
+  });
+}
+
 const PAYMENT_METHOD_LABEL: Record<string, string> = { CARD: "כרטיס אשראי (ביטספיריט)", OTHER: "ביטספיריט - אחר", BANK_TRANSFER: "העברה בנקאית (ביטספיריט)" };
 
 /**
@@ -212,20 +247,31 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = { CARD: "כרטיס אשר�
  * the bill's rate. It is written once per bill and order (the external id is the bill), so a repeated or later notice
  * adds nothing. A bill that goes back to unpaid, is cancelled or refunded never voids a payment by itself.
  */
-async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSchema>, results: LotResult[], customerId: string, catalogId: string): Promise<{ amount: string; created: boolean } | null> {
+async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSchema>, results: LotResult[], customerId: string, catalogId: string, money: BillMoney | null): Promise<{ amount: string; created: boolean; corrected?: boolean } | null> {
   const ids = results.filter((r) => (r.outcome === "SOLD" || r.outcome === "UNCHANGED") && r.purchaseId).map((r) => r.purchaseId!);
   if (!ids.length) return null;
   const purchases = await tx.purchase.findMany({ where: { id: { in: ids }, status: "ACTIVE", orderId: { not: null } }, select: { orderId: true, hammerPrice: true, buyerPremium: true, tax: true } });
   const orderId = purchases[0]?.orderId;
   if (!orderId) return null;
   const externalId = `bidspirit:${sale.saleId}:${orderId}`;
-  if (await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true } })) return { amount: "", created: false };
+  // what AVOT charges for these lots: hammer, and the commission and tax taken from the bill
   const amount = addMoney(...purchases.filter((p) => p.orderId === orderId).map((p) => addMoney(p.hammerPrice?.toFixed(2), p.buyerPremium?.toFixed(2), p.tax?.toFixed(2))));
+  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true } });
+  if (existing) {
+    // written by this import before the commission and tax were known: brought up to the charge now (never a payment a person wrote or voided)
+    if (existing.source === "IMPORT" && existing.status === "RECORDED" && cmpMoney(existing.amount.toFixed(2), amount) !== 0 && cmpMoney(amount, "0.00") > 0) {
+      await tx.payment.update({ where: { id: existing.id }, data: { amount } });
+      return { amount, created: false, corrected: true };
+    }
+    return { amount: "", created: false };
+  }
   if (cmpMoney(amount, "0.00") <= 0) return null;
   const at = sale.statusTime ? new Date(sale.statusTime) : null;
   const method = (sale.paymentMethod && PAYMENT_METHOD_LABEL[sale.paymentMethod]) || (sale.paymentMethod ? `ביטספיריט - ${sale.paymentMethod}` : "ביטספיריט");
-  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: `חשבון ${sale.billNumber ?? sale.saleId}`, source: "IMPORT", externalId } });
-  await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: pay.id, amount, method, source: "bidspirit", saleId: sale.saleId }) } });
+  // the bill's own total (shekels) stays visible in the reference; anything above AVOT's charge (shipping, a card fee) is not part of the order
+  const billTotal = sale.amounts?.total != null ? ` · החשבון: ₪${sale.amounts.total}${money ? ` (כ-$${money.totalUsd})` : ""}` : "";
+  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: `חשבון ${sale.billNumber ?? sale.saleId}${billTotal}`, source: "IMPORT", externalId } });
+  await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: pay.id, amount, method, source: "bidspirit", saleId: sale.saleId, billTotalIls: sale.amounts?.total ?? null }) } });
   return { amount, created: true };
 }
 
@@ -266,12 +312,18 @@ async function applySale(orgId: string, environment: string, connectionId: strin
         customerId = c.id;
         created = true;
       } else {
-        return { customerId: null as string | null, created: false, results: [] as LotResult[], ambiguous: true, payment: null as { amount: string; created: boolean } | null };
+        return { customerId: null as string | null, created: false, results: [] as LotResult[], ambiguous: true, payment: null as { amount: string; created: boolean; corrected?: boolean } | null, filled: 0 };
       }
       await attachIdentities(tx, orgId, customerId, { system: "bidspirit", buyerId });
 
       const results: LotResult[] = [];
-      for (const it of sale.items) {
+      // the commission and tax of the bill, split over its lots by hammer price (null: hammer only)
+      const money = billMoney(sale);
+      const weights = sale.items.map((i) => i.price ?? 0);
+      const premiumShare = money ? splitByWeight(money.premiumUsd, weights) : null;
+      const taxShare = money ? splitByWeight(money.taxUsd, weights) : null;
+      let filled = 0;
+      for (const [idx, it] of sale.items.entries()) {
         const itemId = String(it.itemId);
         const lotNumber = it.lotNumber === null || it.lotNumber === undefined ? null : String(it.lotNumber);
         // the lot this catalog sent: by the id Bidspirit gave it, else by the number it carries there (only when that is unambiguous)
@@ -293,6 +345,11 @@ async function applySale(orgId: string, environment: string, connectionId: strin
         const active = await tx.purchase.findFirst({ where: { organizationId: orgId, lotId: ext.lotId, status: "ACTIVE" } });
         if (active) {
           const same = active.customerId === customerId && active.hammerPrice?.toFixed(2) === price;
+          // a purchase recorded before the bill's commission and tax were read gets them now - never over what is known
+          if (same && premiumShare && taxShare && active.buyerPremium === null && active.tax === null) {
+            await tx.purchase.update({ where: { id: active.id }, data: { buyerPremium: premiumShare[idx]!.toFixed(2), tax: taxShare[idx]!.toFixed(2) } });
+            filled += 1;
+          }
           results.push({ itemId, lotNumber, lotId: ext.lotId, purchaseId: active.id, price, outcome: same ? "UNCHANGED" : "CONFLICT", ...(same ? {} : { message: "כבר רשומה רכישה אחרת (קונה או מחיר שונים). לא שונתה" }) });
           continue;
         }
@@ -301,15 +358,15 @@ async function applySale(orgId: string, environment: string, connectionId: strin
           continue;
         }
         try {
-          const p = await recordSaleTx(tx, principal, { lotId: ext.lotId, customerId, hammerPrice: price, source: "IMPORT", externalTransactionId: txnId, orderExternalId: sale.billNumber === null || sale.billNumber === undefined ? null : String(sale.billNumber) });
+          const p = await recordSaleTx(tx, principal, { lotId: ext.lotId, customerId, hammerPrice: price, buyerPremium: premiumShare ? premiumShare[idx]!.toFixed(2) : null, tax: taxShare ? taxShare[idx]!.toFixed(2) : null, source: "IMPORT", externalTransactionId: txnId, orderExternalId: sale.billNumber === null || sale.billNumber === undefined ? null : String(sale.billNumber) });
           results.push({ itemId, lotNumber, lotId: ext.lotId, purchaseId: p.id, price, outcome: "SOLD" });
         } catch (e) {
           if (!(e instanceof AppError)) throw e;
           results.push({ itemId, lotNumber, lotId: ext.lotId, price, outcome: "CONFLICT", message: e.message });
         }
       }
-      const payment = sale.status === "PAID" ? await recordBillPaid(tx, orgId, sale, results, customerId, link.catalogId) : null;
-      return { customerId, created, results, ambiguous: false, payment };
+      const payment = sale.status === "PAID" ? await recordBillPaid(tx, orgId, sale, results, customerId, link.catalogId, money) : null;
+      return { customerId, created, results, ambiguous: false, payment, filled };
     },
     { timeout: 30_000, maxWait: 10_000 },
   );
@@ -320,7 +377,7 @@ async function applySale(orgId: string, environment: string, connectionId: strin
   // a bill that went back to unpaid after being paid: the payment already written stays until a person decides
   const reverted = previousStatus === "PAID" && sale.status === "PENDING_PAYMENT";
   await note(link.catalogId, out.customerId, {
-    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount})` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
+    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
     needsAttention: needsAttention || reverted,
     payment: out.payment?.created ? { amount: out.payment.amount } : undefined,
     newCustomer: out.created,
