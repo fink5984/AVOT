@@ -28,7 +28,7 @@ import { BooksPanel, type LotBook } from "./books-panel";
 import { CombinedGallery, type GalleryAsset } from "./combined-gallery";
 import { englishSegments, readTextFormat } from "@/lib/rich-text";
 import { PublishLockBar } from "@/components/publish-lock-bar";
-import { PUBLISH_LOCK_MESSAGE, publishLockOfLot } from "@/server/services/publish-lock";
+import { PUBLISH_LOCK_MESSAGE, SOLD_LOCK_MESSAGE, publishLockOfLot } from "@/server/services/publish-lock";
 import { LotTextPanel } from "./lot-text";
 import { LotMedia } from "./lot-media";
 import { lotApprovalBlock } from "@/server/services/lot-approval";
@@ -129,7 +129,7 @@ export async function CombinedLotView({ lot, user, selectedBook }: { lot: Lot; u
   // "ניהול עצמאי": the shared text of a combined lot of a self-managed consignor is read-only for everybody but an admin
   const managedLock = user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, composition.members[0]?.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
   const publishLock = await publishLockOfLot(user, composition.members[0]!.lotId);
-  const textLock = publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managedLock;
+  const textLock = publishLock?.sold ? SOLD_LOCK_MESSAGE : publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managedLock;
   const canCapture = can(user.role, "photo.capture");
   const sold = lot.commercialStatus === "SOLD";
   const pagerBtn = "h-9 gap-1 px-2.5";

@@ -26,7 +26,7 @@ import { LotControls, LotDetails, LotMenu, LotNotes } from "./lot-client";
 import { CATALOG_MANAGED_MESSAGE, isConsignorManaged } from "@/server/services/catalog-ownership";
 import { LotDisplayPanel } from "./lot-display";
 import { LotPricePanel } from "@/components/lot-price-panel";
-import { publishLockOfLot } from "@/server/services/publish-lock";
+import { publishLockOfLot, SOLD_LOCK_MESSAGE } from "@/server/services/publish-lock";
 import { SalePanel } from "@/components/sales/sale-panel";
 import { locationInclude, locationLabel } from "@/server/services/location-label";
 import { ITEM_FORMAT_FIELDS, readTextFormat, segmentsFor } from "@/lib/rich-text";
@@ -84,7 +84,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
 
   const unmet = progress.filter((p) => !p.satisfied).map((p) => t.category[p.category]);
   const publishLock = await publishLockOfLot(user, lot.id);
-  const textLock = publishLock && !publishLock.open ? "הקטלוג פורסם לציבור: התוכן והמחיר נעולים. אפשר לפתוח לעריכה באישור מנהל (למעלה בעמוד)." : isAiBusy(lot.item.aiStatus) ? AI_TEXT_LOCK_MESSAGE : user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
+  const textLock = publishLock?.sold ? SOLD_LOCK_MESSAGE : publishLock && !publishLock.open ? "הקטלוג פורסם לציבור: התוכן והמחיר נעולים. אפשר לפתוח לעריכה באישור מנהל (למעלה בעמוד)." : isAiBusy(lot.item.aiStatus) ? AI_TEXT_LOCK_MESSAGE : user.role !== "ADMIN" && (await isConsignorManaged(user.organizationId, lot.item.consignorId)) ? CATALOG_MANAGED_MESSAGE : null;
   const canCapture = can(user.role, "photo.capture");
   const canEdit = can(user.role, "lot.edit");
   const initialCategory = PHOTO_CATEGORIES.includes(category as PhotoCategory) ? (category as PhotoCategory) : "ALL";

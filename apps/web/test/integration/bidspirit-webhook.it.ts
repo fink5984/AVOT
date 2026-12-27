@@ -4,6 +4,10 @@ import path from "node:path";
 import { db } from "@/server/db";
 import { orderLedger, releaseMany } from "@/server/services/sales";
 import { listSold, shekelsOf } from "@/server/services/sales-views";
+import { updateLot } from "@/server/services/lots";
+import { updateItem } from "@/server/services/inventory";
+import { setLotEnglish } from "@/server/services/english-text";
+import { publishLockOfBook, publishLockOfLot, SOLD_LOCK_MESSAGE, unlockPublishedLot } from "@/server/services/publish-lock";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
@@ -267,6 +271,29 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(second).toMatchObject({ released: 2, skippedUnpaid: 0 });
     expect((await db.purchase.findMany({ where: { id: { in: ids } } })).every((x) => x.releasedAt !== null && x.releasedUnpaid)).toBe(true);
     expect(await releaseMany(org.admin, ids, { includeUnpaid: true })).toMatchObject({ released: 0, alreadyReleased: 2 });
+  });
+
+  it("a sold lot and its book are locked for good - text, details, price, English text - for a manager too, with no opening; an unsold one stays editable", async () => {
+    const book = (await db.lotMember.findFirstOrThrow({ where: { lotId: lot1, removedAt: null } })).inventoryItemId;
+    expect((await db.lot.findUniqueOrThrow({ where: { id: lot1 } })).commercialStatus).toBe("SOLD");
+    const refused = (p: Promise<unknown>) => expect(p).rejects.toMatchObject({ code: "FORBIDDEN", message: SOLD_LOCK_MESSAGE });
+    await refused(updateLot(org.admin, lot1, { title: "שם חדש לספר שנמכר" } as never));
+    await refused(updateLot(org.admin, lot1, { description: "תיאור חדש" } as never));
+    await refused(setStartingPrice(org.admin, lot1, { price: "999" }));
+    await refused(updateItem(org.admin, book, { title: "כותרת חדשה" } as never));
+    await refused(updateItem(org.admin, book, { title: "כותרת של הצהרה עצמית" } as never, { selfApprove: { reason: "x" } }));
+    await refused(updateItem(org.admin, book, { title: "עריכת יועץ" } as never, { consignorEdit: true }));
+    await refused(setLotEnglish(org.admin, lot1, { title: "Sold title" } as never));
+    await refused(unlockPublishedLot(org.admin, lot1, { approval: { email: org.admin.email, password: "whatever" } }));
+    expect(await publishLockOfLot(org.admin, lot1)).toMatchObject({ open: false, sold: true });
+    expect(await publishLockOfBook(org.admin, book)).toMatchObject({ open: false, sold: true });
+    // the operational work after a sale is not content: the photography status / requirements of the lot stay possible
+    await expect(updateLot(org.admin, lot1, { requirements: { cover: true } } as never)).resolves.toBeTruthy();
+    // an unsold lot is as before
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const free = await lotWithExternal(org, catalogId, link.id, "ספר שלא נמכר", "9501", "51");
+    await expect(updateLot(org.admin, free, { title: "שם חדש לספר חופשי" } as never)).resolves.toBeTruthy();
+    expect(await publishLockOfLot(org.admin, free)).toBeNull();
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {

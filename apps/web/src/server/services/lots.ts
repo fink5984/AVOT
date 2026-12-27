@@ -17,7 +17,7 @@ import { createItemTx, findItemByOpId, itemProgress, setItemCategoryNote, type C
 import { locationInclude, locationLabel } from "./location-label";
 import { openNoteCounts } from "./review-notes";
 import { assertLotCatalogEditable } from "./catalog-ownership";
-import { assertLotNotPublished, assertCatalogOrderNotPublished, assertMoveAllowed, freshenCatalogs } from "./publish-lock";
+import { assertLotNotPublished, assertLotNotSold, assertCatalogOrderNotPublished, assertMoveAllowed, freshenCatalogs } from "./publish-lock";
 import { CATALOG_INTAKE_BLOCKED } from "@/lib/photo-gate";
 import { openChangeRequests } from "./consignor-text";
 import { addFounderMember, compactLotNumbers, memberItemIds, moveCombinedLot } from "./lot-members";
@@ -142,6 +142,8 @@ export async function updateLot(user: UserPrincipal, lotId: string, input: z.inf
   const wouldFormat = nextTextFormat(lot.textFormat, textFormat, { description: fields.description !== undefined ? fields.description : lot.description }, { description: descChanged });
   const formatChangedHere = wouldFormat !== undefined && JSON.stringify(wouldFormat === Prisma.DbNull ? null : wouldFormat) !== JSON.stringify(lot.textFormat ?? null);
   const lotTextTouched = (fields.shortDescription !== undefined && fields.shortDescription !== lot.shortDescription) || descChanged || formatChangedHere;
+  // a sold lot is locked for good: its text and details cannot change
+  if (lotTextTouched || (["title", "subtitle", "author", "printYear", "printPlace"] as const).some((k) => fields[k] !== undefined && (fields[k] ?? null) !== (lot[k] ?? null))) await assertLotNotSold(user, lotId);
   if (lotTextTouched) await assertLotCatalogEditable(user, lotId);
   // a published lot: its name and the details shown to buyers too
   else if ((["title", "subtitle", "author", "printYear", "printPlace"] as const).some((k) => fields[k] !== undefined && (fields[k] ?? null) !== (lot[k] ?? null))) await assertLotNotPublished(user, lotId);

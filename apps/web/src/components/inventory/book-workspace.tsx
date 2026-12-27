@@ -11,7 +11,7 @@ import { ItemReviewPanel } from "@/components/ai/item-review-panel";
 import { ItemVersionsButton } from "@/components/inventory/item-versions-panel";
 import { ReviewNotesPanel } from "@/components/review-notes/review-notes-panel";
 import { PublishLockBar } from "@/components/publish-lock-bar";
-import { PUBLISH_LOCK_MESSAGE, publishLockOfBook } from "@/server/services/publish-lock";
+import { PUBLISH_LOCK_MESSAGE, SOLD_LOCK_MESSAGE, publishLockOfBook } from "@/server/services/publish-lock";
 import { englishSegments, serializeItemFormat } from "@/lib/rich-text";
 import { formatUsd } from "@/lib/money";
 import { fmt } from "@/i18n";
@@ -142,7 +142,7 @@ export async function BookWorkspace({
         canApply={can(user.role, "ai.apply")}
         openNotes={openNotes}
         approveBlock={approveGate.reason}
-        catalogLock={publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
+        catalogLock={publishLock?.sold ? SOLD_LOCK_MESSAGE : publishLock && !publishLock.open ? PUBLISH_LOCK_MESSAGE : managed && user.role !== "ADMIN" ? CATALOG_MANAGED_MESSAGE : null}
         consignorManaged={managed ? { state: item.reviewStatus !== "APPROVED" ? "pending" : approver?.role === "CONSIGNOR" ? "approved_by_consignor" : "approved", draftPending: consignorDraft > 0 } : null}
       />
       {/* no proposal waiting: only a small, collapsed history (nothing at all for a book a consignor never touched) */}

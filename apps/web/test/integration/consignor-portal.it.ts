@@ -507,16 +507,16 @@ describe.skipIf(!hasDb)("consignor portal (real database)", () => {
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).shortDescription).toBe("תיקון שני");
   });
 
-  it("a sold lot is never changed after the fact: only the book's own text is corrected", async () => {
+  it("a sold lot and its book are locked for good: neither the consignor nor an approval changes the text after the sale", async () => {
     const { item, lot } = await inCatalog(mine, "ACTIVE");
-    // sent before the sale; once sold the consignor can change nothing
+    // sent before the sale; once sold nothing is changed any more
     const { requestId } = await draftAndSubmit(portal, item.id, { headline: "תיקון אחרי מכירה" });
     await setLotCommercialStatus(ctx.editor, lot.id, { status: "SOLD" });
     await expect(saveBookText(portal, item.id, { headline: "אסור", expectedVersion: await version(item.id) })).rejects.toThrow(/נמכר/);
     expect((await itemConsignorChanges(ctx.editor, item.id))!.target).toMatchObject({ kind: "ended", commercialStatus: "SOLD" });
-    await expect(decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" }, updateLotText: true })).rejects.toThrow(/אין נוסח ייעודי פתוח/);
-    await decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } });
-    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).catalogHeadline).toBe("תיקון אחרי מכירה");
+    await expect(decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" }, updateLotText: true })).rejects.toThrow();
+    await expect(decide(ctx.editor, requestId, { expectedDetailsVersion: await version(item.id), headline: { action: "approve" } })).rejects.toThrow(/נמכר.*נעולים לגמרי/);
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).catalogHeadline).not.toBe("תיקון אחרי מכירה");
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot.id } })).shortDescription).toBe("ספר נועם אלימלך - דפוס ישן");
   });
 

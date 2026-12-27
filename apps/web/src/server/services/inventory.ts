@@ -14,7 +14,7 @@ import { requireConsignor } from "./consignors";
 import { applyDefaultToNewItemTx, followConsignorTx } from "../finance/core";
 import { approveByConsignor, changedMaterialFields, reapproveAfterEdit, reviewAfterHumanEdit } from "./item-review";
 import { assertBookCatalogEditable, assertConsignorCatalogEditable } from "./catalog-ownership";
-import { assertBookNotPublished } from "./publish-lock";
+import { assertBookNotPublished, assertBookNotSold } from "./publish-lock";
 import { followBookDraft } from "./lot-sync";
 import { openNoteCounts } from "./review-notes";
 import { openChangeRequests } from "./consignor-text";
@@ -279,6 +279,8 @@ export async function updateItem(user: UserPrincipal, id: string, input: z.infer
   const descAfter = format === undefined ? descBefore : format === Prisma.DbNull ? null : ((format as TextFormat).catalogDescription ?? null);
   const descFormatChanged = !(!descBefore?.length && !descAfter?.length) && !(descBefore?.length && descAfter?.length && sameSegments(descBefore, descAfter));
   const touchesCatalog = material.some((f) => f === "catalogHeadline" || f === "catalogDescription") || descFormatChanged;
+  // a sold book is locked for good, whoever edits and however it is approved
+  if (material.length || touchesCatalog) await assertBookNotSold(user, id);
   if (touchesCatalog && !opts.selfApprove && !opts.consignorEdit) await assertBookCatalogEditable(user, id);
   // a published book: every detail that is shown to buyers is locked (the consignor's own lock is checked in the portal)
   else if (material.length && !opts.selfApprove && !opts.consignorEdit) await assertBookNotPublished(user, id);
