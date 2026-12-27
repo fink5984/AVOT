@@ -7,7 +7,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from "@dnd-kit/utilities";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRightLeft, Ban, GripVertical, UserRound, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Eye, EyeOff, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Ban, ListOrdered, GripVertical, UserRound, SlidersHorizontal, BookPlus, Camera, CircleCheck, CircleDashed, Copy, CornerDownLeft, Eye, EyeOff, Gavel, Layers, Library, MoreHorizontal, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
 import { AI_ANALYSIS_STATUSES, COMMERCIAL_STATUSES, ITEM_REVIEW_STATUSES, ITEM_TYPES, LOT_STATUSES, PHOTO_CATEGORIES, type CommercialStatus, type ItemReviewStatus, type LotStatus, type PhotoCategory } from "@avot/shared";
 import { ClientFilter } from "@/components/list/client-filter";
 import type { FilterGroup } from "@/components/list/list-controls";
@@ -34,7 +34,7 @@ import { fmt, t } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { matchesTokens } from "@/lib/search-text";
-import { applyMove } from "@/lib/lot-order";
+import { applyBlockMove, applyMove } from "@/lib/lot-order";
 import { useRememberedState } from "@/lib/nav-memory";
 import { OpenNotesBadge } from "@/components/review-notes/open-notes-badge";
 import { ConsignorChangeBadge } from "@/components/consignor-changes/pending-badge";
@@ -172,6 +172,8 @@ export function LotsTable({
   const [formOpen, setFormOpen] = useState(false);
   const [editLot, setEditLot] = useState<LotFormValue | null>(null);
   const [moveIds, setMoveIds] = useState<string[] | null>(null);
+  /** the lots chosen to be moved together to one place of this catalog */
+  const [placeIds, setPlaceIds] = useState<string[] | null>(null);
   const [removeIds, setRemoveIds] = useState<string[] | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -698,6 +700,11 @@ export function LotsTable({
               שיוך למפקיד
             </Button>
           )}
+          {perms.edit && !locked && (
+            <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<ListOrdered />} onClick={() => setPlaceIds([...selected])} data-testid="bulk-move-place">
+              העברה למקום
+            </Button>
+          )}
           {perms.edit && otherCatalogs.length > 0 && (
             <Button size="sm" className="border-white/15 bg-white/8 text-paper shadow-none hover:bg-white/14" icon={<ArrowRightLeft />} onClick={() => setMoveIds([...selected])}>
               העברה לקטלוג אחר
@@ -763,6 +770,7 @@ export function LotsTable({
       <LotFormDialog open={formOpen} onClose={() => setFormOpen(false)} catalogId={catalogId} />
       {editLot && <LotFormDialog open onClose={() => setEditLot(null)} catalogId={catalogId} initial={editLot} />}
       <BulkConsignorDialog itemIds={consignorFor} onClose={() => setConsignorFor(null)} onDone={() => setSelected(new Set())} />
+      <MoveToPlaceDialog catalogId={catalogId} ids={placeIds} lots={lots} onClose={() => setPlaceIds(null)} onDone={() => setSelected(new Set())} />
       <MoveLotsDialog ids={moveIds} onClose={() => setMoveIds(null)} catalogs={otherCatalogs} onDone={() => setSelected(new Set())} />
     </PageBody>
   );
@@ -858,6 +866,66 @@ function MoveLotsDialog({
       <div className="mt-6 flex gap-2">
         <Button variant="primary" loading={busy} onClick={move} disabled={!target}>
           העברת {ids?.length ?? 0} פריטים
+        </Button>
+        <Button onClick={onClose}>ביטול</Button>
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * The chosen lots go to one place of the catalog together: they take the places from the number asked for, in the order they
+ * have now, and every other lot closes up around them. One request, all or nothing.
+ */
+function MoveToPlaceDialog({ catalogId, ids, lots, onClose, onDone }: { catalogId: string; ids: string[] | null; lots: LotRow[]; onClose: () => void; onDone: () => void }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [place, setPlace] = useState("");
+  const [busy, setBusy] = useState(false);
+  const chosen = useMemo(() => lots.filter((l) => ids?.includes(l.id)).sort((a, b) => a.lotNumber - b.lotNumber), [lots, ids]);
+  const to = Number.parseInt(place, 10);
+  const valid = Number.isInteger(to) && to >= 1;
+  const result = useMemo(() => {
+    if (!valid || !chosen.length) return null;
+    const changes = applyBlockMove(lots, chosen.map((l) => l.id), to);
+    const now = chosen.map((l) => changes.get(l.id) ?? l.lotNumber);
+    return { from: Math.min(...now), until: Math.max(...now), same: changes.size === 0, others: changes.size - chosen.filter((l) => changes.has(l.id)).length };
+  }, [lots, chosen, to, valid]);
+
+  async function run() {
+    if (!ids || !valid) return;
+    setBusy(true);
+    try {
+      await api(`/api/catalogs/${catalogId}/lots/move-many`, { method: "POST", json: { lots: chosen.map((l) => ({ lotId: l.id, number: l.lotNumber })), toNumber: to } });
+      toast.success(`${chosen.length} פריטים הועברו למקום ${result?.from}`, { detail: "המספרים של שאר הפריטים התעדכנו. השינוי יישלח לביטספיריט בעוד רגע." });
+      onDone();
+      onClose();
+      setPlace("");
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+      router.refresh();
+    }
+  }
+
+  const list = chosen.map((l) => l.lotNumber);
+  return (
+    <Dialog open={!!ids} onClose={onClose} title={`העברת ${chosen.length} פריטים למקום אחר`} description="הפריטים שנבחרו יעברו יחד, לפי הסדר שיש להם עכשיו, ושאר הפריטים יזוזו בהתאם." width="sm">
+      <p className="text-[13px] leading-relaxed text-muted">
+        נבחרו הפריטים: <span className="num font-medium text-ink">{list.length > 12 ? `${list.slice(0, 12).join(", ")} ועוד ${list.length - 12}` : list.join(", ")}</span>
+      </p>
+      <Field label="המקום החדש (המספר שבו יתחיל הפריט הראשון מהם)" className="mt-4">
+        {(p) => <Input {...p} type="number" min={1} inputMode="numeric" value={place} onChange={(e) => setPlace(e.target.value)} autoFocus data-testid="move-place-input" />}
+      </Field>
+      {result && (
+        <p className="mt-3 rounded-md bg-accent-soft/50 px-3 py-2 text-[13px] leading-relaxed" data-testid="move-place-preview">
+          {result.same ? "הפריטים כבר נמצאים במקום הזה." : <>הפריטים יהיו במקומות <span className="num font-semibold">{result.from}</span>{result.until !== result.from && <>–<span className="num font-semibold">{result.until}</span></>}, ו-<span className="num font-semibold">{result.others}</span> פריטים נוספים יקבלו מספר חדש.</>}
+        </p>
+      )}
+      <div className="mt-5 flex gap-2">
+        <Button variant="primary" loading={busy} onClick={run} disabled={!valid || !result || result.same}>
+          העברה
         </Button>
         <Button onClick={onClose}>ביטול</Button>
       </div>
