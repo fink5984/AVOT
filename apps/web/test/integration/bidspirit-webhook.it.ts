@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import path from "node:path";
 import { db } from "@/server/db";
 import { orderLedger } from "@/server/services/sales";
+import { listSold, shekelsOf } from "@/server/services/sales-views";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
 import { setStartingPrice } from "@/server/services/lot-pricing";
@@ -187,6 +188,17 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(bought.reduce((n, x) => n + Number(x.tax), 0).toFixed(2)).toBe("1.00");
     const p1 = await db.purchase.findFirstOrThrow({ where: { lotId: lotP1, status: "ACTIVE" } });
     const ledger = await orderLedger(db, p1.orderId);
+    // the "נמכרו" dashboard: what was charged, what was paid (and in shekels as it was paid), and the counts
+    const view = await listSold(org.admin, { catalogId });
+    const mine = view.rows.filter((r) => r.lotId === lotP1 || r.lotId === lotP2);
+    expect(mine).toHaveLength(2);
+    expect(mine.every((r) => r.paidIls === "640.00")).toBe(true);
+    expect(view.summary.paidIls.orders).toBeGreaterThanOrEqual(1);
+    expect(Number(view.summary.paidAmount)).toBeGreaterThanOrEqual(188.46);
+    expect(Number(view.summary.commissionTotal)).toBeGreaterThanOrEqual(37.46);
+    expect(view.summary.paidLots + view.summary.partialLots + view.summary.unpaidLots).toBeLessThanOrEqual(view.summary.soldLots);
+    expect(shekelsOf("חשבון 10432 · שולם ₪1,017.83 (כ-$307.5)")).toBe(1017.83);
+    expect(shekelsOf("חשבון 7")).toBeNull();
     // payments settle an order's purchases in lot order (this buyer has other unpaid bills in the same order), so the order's paid total is what is checked
     expect(ledger.paid).toBe("188.46");
     // the same notice again (new delivery id), then back to unpaid, then a refund: nothing more is written, nothing voided

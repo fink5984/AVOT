@@ -122,6 +122,7 @@ export function SoldTable({
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {r.legacy && <Badge tone="neutral" dot={false}>מכירה ישנה</Badge>}
                     {!r.legacy && <FinancialBadge status={r.financial} />}
+                    {r.paidIls && <span className="num text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
                     <StageBadge stage={r.stage} released={r.released} />
                   </div>
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
@@ -186,7 +187,10 @@ export function SoldTable({
                     <div className="num text-muted">{formatUsd(r.startingPrice, "פתיחה: לא הוגדר")}</div>
                     {r.hammerPrice === null ? <div className="text-[13px] text-muted">מחיר לא ידוע</div> : <div className="num text-[15px] font-semibold">{formatUsd(r.hammerPrice)}</div>}
                   </td>
-                  <td className="px-3 py-3">{r.legacy ? <span className="text-[12px] text-muted">אין נתוני תשלום</span> : <FinancialBadge status={r.financial} />}</td>
+                  <td className="px-3 py-3">
+                    {r.legacy ? <span className="text-[12px] text-muted">אין נתוני תשלום</span> : <FinancialBadge status={r.financial} />}
+                    {r.paidIls && <div className="num mt-0.5 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
+                  </td>
                   <td className="px-3 py-3">
                     <StageBadge stage={r.stage} released={r.released} />
                     {r.releasedUnpaid && <div className="mt-0.5 text-[11.5px] text-warn">שוחרר לפני תשלום</div>}

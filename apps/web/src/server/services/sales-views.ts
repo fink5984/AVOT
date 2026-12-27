@@ -5,7 +5,7 @@ import { db } from "../db";
 import { notFound } from "../errors";
 import type { UserPrincipal } from "../auth/principal";
 import { catalogScope } from "../auth/houses";
-import { addMoney } from "@/lib/money";
+import { addMoney, cmpMoney, subMoney } from "@/lib/money";
 import { computeLedger, stageOf, type FinancialStatus, type Stage, type OrderLedger } from "./sales";
 import { locationInclude, locationLabel } from "./location-label";
 import { customerBooks } from "./shipments";
@@ -55,6 +55,13 @@ export interface SoldRow {
   hammerPrice: string | null;
   afterAuction: boolean;
   financial: FinancialStatus | "UNKNOWN";
+  /** what AVOT charges for the lot (hammer + known commission + known tax) and what is allocated as paid; null without a known price */
+  charge: string | null;
+  paid: string | null;
+  /** what was paid in shekels on the bill of this lot, when Bidspirit says so (a payment's reference carries it) */
+  paidIls: string | null;
+  commission: string | null;
+  tax: string | null;
   due: string;
   released: boolean;
   releasedUnpaid: boolean;
@@ -115,13 +122,19 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
   const lotIds = purchases.map((p) => p.lotId).filter((x): x is string => !!x);
   const [orderPurchases, payments, members, shipLines] = await Promise.all([
     db.purchase.findMany({ where: { orderId: { in: orderIds } }, select: { id: true, orderId: true, status: true, hammerPrice: true, buyerPremium: true, tax: true, createdAt: true, lot: { select: { lotNumber: true } } } }),
-    db.payment.findMany({ where: { orderId: { in: orderIds } }, select: { orderId: true, amount: true, status: true } }),
+    db.payment.findMany({ where: { orderId: { in: orderIds } }, select: { orderId: true, amount: true, status: true, reference: true } }),
     db.lotMember.findMany({ where: { lotId: { in: lotIds }, removedAt: null }, orderBy: { sortOrder: "asc" }, include: { item: { select: bookSelect } } }),
     db.shipmentItem.findMany({ where: { purchaseId: { in: purchases.map((p) => p.id) }, isActive: true }, include: { shipment: { select: { id: true, number: true, status: true } } } }),
   ]);
   const ledgers = new Map<string, OrderLedger>();
   for (const o of orderIds) ledgers.set(ledgerKey(o), computeLedger(o, orderPurchases.filter((x) => x.orderId === o), payments.filter((x) => x.orderId === o)));
 
+  // the shekel amounts that payments of an order carry in their reference (written by the Bidspirit notice): summed per order
+  const shekelsPaid = new Map<string, string>();
+  for (const o of orderIds) {
+    const xs = payments.filter((x) => x.orderId === o && x.status === "RECORDED").map((x) => shekelsOf(x.reference)).filter((x): x is number => x !== null);
+    if (xs.length) shekelsPaid.set(o, xs.reduce((n, x) => n + x, 0).toFixed(2));
+  }
   let rows: SoldRow[] = purchases.map((p) => {
     const lg = p.orderId ? ledgers.get(ledgerKey(p.orderId)) : undefined;
     const mine = lg?.purchases.find((x) => x.id === p.id);
@@ -155,6 +168,11 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
       hammerPrice: p.hammerPrice?.toFixed(2) ?? null,
       afterAuction: p.afterAuction,
       financial: legacy ? "UNKNOWN" : (mine?.status ?? "NONE"),
+      charge: legacy || p.hammerPrice === null ? null : (mine?.charge ?? null),
+      paid: legacy || p.hammerPrice === null ? null : (mine?.paid ?? null),
+      paidIls: p.orderId ? (shekelsPaid.get(p.orderId) ?? null) : null,
+      commission: p.buyerPremium?.toFixed(2) ?? null,
+      tax: p.tax?.toFixed(2) ?? null,
       due: lg?.due ?? "0.00",
       released: !!p.releasedAt,
       releasedUnpaid: p.releasedUnpaid,
@@ -190,8 +208,54 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
     awaitingPayment: rows.filter((r) => r.financial === "UNPAID" || r.financial === "PARTIAL").length,
     awaitingShipment: rows.filter((r) => r.stage !== "SHIPPED" && r.stage !== "DELIVERED").length,
     shipped: rows.filter((r) => r.stage === "SHIPPED" || r.stage === "DELIVERED").length,
+    ...dashboard(rows),
   };
   return { summary, rows: rows.slice(0, take), truncated: rows.length > take };
+}
+
+/** the money and the way of the sold lots, in the counts the "נמכרו" dashboard shows (lots are the unit; money only where the price is known) */
+export function shekelsOf(reference: string | null | undefined): number | null {
+  const m = /₪\s?([\d,]+(?:\.\d+)?)/.exec(reference ?? "");
+  const n = m ? Number(m[1]!.replace(/,/g, "")) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+export function dashboard(rows: SoldRow[]) {
+  const priced = rows.filter((r) => !r.legacy && r.hammerPrice !== null && r.charge !== null);
+  const sum = (xs: (string | null)[]) => addMoney(...xs.filter((x): x is string => x !== null));
+  const unpaidRows = priced.filter((r) => r.financial === "UNPAID" || r.financial === "PARTIAL");
+  const left = (r: SoldRow) => (cmpMoney(r.charge!, r.paid ?? "0.00") > 0 ? subMoney(r.charge!, r.paid ?? "0.00") : "0.00");
+  const onWay = (r: SoldRow) => r.stage !== "SHIPPED" && r.stage !== "DELIVERED";
+  return {
+    commissionTotal: sum(priced.map((r) => r.commission)),
+    taxTotal: sum(priced.map((r) => r.tax)),
+    chargeTotal: sum(priced.map((r) => r.charge)),
+    paidAmount: sum(priced.map((r) => r.paid)),
+    /** shekels actually paid (each order's payments counted once) and in how many bills */
+    paidIls: (() => {
+      const seen = new Set<string>();
+      let total = 0;
+      for (const r of rows) {
+        const key = r.paidIls === null ? null : `${r.customerId}:${r.catalogId}`;
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          total += Number(r.paidIls);
+        }
+      }
+      return { amount: total.toFixed(2), orders: seen.size };
+    })(),
+    outstanding: sum(unpaidRows.map(left)),
+    paidLots: rows.filter((r) => r.financial === "PAID").length,
+    partialLots: rows.filter((r) => r.financial === "PARTIAL").length,
+    unpaidLots: rows.filter((r) => r.financial === "UNPAID").length,
+    /** paid, but not yet let out to picking */
+    paidToRelease: rows.filter((r) => r.financial === "PAID" && !r.released && r.stage === "IN_WAREHOUSE").length,
+    /** let out to picking and not yet in a shipment: can join one now */
+    readyToShip: rows.filter((r) => r.released && !r.shipmentId && onWay(r)).length,
+    packed: rows.filter((r) => r.stage === "PACKED").length,
+    shippedLots: rows.filter((r) => r.stage === "SHIPPED").length,
+    deliveredLots: rows.filter((r) => r.stage === "DELIVERED").length,
+  };
 }
 
 /* ───────────────────────── customers ───────────────────────── */

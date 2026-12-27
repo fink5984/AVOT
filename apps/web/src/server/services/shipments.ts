@@ -584,7 +584,7 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
   const customerIds = purchases.map((p) => p.customerId).filter((x): x is string => !!x);
   const customers = await db.customer.findMany({ where: { id: { in: customerIds }, ...(searchTokens(f.q).length ? { AND: searchTokens(f.q).map((w) => ({ OR: [{ name: { contains: w, mode: "insensitive" as const } }, { email: { contains: w, mode: "insensitive" as const } }, { phone: { contains: w } }] })) } : {}) }, orderBy: { name: "asc" }, take: 500 });
   const rows = [];
-  const totals = { waitingBooks: 0, waitingLots: 0, customersOpen: 0, packedBooks: 0, shippedBooks: 0, completedShipments: 0, customersBlockedByPayment: 0, partialShipments: 0 };
+  const totals = { waitingBooks: 0, waitingLots: 0, customersOpen: 0, packedBooks: 0, shippedBooks: 0, completedShipments: 0, customersBlockedByPayment: 0, partialShipments: 0, readyLots: 0, readyBooks: 0, paidWaitingLots: 0, awaitingPaymentLots: 0, shippedLots: 0, deliveredLots: 0, deliveredBooks: 0, inPrepShipments: 0, shippedShipments: 0, deliveredShipments: 0 };
   // warehouse staff prepare shipments but do not see money: payment states are hidden from them
   const seeMoney = canUser(user, "sales.view");
   for (const c of customers) {
@@ -605,6 +605,13 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
     totals.waitingLots += lots(waiting);
     totals.packedBooks += waiting.filter((b) => b.stage === "PACKED").length;
     totals.shippedBooks += shipped.length;
+    totals.readyLots += lots(waiting.filter((b) => b.available));
+    totals.readyBooks += waiting.filter((b) => b.available).length;
+    totals.paidWaitingLots += lots(waiting.filter((b) => b.financial === "PAID"));
+    totals.awaitingPaymentLots += lots(waiting.filter((b) => !b.released && (b.financial === "UNPAID" || b.financial === "PARTIAL")));
+    totals.shippedLots += lots(shipped.filter((b) => b.stage === "SHIPPED"));
+    totals.deliveredLots += lots(shipped.filter((b) => b.stage === "DELIVERED"));
+    totals.deliveredBooks += shipped.filter((b) => b.stage === "DELIVERED").length;
     if (waiting.length || open) totals.customersOpen += 1;
     if (blockedByPayment) totals.customersBlockedByPayment += 1;
     if (partial) totals.partialShipments += await db.shipment.count({ where: { customerId: c.id, partialConfirmed: true } });
@@ -622,6 +629,11 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
     });
   }
   totals.completedShipments = await db.shipment.count({ where: { organizationId: user.organizationId, status: { in: ["SHIPPED", "DELIVERED"] } } });
+  const byStatus = await db.shipment.groupBy({ by: ["status"], where: { organizationId: user.organizationId, status: { in: ["DRAFT", "PACKED", "SHIPPED", "DELIVERED"] } }, _count: true });
+  const of = (...st: string[]) => byStatus.filter((g) => st.includes(g.status)).reduce((n, g) => n + g._count, 0);
+  totals.inPrepShipments = of("DRAFT", "PACKED");
+  totals.shippedShipments = of("SHIPPED");
+  totals.deliveredShipments = of("DELIVERED");
   return { totals, rows };
 }
 

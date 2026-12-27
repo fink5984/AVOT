@@ -247,6 +247,12 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = { CARD: "כרטיס אשר�
  * the bill's rate. It is written once per bill and order (the external id is the bill), so a repeated or later notice
  * adds nothing. A bill that goes back to unpaid, is cancelled or refunded never voids a payment by itself.
  */
+/** "bill 10432 · paid ₪1017.83 (about $307.5)": what the buyer actually paid, in the currency it was paid in */
+function billReference(sale: z.infer<typeof saleSchema>, money: BillMoney | null): string {
+  const total = sale.amounts?.total;
+  return `חשבון ${sale.billNumber ?? sale.saleId}${total != null ? ` · שולם ₪${total}${money ? ` (כ-$${money.totalUsd})` : ""}` : ""}`;
+}
+
 async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSchema>, results: LotResult[], customerId: string, catalogId: string, money: BillMoney | null): Promise<{ amount: string; created: boolean; corrected?: boolean } | null> {
   const ids = results.filter((r) => (r.outcome === "SOLD" || r.outcome === "UNCHANGED") && r.purchaseId).map((r) => r.purchaseId!);
   if (!ids.length) return null;
@@ -256,12 +262,15 @@ async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSc
   const externalId = `bidspirit:${sale.saleId}:${orderId}`;
   // what AVOT charges for these lots: hammer, and the commission and tax taken from the bill
   const amount = addMoney(...purchases.filter((p) => p.orderId === orderId).map((p) => addMoney(p.hammerPrice?.toFixed(2), p.buyerPremium?.toFixed(2), p.tax?.toFixed(2))));
-  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true } });
+  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true, reference: true } });
   if (existing) {
     // written by this import before the commission and tax were known: brought up to the charge now (never a payment a person wrote or voided)
-    if (existing.source === "IMPORT" && existing.status === "RECORDED" && cmpMoney(existing.amount.toFixed(2), amount) !== 0 && cmpMoney(amount, "0.00") > 0) {
-      await tx.payment.update({ where: { id: existing.id }, data: { amount } });
-      return { amount, created: false, corrected: true };
+    const ref = billReference(sale, money);
+    const lacksShekels = !!sale.amounts?.total && !(existing.reference ?? "").includes("₪");
+    if (existing.source === "IMPORT" && existing.status === "RECORDED" && cmpMoney(amount, "0.00") > 0 && (cmpMoney(existing.amount.toFixed(2), amount) !== 0 || lacksShekels)) {
+      const changed = cmpMoney(existing.amount.toFixed(2), amount) !== 0;
+      await tx.payment.update({ where: { id: existing.id }, data: { amount, reference: ref } });
+      return changed ? { amount, created: false, corrected: true } : { amount: "", created: false };
     }
     return { amount: "", created: false };
   }
@@ -269,8 +278,7 @@ async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSc
   const at = sale.statusTime ? new Date(sale.statusTime) : null;
   const method = (sale.paymentMethod && PAYMENT_METHOD_LABEL[sale.paymentMethod]) || (sale.paymentMethod ? `ביטספיריט - ${sale.paymentMethod}` : "ביטספיריט");
   // the bill's own total (shekels) stays visible in the reference; anything above AVOT's charge (shipping, a card fee) is not part of the order
-  const billTotal = sale.amounts?.total != null ? ` · החשבון: ₪${sale.amounts.total}${money ? ` (כ-$${money.totalUsd})` : ""}` : "";
-  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: `חשבון ${sale.billNumber ?? sale.saleId}${billTotal}`, source: "IMPORT", externalId } });
+  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: billReference(sale, money), source: "IMPORT", externalId } });
   await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: pay.id, amount, method, source: "bidspirit", saleId: sale.saleId, billTotalIls: sale.amounts?.total ?? null }) } });
   return { amount, created: true };
 }
