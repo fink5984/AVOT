@@ -11,6 +11,7 @@ import { catalogScope } from "@/server/auth/houses";
 import { getConsignor } from "@/server/services/consignors";
 import { getAgreement, itemFilterSchema, listConsignorItems } from "@/server/finance/commissions";
 import { consignorFigures } from "@/server/finance/overview";
+import { consignorAccrued } from "@/server/finance/accounts";
 import { COMMERCIAL_STATUSES, ITEM_TYPES, PHOTO_STATUSES } from "@avot/shared";
 import { Badge } from "@/components/ui/badge";
 import { PageBody, PageHeader, Panel } from "@/components/ui/misc";
@@ -42,6 +43,8 @@ export default async function ConsignorCardPage({ params, searchParams }: { para
   const tab = sp.tab === "details" ? "details" : sp.tab === "settlements" && seeSettlements ? "settlements" : "items";
   const [figures, agreement] = await Promise.all([consignorFigures(user, [consignorId]), perms.view ? getAgreement(user, consignorId) : null]);
   const f = figures.get(consignorId)!;
+  // earned from sold lots that no approved settlement counted yet (a sale still open, or not yet settled)
+  const accrued = seeSettlements ? (await consignorAccrued(user, [consignorId])).get(consignorId) : undefined;
   const link = (patch: Search) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries({ ...sp, ...patch })) if (v) p.set(k, v);
@@ -60,6 +63,7 @@ export default async function ConsignorCardPage({ params, searchParams }: { para
           ["ללא עמלה", fmt.num(f.missing ?? 0)],
         ] as [string, React.ReactNode][])
       : []),
+    ...(accrued ? ([["צבור, טרם הותחשב", <bdi dir="ltr" key="a">{formatUsd(accrued.net)}</bdi>]] as [string, React.ReactNode][]) : []),
     ...(f.balances ? ([["יתרה לתשלום", <bdi dir="ltr" key="b">{f.balances.length ? f.balances.map((b) => formatUsd(b.amount)).join(" · ") : formatUsd("0.00")}</bdi>]] as [string, React.ReactNode][]) : []),
   ];
 

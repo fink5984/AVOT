@@ -5,6 +5,8 @@ import { db } from "@/server/db";
 import { orderLedger, releaseMany } from "@/server/services/sales";
 import { listSold, shekelsOf } from "@/server/services/sales-views";
 import { updateLot } from "@/server/services/lots";
+import { createConsignor } from "@/server/services/consignors";
+import { accountsOverview, consignorAccrued } from "@/server/finance/accounts";
 import { updateItem } from "@/server/services/inventory";
 import { setLotEnglish } from "@/server/services/english-text";
 import { publishLockOfBook, publishLockOfLot, SOLD_LOCK_MESSAGE, unlockPublishedLot } from "@/server/services/publish-lock";
@@ -294,6 +296,32 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     const free = await lotWithExternal(org, catalogId, link.id, "ספר שלא נמכר", "9501", "51");
     await expect(updateLot(org.admin, free, { title: "שם חדש לספר חופשי" } as never)).resolves.toBeTruthy();
     expect(await publishLockOfLot(org.admin, free)).toBeNull();
+  });
+
+  it("the accounts: the buyers' commission and the consignors' commission are income, what the consignors are owed is apart, before any settlement exists", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const cons = await createConsignor(org.admin, { name: "מפקיד לחשבונות" });
+    const lotC = await lotWithExternal(org, catalogId, link.id, "ספר של מפקיד", "9601", "61");
+    const bookC = (await db.lotMember.findFirstOrThrow({ where: { lotId: lotC, removedAt: null } })).inventoryItemId;
+    await db.inventoryItem.update({ where: { id: bookC }, data: { consignorId: cons.id } });
+    await db.itemCommission.create({ data: { inventoryItemId: bookC, organizationId: org.org.id, rate: "20", source: "CUSTOM" } });
+    const before = (await accountsOverview(org.admin, { catalogIds: [catalogId] })).totals;
+    // the bill: lots 662 shekels = 200 dollars at 3.31, commission 165.50 = 50 dollars
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-96", amounts: { items: 662, buyersPremium: 165.5, tax: 0, shipping: 0, total: 827.5 }, items: [{ itemId: 9601, lotNumber: "61", price: 200 }] }) });
+    const after = await accountsOverview(org.admin, { catalogIds: [catalogId] });
+    const d = (k: keyof typeof before) => (Number(after.totals[k]) - Number(before[k])).toFixed(2);
+    expect(d("hammer")).toBe("200.00");
+    expect(d("buyerCommission")).toBe("50.00");
+    expect(d("consignorCommission")).toBe("40.00");
+    expect(d("consignorOwed")).toBe("160.00");
+    expect(d("ownStock")).toBe("0.00");
+    expect(d("income")).toBe("90.00");
+    expect(d("buyerCharge")).toBe("250.00");
+    expect(d("consignorOutstanding")).toBe("160.00");
+    expect(after.rows).toHaveLength(1);
+    expect(await accountsOverview(org.admin, { catalogIds: [randomUUID()] })).toMatchObject({ rows: [] });
+    // what the consignor has earned shows before any settlement
+    expect((await consignorAccrued(org.admin, [cons.id])).get(cons.id)).toMatchObject({ net: "160.00", commission: "40.00", lots: 1 });
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {

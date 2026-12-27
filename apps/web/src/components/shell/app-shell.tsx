@@ -65,6 +65,7 @@ const GROUPS: NavGroup[] = [
       { href: "/sold", label: "נמכרו", roles: ["ADMIN", "EDITOR", "VIEWER"] },
       { href: "/customers", label: "לקוחות", roles: ["ADMIN", "EDITOR"] },
       { href: "/shipments", label: "משלוחים", roles: ["ADMIN", "EDITOR", "WAREHOUSE"] },
+      { href: "/finance", label: "חשבונות", roles: ["ADMIN"] },
     ],
   },
   {

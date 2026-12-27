@@ -61,7 +61,7 @@ export interface Line {
 }
 
 /** consignorId → the lines of this sale that no approved settlement has counted yet */
-async function calculate(orgId: string, catalogId: string, tx: Tx, onlyConsignor?: string): Promise<Map<string, Line[]>> {
+async function calculate(orgId: string, catalogId: string, tx: Tx, onlyConsignor?: string, includeSettled = false): Promise<Map<string, Line[]>> {
   const [purchases, unsold, counted] = await Promise.all([
     tx.purchase.findMany({
       where: { organizationId: orgId, catalogId, status: "ACTIVE", lotId: { not: null } },
@@ -70,7 +70,7 @@ async function calculate(orgId: string, catalogId: string, tx: Tx, onlyConsignor
     tx.lot.findMany({ where: { organizationId: orgId, catalogId, mergedIntoLotId: null, commercialStatus: "UNSOLD" }, select: { id: true, startingPrice: true } }),
     tx.settlementLine.findMany({ where: { active: true, sold: true, settlement: { organizationId: orgId, catalogId, status: "APPROVED" } }, select: { purchaseId: true } }),
   ]);
-  const done = new Set(counted.map((c) => c.purchaseId));
+  const done = new Set(includeSettled ? [] : counted.map((c) => c.purchaseId));
   const soldLots = new Set(purchases.map((p) => p.lotId!));
   const open = purchases.filter((p) => !done.has(p.id));
   const wanted = [...open.map((p) => p.lotId!), ...unsold.filter((l) => !soldLots.has(l.id)).map((l) => l.id)];
@@ -134,6 +134,9 @@ async function calculate(orgId: string, catalogId: string, tx: Tx, onlyConsignor
   for (const lines of out.values()) lines.sort((a, b) => a.lotNumber - b.lotNumber || a.inventoryNumber.localeCompare(b.inventoryNumber));
   return out;
 }
+
+/** the lines of every sold lot of the sale (the accounts page): all of them, or only those no approved settlement has counted */
+export const calculateAll = (orgId: string, catalogId: string, tx: Tx, opts: { onlyOpen?: boolean } = {}) => calculate(orgId, catalogId, tx, undefined, !opts.onlyOpen);
 
 const totalsOf = (lines: Line[]) => {
   const sold = lines.filter((l) => l.sold);

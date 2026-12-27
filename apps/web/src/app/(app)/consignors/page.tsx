@@ -7,6 +7,7 @@ import { PageBody, PageHeader } from "@/components/ui/misc";
 import { fmt } from "@/i18n";
 import { formatUsd } from "@/lib/money";
 import { addMoney, cmpMoney } from "@/lib/money";
+import { consignorAccrued } from "@/server/finance/accounts";
 import { ListControls, ListResults, type FilterGroup } from "@/components/list/list-controls";
 import { SettlementsSection, TabLinks } from "@/components/finance/settlements-section";
 import { ConsignorsAddButton, ConsignorsTable } from "./consignors-client";
@@ -52,6 +53,7 @@ export default async function ConsignorsPage({ searchParams }: { searchParams: P
   const ids = data.consignors.map((c) => c.id);
   const [sellers, figures] = await Promise.all([sellerLinks(user, ids), consignorFigures(user, ids)]);
   const of = (id: string) => figures.get(id)!;
+  const accrued = seeSettlements ? await consignorAccrued(user, ids) : new Map<string, { net: string }>();
   const owed = (id: string) => addMoney(...(of(id).balances ?? []).map((b) => b.amount));
   let shown = data.consignors;
   if (sellers && sp.noseller === "1") shown = shown.filter((c) => sellers[c.id]?.missing);
@@ -74,6 +76,7 @@ export default async function ConsignorsPage({ searchParams }: { searchParams: P
     ["במלאי", fmt.num(all.reduce((a, f) => a + f.inStock, 0))],
     ["נמכרו", fmt.num(all.reduce((a, f) => a + f.sold, 0))],
     ...(seeCommission ? ([["ללא עמלה", fmt.num(all.reduce((a, f) => a + (f.missing ?? 0), 0))]] as [string, React.ReactNode][]) : []),
+    ...(seeSettlements ? ([["צבור, טרם הותחשב", <bdi dir="ltr" key="a">{formatUsd(addMoney(...[...accrued.values()].map((a) => a.net)))}</bdi>]] as [string, React.ReactNode][]) : []),
     ...(seeSettlements ? ([["יתרה לתשלום", <bdi dir="ltr" key="b">{formatUsd(addMoney(...all.flatMap((f) => (f.balances ?? []).map((b) => b.amount))))}</bdi>]] as [string, React.ReactNode][]) : []),
   ];
   const groups: FilterGroup[] = [
