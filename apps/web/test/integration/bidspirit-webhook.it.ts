@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import path from "node:path";
 import { db } from "@/server/db";
-import { orderLedger } from "@/server/services/sales";
+import { orderLedger, releaseMany } from "@/server/services/sales";
 import { listSold, shekelsOf } from "@/server/services/sales-views";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCatalog } from "@/server/services/catalogs";
@@ -249,6 +249,24 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     await db.payment.update({ where: { id: (await pay()).id }, data: { source: "MANUAL" } });
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-93", status: "PAID", paymentMethod: "CARD", amounts: { ...amounts, buyersPremium: 0 }, items }) });
     expect((await pay()).amount.toFixed(2)).toBe("125.00");
+  });
+
+  it("\"send all to picking\": unpaid purchases are left alone unless asked for, an already released one is counted, one that cannot go does not hold the rest", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lotR1 = await lotWithExternal(org, catalogId, link.id, "ספר לשחרור א", "9401", "41");
+    const lotR2 = await lotWithExternal(org, catalogId, link.id, "ספר לשחרור ב", "9402", "42");
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-95", items: [{ itemId: 9401, lotNumber: "41", price: 40 }, { itemId: 9402, lotNumber: "42", price: 41 }] }) });
+    const ids = (await db.purchase.findMany({ where: { lotId: { in: [lotR1, lotR2] }, status: "ACTIVE" } })).map((x) => x.id);
+    expect(ids).toHaveLength(2);
+    const bogus = randomUUID();
+    const first = await releaseMany(org.admin, [...ids, bogus], { includeUnpaid: false });
+    expect(first).toMatchObject({ released: 0, skippedUnpaid: 2 });
+    expect(first.failed).toHaveLength(1);
+    expect((await db.purchase.findMany({ where: { id: { in: ids } } })).every((x) => x.releasedAt === null)).toBe(true);
+    const second = await releaseMany(org.admin, ids, { includeUnpaid: true });
+    expect(second).toMatchObject({ released: 2, skippedUnpaid: 0 });
+    expect((await db.purchase.findMany({ where: { id: { in: ids } } })).every((x) => x.releasedAt !== null && x.releasedUnpaid)).toBe(true);
+    expect(await releaseMany(org.admin, ids, { includeUnpaid: true })).toMatchObject({ released: 0, alreadyReleased: 2 });
   });
 
   it("settles a repeated delivery once, and a later one for the same bill changes nothing", async () => {

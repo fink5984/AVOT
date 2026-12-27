@@ -379,7 +379,7 @@ export async function voidPayment(user: UserPrincipal, paymentId: string, reason
  * "שחרור לליקוט": only now do pick tasks appear (one per physical book of the lot). A purchase that is not fully paid
  * needs the separate permission pick.release.unpaid; the exception is recorded.
  */
-export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId: string, opts: { note?: string | null } = {}) {
+export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId: string, opts: { note?: string | null; /** a purchase that is not fully paid is left alone (not released, not refused) */ onlyIfPaid?: boolean } = {}) {
   const p = await tx.purchase.findFirst({ where: { id: purchaseId, organizationId: user.organizationId }, include: { lot: { include: { catalog: true } } } });
   if (!p) throw notFound("הרכישה");
   if (p.lot) assertHouse(user, p.lot.catalog.auctionHouseId);
@@ -393,6 +393,7 @@ export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId:
   const ledger = await orderLedger(tx, p.orderId);
   const mine = ledger.purchases.find((x) => x.id === purchaseId);
   const paid = mine?.status === "PAID";
+  if (!paid && opts.onlyIfPaid) return { released: false as const, unpaid: true as const, purchase: p };
   if (!paid && !canUser(user, "pick.release.unpaid")) {
     throw new AppError("FORBIDDEN", "הרכישה טרם שולמה במלואה. שחרור לליקוט לפני תשלום דורש הרשאה מיוחדת.", { code: "UNPAID_RELEASE" });
   }
@@ -407,6 +408,34 @@ export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId:
 
 export async function releasePurchase(user: UserPrincipal, purchaseId: string, opts: { note?: string | null } = {}) {
   return db.$transaction((tx) => releasePurchaseTx(tx, user, purchaseId, opts));
+}
+
+export interface ReleaseManyResult {
+  released: number;
+  alreadyReleased: number;
+  /** left alone because not fully paid and the person did not ask for those */
+  skippedUnpaid: number;
+  failed: { purchaseId: string; message: string }[];
+}
+
+/**
+ * "Send them all to picking": each purchase on its own, so one that cannot go (cancelled, no permission for an unpaid
+ * one) never holds the others back. Unpaid ones are released only when asked for explicitly (and then the permission
+ * for it is checked as for a single release, the exception being recorded as usual).
+ */
+export async function releaseMany(user: UserPrincipal, purchaseIds: string[], opts: { includeUnpaid?: boolean } = {}): Promise<ReleaseManyResult> {
+  const out: ReleaseManyResult = { released: 0, alreadyReleased: 0, skippedUnpaid: 0, failed: [] };
+  for (const purchaseId of [...new Set(purchaseIds)].slice(0, 500)) {
+    try {
+      const r = await db.$transaction((tx) => releasePurchaseTx(tx, user, purchaseId, { onlyIfPaid: !opts.includeUnpaid }), { timeout: 30_000 });
+      if (r.released) out.released += 1;
+      else if ("unpaid" in r && r.unpaid) out.skippedUnpaid += 1;
+      else out.alreadyReleased += 1;
+    } catch (err) {
+      out.failed.push({ purchaseId, message: err instanceof AppError ? err.message : "השחרור נכשל" });
+    }
+  }
+  return out;
 }
 
 /** Releases every ACTIVE, unreleased and fully paid purchase of an order in one go. */
