@@ -271,7 +271,7 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(await db.pickTask.count({ where: { lotId: { in: [lotR1, lotR2] }, status: "OPEN" } })).toBe(2);
     // shipping needs payment
     const customerId = bought[0]!.customerId!;
-    // (a shipment can be prepared before payment, but nothing leaves unpaid: covered in the shipments suite)
+    await expect(createShipment(org.admin, { customerId, purchaseIds: bought.map((x) => x.id) } as never)).rejects.toMatchObject({ details: { code: "UNPAID_SHIPMENT" } });
     const unpaidBooks = (await customerBooks(db, org.org.id, customerId)).filter((b) => bought.some((x) => x.id === b.purchaseId));
     expect(unpaidBooks.every((b) => !b.available && b.blockedReason === "טרם שולם")).toBe(true);
     // the release can be run again over them: nothing more happens

@@ -46,7 +46,6 @@ export interface WaitingBook {
   stage: Stage;
   /** can be put into a new shipment right now */
   available: boolean;
-  preparable: boolean;
   /** why not, when it cannot */
   blockedReason: string | null;
   shipmentId: string | null;
@@ -112,8 +111,6 @@ export async function customerBooks(tx: Tx | typeof db, orgId: string, customerI
         financial: fin,
         stage,
         available: reason === null,
-        // can be put into a shipment being prepared (and get its sticker) before payment; sending still waits for payment
-        preparable: !gone && !si && m.item.physicalStatus !== "MISSING",
         blockedReason: reason,
         shipmentId: si?.shipment.id ?? null,
         shipmentStatus: si?.shipment.status ?? null,
@@ -226,7 +223,8 @@ export async function createShipment(user: UserPrincipal, raw: z.input<typeof cr
     for (const p of purchases) if (p.catalogId && !(await visibleHouse(user, p.catalogId))) throw new AppError("FORBIDDEN", "אין הרשאה לרכישה מבית מכירות אחר");
     const itemIds: { purchaseId: string; itemId: string }[] = [];
     for (const p of purchases) {
-      // a shipment is prepared before payment; only packing and sending wait for release and payment
+      if (!p.releasedAt) throw new AppError("CONFLICT", `${purchaseName(p)} טרם שוחרר לליקוט - לא ניתן לצרף אותו למשלוח`);
+      await assertPaidForShipping(tx, p);
       for (const id of await purchaseItemIds(tx, p)) itemIds.push({ purchaseId: p.id, itemId: id });
     }
     const ids = itemIds.map((x) => x.itemId).sort();
@@ -284,6 +282,8 @@ export async function addToShipment(user: UserPrincipal, shipmentId: string, pur
     if (purchases.length !== new Set(purchaseIds).size) throw new AppError("CONFLICT", "חלק מהרכישות אינן פעילות או אינן של הלקוח");
     let added = 0;
     for (const p of purchases) {
+      if (!p.releasedAt) throw new AppError("CONFLICT", `${purchaseName(p)} טרם שוחרר לליקוט`);
+      await assertPaidForShipping(tx, p);
       for (const itemId of await purchaseItemIds(tx, p)) {
         await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
         const it = await tx.inventoryItem.findUniqueOrThrow({ where: { id: itemId }, select: { inventoryNumber: true, physicalStatus: true } });

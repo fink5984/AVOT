@@ -120,17 +120,17 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     expect((await db.shipment.findUniqueOrThrow({ where: { id: s.id } })).status).toBe("PACKED");
   });
 
-  it("a shipment is prepared before payment (sticker included); only sending waits for payment", async () => {
+  it("no shipment before payment: an unpaid sale cannot be put into a shipment", async () => {
     const { c, lots } = await buyer(2, { release: false });
-    const s = await createShipment(ctx.editor, { customerId: c.id, purchaseIds: [lots[0]!.purchase.id], confirmPartial: true });
-    expect((await db.shipment.findUniqueOrThrow({ where: { id: s.id } })).status).toBe("DRAFT");
+    expect(await codeOf(createShipment(ctx.editor, { customerId: c.id, purchaseIds: [lots[0]!.purchase.id] }))).toBe("UNPAID_SHIPMENT"); // released by itself after the sale, but not paid
     const books = await customerBooks(db, ctx.org.id, c.id);
-    expect(books.filter((b) => b.preparable)).toHaveLength(1); // the other book, unpaid too, can still be added
-    expect(books.every((b) => !b.available)).toBe(true); // but nothing is ready to leave
-    expect(await codeOf(shipShipment(ctx.editor, s.id))).toBe("UNPAID_SHIPMENT");
-    await recordPayment(ctx.editor, lots[0]!.purchase.orderId!, { amount: (await orderLedger(db, lots[0]!.purchase.orderId!)).due });
-    await shipShipment(ctx.editor, s.id);
-    expect((await db.shipment.findUniqueOrThrow({ where: { id: s.id } })).status).toBe("SHIPPED");
+    expect(books.every((b) => !b.available && b.blockedReason?.includes("טרם"))).toBe(true);
+    // paying releases nothing by itself; releasing after payment is a normal action
+    await recordPayment(ctx.editor, lots[0]!.purchase.orderId!, { amount: "150" });
+    await releasePurchase(ctx.editor, lots[0]!.purchase.id);
+    expect((await customerBooks(db, ctx.org.id, c.id)).filter((b) => b.available)).toHaveLength(1);
+    await recordPayment(ctx.editor, lots[1]!.purchase.orderId!, { amount: (await orderLedger(db, lots[1]!.purchase.orderId!)).due });
+    expect((await customerBooks(db, ctx.org.id, c.id)).filter((b) => b.available)).toHaveLength(2);
   });
 
   it("the handheld and the shipment screen share one truth: a book scanned out at the handheld moves its shipment", async () => {
