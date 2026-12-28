@@ -89,7 +89,8 @@ export async function customerBooks(tx: Tx | typeof db, orgId: string, customerI
       let reason: string | null = null;
       if (gone) reason = "כבר נשלח";
       else if (si) reason = "כבר משויך למשלוח";
-      else if (!p.releasedAt) reason = fin === "PAID" || fin === "UNKNOWN" ? "טרם שוחרר לליקוט" : "טרם שולם ולא שוחרר לליקוט";
+      else if (!p.releasedAt) reason = "טרם שוחרר לליקוט";
+      else if (fin !== "PAID" && fin !== "UNKNOWN") reason = "טרם שולם";
       else if (m.item.physicalStatus === "MISSING") reason = "הספר מסומן כחסר";
       out.push({
         purchaseId: p.id,
@@ -121,7 +122,7 @@ export async function customerBooksFor(user: UserPrincipal): Promise<(customerId
   const seeMoney = canUser(user, "sales.view");
   return async (customerId) => {
     const books = await customerBooks(db, user.organizationId, customerId);
-    return seeMoney ? books : books.map((b) => ({ ...b, financial: "HIDDEN", blockedReason: b.blockedReason?.replace("טרם שולם ולא שוחרר לליקוט", "טרם שוחרר לליקוט") ?? null }));
+    return seeMoney ? books : books.map((b) => ({ ...b, financial: "HIDDEN", blockedReason: b.blockedReason === "טרם שולם" ? "ממתין לאישור המשרד" : b.blockedReason }));
   };
 }
 
@@ -199,6 +200,16 @@ async function leftBehind(tx: Tx | typeof db, orgId: string, customerId: string,
   return all.filter((b) => !shipmentItemIds.has(b.itemId) && !b.shipmentId);
 }
 
+/**
+ * Books are picked right after the sale, paid or not; a SHIPMENT leaves only for a purchase that is paid in full.
+ * An old sale (no lot, no order) was settled before AVOT: nothing to wait for.
+ */
+async function assertPaidForShipping(tx: Tx, p: { id: string; lotId: string | null; orderId: string | null; lot?: { lotNumber: number } | null }) {
+  if (!p.lotId || !p.orderId) return;
+  const ledger = await orderLedger(tx, p.orderId);
+  if (ledger.purchases.find((x) => x.id === p.id)?.status !== "PAID") throw new AppError("CONFLICT", `${purchaseName(p)} טרם שולם - אפשר לשלוח רק אחרי תשלום`, { code: "UNPAID_SHIPMENT" });
+}
+
 export async function createShipment(user: UserPrincipal, raw: z.input<typeof createShipmentSchema>) {
   const input = createShipmentSchema.parse(raw);
   const customer = await db.customer.findFirst({ where: { id: input.customerId, organizationId: user.organizationId, status: "ACTIVE" } });
@@ -210,6 +221,7 @@ export async function createShipment(user: UserPrincipal, raw: z.input<typeof cr
     const itemIds: { purchaseId: string; itemId: string }[] = [];
     for (const p of purchases) {
       if (!p.releasedAt) throw new AppError("CONFLICT", `${purchaseName(p)} טרם שוחרר לליקוט - לא ניתן לצרף אותו למשלוח`);
+      await assertPaidForShipping(tx, p);
       for (const id of await purchaseItemIds(tx, p)) itemIds.push({ purchaseId: p.id, itemId: id });
     }
     const ids = itemIds.map((x) => x.itemId).sort();
@@ -268,6 +280,7 @@ export async function addToShipment(user: UserPrincipal, shipmentId: string, pur
     let added = 0;
     for (const p of purchases) {
       if (!p.releasedAt) throw new AppError("CONFLICT", `${purchaseName(p)} טרם שוחרר לליקוט`);
+      await assertPaidForShipping(tx, p);
       for (const itemId of await purchaseItemIds(tx, p)) {
         await tx.$queryRaw`SELECT id FROM "InventoryItem" WHERE id = ${itemId}::uuid FOR UPDATE`;
         const it = await tx.inventoryItem.findUniqueOrThrow({ where: { id: itemId }, select: { inventoryNumber: true, physicalStatus: true } });
@@ -394,6 +407,7 @@ export async function shipShipment(user: UserPrincipal, shipmentId: string, raw:
     const items = await tx.shipmentItem.findMany({ where: { shipmentId, isActive: true }, include: { purchase: true } });
     for (const i of items) {
       if (!i.purchase.releasedAt || i.purchase.status !== "ACTIVE") throw new AppError("CONFLICT", "אחת הרכישות במשלוח אינה משוחררת או בוטלה");
+      await assertPaidForShipping(tx, i.purchase);
     }
     if (!s.partialConfirmed) {
       const left = await leftBehind(tx, user.organizationId, s.customerId, new Set(items.map((i) => i.inventoryItemId)));
@@ -593,7 +607,7 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
     const shipped = books.filter((b) => b.stage === "SHIPPED" || b.stage === "DELIVERED");
     const open = await db.shipment.count({ where: { customerId: c.id, status: { in: ["DRAFT", "PACKED"] } } });
     const finStatuses = new Set(waiting.map((b) => b.financial));
-    const blockedByPayment = waiting.some((b) => !b.released && b.financial !== "PAID");
+    const blockedByPayment = waiting.some((b) => b.financial === "UNPAID" || b.financial === "PARTIAL");
     if (financials.length && !financials.some((fin) => (fin === "PAID" ? waiting.length > 0 && !blockedByPayment : finStatuses.has(fin as never)))) continue;
     if (stages.length && !waiting.some((b) => stages.includes(b.stage))) continue;
     if (f.onlyReady && !waiting.some((b) => b.available)) continue;
@@ -608,7 +622,7 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
     totals.readyLots += lots(waiting.filter((b) => b.available));
     totals.readyBooks += waiting.filter((b) => b.available).length;
     totals.paidWaitingLots += lots(waiting.filter((b) => b.financial === "PAID"));
-    totals.awaitingPaymentLots += lots(waiting.filter((b) => !b.released && (b.financial === "UNPAID" || b.financial === "PARTIAL")));
+    totals.awaitingPaymentLots += lots(waiting.filter((b) => b.financial === "UNPAID" || b.financial === "PARTIAL"));
     totals.shippedLots += lots(shipped.filter((b) => b.stage === "SHIPPED"));
     totals.deliveredLots += lots(shipped.filter((b) => b.stage === "DELIVERED"));
     totals.deliveredBooks += shipped.filter((b) => b.stage === "DELIVERED").length;

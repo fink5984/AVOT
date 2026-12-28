@@ -5,7 +5,7 @@ import { createCatalog } from "@/server/services/catalogs";
 import { assignToCatalog, syncItemCommercial } from "@/server/services/assignments";
 import { createCustomer } from "@/server/services/customers";
 import { createPickTask, pickItemTx } from "@/server/services/picking";
-import { recordSale, releasePurchase, cancelPurchase } from "@/server/services/sales";
+import { recordPayment, recordSale, releasePurchase, cancelPurchase } from "@/server/services/sales";
 import { mergeLots } from "@/server/services/lot-members";
 import { attachLegacyCustomer, legacySaleBlockReason, markLegacySold, unmarkLegacySold } from "@/server/services/legacy-sales";
 import { inventoryBreakdown, listInventory } from "@/server/services/inventory";
@@ -212,7 +212,8 @@ describe.skipIf(!hasDb)("active stock vs sold vs warehouse, and sales from the o
     const catalog = await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `LG${++seq}`, name: "קטלוג" });
     const lot = await assignToCatalog(ctx.editor, mate.id, { catalogId: catalog.id });
     const normal = await recordSale(ctx.editor, { lotId: lot.id, customerId: c.id, hammerPrice: "300" });
-    await releasePurchase(ctx.admin, normal.id);
+    // it went to picking by itself; a shipment leaves only once it is paid
+    await recordPayment(ctx.admin, normal.orderId!, { amount: "300" });
     const hint = await shippingHint(ctx.editor, { itemId: mate.id });
     expect(hint).toMatchObject({ otherLots: 1, otherBooks: 1 });
     // releasing the old sale: a task is created (none existed), no payment gate
@@ -273,7 +274,7 @@ describe.skipIf(!hasDb)("active stock vs sold vs warehouse, and sales from the o
     expect(bk).toMatchObject({
       active: free.length, // only the unsold books
       soldBooks: 4, // 2 legacy + the 2 books of the combined lot
-      soldInHouse: 3, // legacy on shelf + 2 combined (not released yet)
+      soldInHouse: 1, // the legacy one on the shelf; the 2 combined books went to picking at once
       shipped: 1,
       soldLots: 3, // 2 legacy + ONE combined lot
       legacyLots: 2,

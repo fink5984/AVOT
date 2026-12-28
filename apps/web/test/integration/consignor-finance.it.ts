@@ -190,7 +190,8 @@ describe.skipIf(!hasDb)("consignor finance (real database)", () => {
 
     // later changes to the agreement, the title and the consignor do not touch the snapshot
     await setAgreement(ctx.admin, c, { rate: "40", expectedVersion: 1, apply: "EXISTING" });
-    await updateItem(ctx.editor, lots[0]!.item, { title: "שם חדש לגמרי" });
+    // a sold book cannot be renamed at all any more
+    await expect(updateItem(ctx.editor, lots[0]!.item, { title: "שם חדש לגמרי" })).rejects.toThrow(/נעולים לגמרי/);
     await generateSettlements(ctx.admin, { catalogId: cat.id });
     const frozen = await getSettlement(ctx.admin, s.id);
     expect(frozen.netTotal).toBe("3740.00");

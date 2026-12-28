@@ -179,7 +179,19 @@ export async function recordSaleTx(tx: Tx, principal: Principal, input: SaleInpu
     },
   });
   await audit(principal, { action: "sale.recorded", entityType: "lot", entityId: lot.id, lotId: lot.id, inventoryItemId: lot.inventoryItemId, data: asJson({ purchaseId: purchase.id, customerId: customer.id, hammerPrice: input.hammerPrice, afterAuction }) }, tx);
+  // everything that sold goes to picking at once - the books are gathered right after the sale, paid or not (shipping waits for payment)
+  if (!tasks.length) await autoReleaseTx(tx, principal, purchase.id, { lotId: lot.id, itemIds, label: `קטלוג ${lot.catalog.number}, פריט ${lot.lotNumber}` });
   return purchase;
+}
+
+/** The release to picking that follows a recorded sale by itself. A book that cannot be picked (it already left) is simply not released. */
+async function autoReleaseTx(tx: Tx, principal: Principal, purchaseId: string, what: { lotId: string; itemIds: string[]; label: string }) {
+  // a book that already left cannot be picked: the lot is then not released at all (never half of it)
+  if (await tx.inventoryItem.count({ where: { id: { in: what.itemIds }, physicalStatus: "SHIPPED" } })) return;
+  for (const itemId of what.itemIds) await createPickTaskTx(tx, principal, itemId, { lotId: what.lotId, reason: `נמכר — ${what.label}` });
+  await tx.pickTask.updateMany({ where: { lotId: what.lotId, status: { in: ["OPEN", "PICKED", "PACKED"] } }, data: { purchaseId } });
+  await tx.purchase.update({ where: { id: purchaseId }, data: { releasedAt: new Date(), releasedById: principal.kind === "user" ? principal.userId : null, releasedUnpaid: false, releaseNote: "שוחרר לליקוט אוטומטית אחרי המכירה" } });
+  await tx.saleEvent.create({ data: { organizationId: principal.organizationId, purchaseId, kind: "RELEASED", data: asJson({ books: what.itemIds.length, auto: true }), userId: principal.kind === "user" ? principal.userId : null } });
 }
 
 const moneyField = z.union([z.string(), z.number()]).transform((v, ctx) => {
@@ -379,7 +391,7 @@ export async function voidPayment(user: UserPrincipal, paymentId: string, reason
  * "שחרור לליקוט": only now do pick tasks appear (one per physical book of the lot). A purchase that is not fully paid
  * needs the separate permission pick.release.unpaid; the exception is recorded.
  */
-export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId: string, opts: { note?: string | null; /** a purchase that is not fully paid is left alone (not released, not refused) */ onlyIfPaid?: boolean } = {}) {
+export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId: string, opts: { note?: string | null } = {}) {
   const p = await tx.purchase.findFirst({ where: { id: purchaseId, organizationId: user.organizationId }, include: { lot: { include: { catalog: true } } } });
   if (!p) throw notFound("הרכישה");
   if (p.lot) assertHouse(user, p.lot.catalog.auctionHouseId);
@@ -393,10 +405,8 @@ export async function releasePurchaseTx(tx: Tx, user: UserPrincipal, purchaseId:
   const ledger = await orderLedger(tx, p.orderId);
   const mine = ledger.purchases.find((x) => x.id === purchaseId);
   const paid = mine?.status === "PAID";
-  if (!paid && opts.onlyIfPaid) return { released: false as const, unpaid: true as const, purchase: p };
-  if (!paid && !canUser(user, "pick.release.unpaid")) {
-    throw new AppError("FORBIDDEN", "הרכישה טרם שולמה במלואה. שחרור לליקוט לפני תשלום דורש הרשאה מיוחדת.", { code: "UNPAID_RELEASE" });
-  }
+  // picking (gathering the sold books on a shelf) is the work right after the sale: it does not wait for the payment.
+  // Shipping does (see assertPaidForShipping); "releasedUnpaid" only remembers that this one was picked before it was paid.
   const itemIds = await lockLotAndItems(tx, p.lotId);
   for (const itemId of itemIds) await createPickTaskTx(tx, user, itemId, { lotId: p.lotId, reason: `נמכר — קטלוג ${p.lot.catalog.number}, פריט ${p.lot.lotNumber}` });
   await tx.pickTask.updateMany({ where: { lotId: p.lotId, status: { in: ["OPEN", "PICKED", "PACKED"] } }, data: { purchaseId } });
@@ -419,17 +429,15 @@ export interface ReleaseManyResult {
 }
 
 /**
- * "Send them all to picking": each purchase on its own, so one that cannot go (cancelled, no permission for an unpaid
- * one) never holds the others back. Unpaid ones are released only when asked for explicitly (and then the permission
- * for it is checked as for a single release, the exception being recorded as usual).
+ * "Send them all to picking": each purchase on its own, so one that cannot go (cancelled, for instance) never holds the
+ * others back. Payment is not asked - the books are gathered right after the sale; shipping is what waits for payment.
  */
-export async function releaseMany(user: UserPrincipal, purchaseIds: string[], opts: { includeUnpaid?: boolean } = {}): Promise<ReleaseManyResult> {
+export async function releaseMany(user: UserPrincipal, purchaseIds: string[], _opts: { includeUnpaid?: boolean } = {}): Promise<ReleaseManyResult> {
   const out: ReleaseManyResult = { released: 0, alreadyReleased: 0, skippedUnpaid: 0, failed: [] };
   for (const purchaseId of [...new Set(purchaseIds)].slice(0, 500)) {
     try {
-      const r = await db.$transaction((tx) => releasePurchaseTx(tx, user, purchaseId, { onlyIfPaid: !opts.includeUnpaid }), { timeout: 30_000 });
+      const r = await db.$transaction((tx) => releasePurchaseTx(tx, user, purchaseId), { timeout: 30_000 });
       if (r.released) out.released += 1;
-      else if ("unpaid" in r && r.unpaid) out.skippedUnpaid += 1;
       else out.alreadyReleased += 1;
     } catch (err) {
       out.failed.push({ purchaseId, message: err instanceof AppError ? err.message : "השחרור נכשל" });

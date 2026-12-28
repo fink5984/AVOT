@@ -29,12 +29,13 @@ const GONE = ["SHIPPED", "DELIVERED"];
 
 export function stepsOf(p: ProgressInput): Step[] {
   const steps: Step[] = [];
+  const released = p.released || p.stage !== "IN_WAREHOUSE";
+  steps.push({ key: "released", label: released ? "שוחרר לליקוט" : "ממתין לשחרור", done: released });
+  steps.push({ key: "packed", label: AFTER_PACK.includes(p.stage) ? "נארז" : AFTER_PICK.includes(p.stage) ? "לוקט" : "ליקוט ואריזה", done: AFTER_PACK.includes(p.stage) });
+  // payment is what the shipment waits for (an old sale and warehouse staff have no payment tag)
   if (!p.legacy && p.financial !== "HIDDEN") {
     steps.push({ key: "paid", label: p.financial === "PAID" ? "שולם" : p.financial === "PARTIAL" ? "שולם חלקית" : "ממתין לתשלום", done: p.financial === "PAID", partial: p.financial === "PARTIAL" });
   }
-  const released = p.released || p.stage !== "IN_WAREHOUSE";
-  steps.push({ key: "released", label: released ? (p.releasedUnpaid ? "שוחרר לליקוט (לפני תשלום)" : "שוחרר לליקוט") : "ממתין לשחרור", done: released });
-  steps.push({ key: "packed", label: AFTER_PACK.includes(p.stage) ? "נארז" : AFTER_PICK.includes(p.stage) ? "לוקט" : "ליקוט ואריזה", done: AFTER_PACK.includes(p.stage) });
   steps.push({ key: "shipped", label: p.stage === "DELIVERED" ? "נמסר" : GONE.includes(p.stage) ? "נשלח" : "משלוח", done: GONE.includes(p.stage) });
   return steps;
 }

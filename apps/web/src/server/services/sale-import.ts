@@ -287,11 +287,11 @@ async function applyRows(tx: Tx, user: UserPrincipal, imp: { id: string; catalog
         res.action = "UNCHANGED";
         continue;
       }
-      const locked = manual.length > 0 || !!active.releasedAt || !!active.order?.payments.length || !!(await tx.shipmentItem.count({ where: { purchaseId: active.id } }));
+      const locked = manual.length > 0 || !!active.order?.payments.length || !!(await tx.shipmentItem.count({ where: { purchaseId: active.id } })) || !!(await tx.pickTask.count({ where: { purchaseId: active.id, status: { notIn: ["OPEN", "CANCELLED"] } } }));
       if (locked) {
         res.action = "CONFLICT";
         res.messages.push(
-          `הקובץ שונה ממה שנרשם${!sameBuyer ? " (קונה)" : ""}${!samePrice ? ` (מחיר פטיש: ${active.hammerPrice?.toFixed(2)} ← ${r.hammerPrice})` : ""}, אבל אחרי הקליטה הקודמת בוצעו תיקון ידני, תשלום, שחרור או משלוח. לא שונה`,
+          `הקובץ שונה ממה שנרשם${!sameBuyer ? " (קונה)" : ""}${!samePrice ? ` (מחיר פטיש: ${active.hammerPrice?.toFixed(2)} ← ${r.hammerPrice})` : ""}, אבל אחרי הקליטה הקודמת בוצעו תיקון ידני, תשלום, ליקוט או משלוח. לא שונה`,
         );
         continue;
       }

@@ -10,8 +10,6 @@ import { ListControls, ListResults, type FilterGroup } from "@/components/list/l
 import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
-import { Dialog } from "@/components/ui/dialog";
-import { Checkbox } from "@/components/ui/field";
 import { ProgressTags } from "@/components/sales/progress-tags";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 import { api, errorMessage } from "@/lib/api";
@@ -46,35 +44,7 @@ export function SoldTable({
   const toast = useToast();
   const [prep, setPrep] = useState<SoldRow | null>(null);
   const [attach, setAttach] = useState<SoldRow | null>(null);
-  const [bulk, setBulk] = useState(false);
-  const [withUnpaid, setWithUnpaid] = useState(false);
-  const [busy, setBusy] = useState(false);
-  // what "send all to picking" would act on: the lots shown now that were not released yet (an old sale has no payment to wait for)
-  const notReleased = rows.filter((r) => !r.released && r.stage === "IN_WAREHOUSE");
-  const paidNow = notReleased.filter((r) => r.legacy || r.financial === "PAID");
-  const unpaidNow = notReleased.filter((r) => !r.legacy && r.financial !== "PAID");
-
-  async function releaseAll() {
-    setBusy(true);
-    try {
-      const ids = [...paidNow, ...(withUnpaid ? unpaidNow : [])].map((r) => r.purchaseId);
-      const r = await api<{ released: number; alreadyReleased: number; skippedUnpaid: number; failed: { message: string }[] }>("/api/purchases/release-many", { method: "POST", json: { purchaseIds: ids, includeUnpaid: withUnpaid } });
-      if (r.failed.length) toast.error(`שוחררו ${r.released} לוטים. ${r.failed.length} לא שוחררו: ${r.failed[0]!.message}`);
-      else toast.success(`${r.released} לוטים שוחררו לליקוט`);
-      setBulk(false);
-      setWithUnpaid(false);
-      router.refresh();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function release(r: SoldRow) {
-    // a sale from the old system was settled before AVOT: there is no payment state to wait for
-    if (!r.legacy && r.financial !== "PAID" && !perms.releaseUnpaid) return toast.error("הרכישה טרם שולמה במלואה. שחרור לפני תשלום דורש הרשאה מיוחדת");
-    if (!r.legacy && r.financial !== "PAID" && !window.confirm(`פריט ${r.lotNumber} טרם שולם במלואו. לשחרר אותו לליקוט בכל זאת?`)) return;
     try {
       await api(`/api/purchases/${r.purchaseId}/release`, { method: "POST" });
       toast.success(r.legacy ? "הספר שוחרר לליקוט" : `פריט ${r.lotNumber} שוחרר לליקוט`);
@@ -107,20 +77,6 @@ export function SoldTable({
         searchLabel="חיפוש"
         groups={groups}
       />
-      {perms.release && notReleased.length > 0 && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rule bg-paper px-4 py-3 shadow-card" data-testid="release-all-bar">
-          <span className="text-[13px] text-ink-2">
-            <b className="num">{paidNow.length}</b> לוטים מוכנים לשחרור לליקוט
-            {unpaidNow.length > 0 && <span className="text-muted"> · {unpaidNow.length} ממתינים לתשלום</span>}
-          </span>
-          <div className="flex items-center gap-3">
-            <Link href="/warehouse/picking" className="text-[13px] text-muted hover:text-ink">לניהול הליקוט ←</Link>
-            <Button variant="primary" disabled={paidNow.length === 0 && !(perms.releaseUnpaid && unpaidNow.length > 0)} onClick={() => setBulk(true)} data-testid="release-all">
-              הוצא את כולם לליקוט
-            </Button>
-          </div>
-        </div>
-      )}
       <ListResults>
 
       {rows.length === 0 ? (
@@ -228,36 +184,6 @@ export function SoldTable({
       )}
       </ListResults>
       {truncated && <p className="mt-3 text-[12.5px] text-muted">מוצגות 1,000 השורות הראשונות. יש לצמצם את הסינון.</p>}
-      <Dialog
-        open={bulk}
-        onClose={() => setBulk(false)}
-        title="הוצאת לוטים לליקוט"
-        description="הפעולה חלה על הלוטים המוצגים עכשיו ברשימה (לפי הסינון שלך). אחרי השחרור הם מופיעים בניהול הליקוט במחסן, והליקוט עצמו נעשה בסריקה במסופון."
-        footer={
-          <>
-            <Button onClick={() => setBulk(false)}>ביטול</Button>
-            <Button variant="primary" loading={busy} disabled={paidNow.length + (withUnpaid ? unpaidNow.length : 0) === 0} onClick={releaseAll}>
-              שחרר {paidNow.length + (withUnpaid ? unpaidNow.length : 0)} לוטים
-            </Button>
-          </>
-        }
-      >
-        <ul className="space-y-1.5 text-[13.5px]">
-          <li>
-            <b className="num">{paidNow.length}</b> לוטים ששולמו במלואם (או מכירות ישנות) ישוחררו.
-          </li>
-          {unpaidNow.length > 0 && (
-            <li className="text-muted">
-              <b className="num">{unpaidNow.length}</b> לוטים שטרם שולמו במלואם לא ישוחררו.
-            </li>
-          )}
-        </ul>
-        {perms.releaseUnpaid && unpaidNow.length > 0 && (
-          <div className="mt-3 rounded-md bg-warn/10 p-3">
-            <Checkbox label={`לשחרר גם את ${unpaidNow.length} שטרם שולמו (שחרור לפני תשלום יירשם כחריגה)`} checked={withUnpaid} onChange={(e) => setWithUnpaid(e.target.checked)} />
-          </div>
-        )}
-      </Dialog>
       {prep && prep.customerId && <PrepareShipmentDialog open onClose={() => setPrep(null)} customerId={prep.customerId} customerName={prep.customerName ?? ""} focusPurchaseId={prep.purchaseId} />}
       {attach && <AttachBuyerDialog open onClose={() => setAttach(null)} purchaseId={attach.purchaseId} />}
     </>
@@ -278,7 +204,7 @@ function RowActions({ r, perms, onRelease, onPrepare, onAttach }: { r: SoldRow; 
           שיוך לקוח
         </Button>
       )}
-      {perms.ship && !gone && !r.shipmentId && r.customerId && (
+      {perms.ship && !gone && !r.shipmentId && r.customerId && r.released && (r.legacy || r.financial === "PAID") && (
         <Button size="sm" variant="primary" icon={<PackageCheck />} onClick={() => onPrepare(r)}>
           הכנה למשלוח
         </Button>

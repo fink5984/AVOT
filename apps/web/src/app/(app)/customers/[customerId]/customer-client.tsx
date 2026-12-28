@@ -59,8 +59,6 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
   const rows = data.purchases.filter((p) => (!catalog || p.catalogId === catalog) && (!fin || p.financial === fin) && (!stage || (stage === "WAITING" ? p.stage !== "SHIPPED" && p.stage !== "DELIVERED" : p.stage === stage)));
 
   async function release(purchaseId: string, financial: string) {
-    if (financial !== "PAID" && !perms.releaseUnpaid) return toast.error("הרכישה טרם שולמה במלואה. שחרור לפני תשלום דורש הרשאה מיוחדת");
-    if (financial !== "PAID" && !window.confirm("הרכישה טרם שולמה במלואה. לשחרר לליקוט בכל זאת?")) return;
     try {
       await api(`/api/purchases/${purchaseId}/release`, { method: "POST" });
       toast.success("שוחרר לליקוט");

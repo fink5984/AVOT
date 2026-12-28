@@ -85,10 +85,10 @@ describe.skipIf(!hasDb)("sale results import (real database)", () => {
     // the known customer got the purchases (and not a duplicate)
     const kc = await db.purchase.count({ where: { customerId: known.id } });
     expect(kc).toBe(3);
-    // commercial states are set, nothing was released to picking, nothing physical changed
+    // commercial states are set, and every sold lot went to picking at once
     expect(await db.lot.count({ where: { catalogId: catalog.id, commercialStatus: "SOLD" } })).toBe(180);
     expect(await db.lot.count({ where: { catalogId: catalog.id, commercialStatus: "UNSOLD", assignmentStatus: "ACTIVE" } })).toBe(20);
-    expect(await db.pickTask.count({ where: { organizationId: ctx.org.id } })).toBe(0);
+    expect(await db.pickTask.count({ where: { organizationId: ctx.org.id } })).toBe(180);
     // the original file and the history are kept
     const saved = await db.saleResultImport.findUniqueOrThrow({ where: { id: up.importId } });
     expect(saved).toMatchObject({ status: "COMMITTED", fileName: "results.xlsx" });
@@ -233,28 +233,22 @@ describe.skipIf(!hasDb)("sale results import (real database)", () => {
       const c = await createCustomer(ctx.editor, { name: "לקוח מצבים", email: "states@example.com" });
       const p = await recordSale(ctx.editor, { lotId: lots[0]!.lot.id, customerId: c.id, hammerPrice: "800" });
       const item = () => db.inventoryItem.findUniqueOrThrow({ where: { id: lots[0]!.item.id } });
-      expect((await item()).physicalStatus).not.toBe("AWAITING_PICK");
+      // the sale goes to picking at once, paid or not
+      expect((await item()).physicalStatus).toBe("AWAITING_PICK");
       expect((await item()).commercialStatus).toBe("SOLD");
-      expect(await db.pickTask.count({ where: { lotId: lots[0]!.lot.id } })).toBe(0);
+      expect(await db.pickTask.count({ where: { lotId: lots[0]!.lot.id, status: "OPEN" } })).toBe(1);
       expect(await orderLedger(db, p.orderId)).toMatchObject({ status: "UNPAID", due: "800.00" });
-
-      // release before payment: refused for an editor, allowed for an admin (separate permission)
-      await expect(releasePurchase(ctx.editor, p.id)).rejects.toMatchObject({ details: { code: "UNPAID_RELEASE" } });
+      expect((await releasePurchase(ctx.editor, p.id)).released).toBe(false); // already released: twice = once
       await recordPayment(ctx.editor, p.orderId!, { amount: "300", method: "העברה", reference: "A1" });
       expect(await orderLedger(db, p.orderId)).toMatchObject({ status: "PARTIAL", paid: "300.00", due: "500.00" });
-      await expect(releasePurchase(ctx.editor, p.id)).rejects.toMatchObject({ details: { code: "UNPAID_RELEASE" } });
       await recordPayment(ctx.editor, p.orderId!, { amount: "500" });
       expect(await orderLedger(db, p.orderId)).toMatchObject({ status: "PAID", due: "0.00" });
-      const rel = await releasePurchase(ctx.editor, p.id);
-      expect(rel.released).toBe(true);
-      expect((await item()).physicalStatus).toBe("AWAITING_PICK");
-      expect((await releasePurchase(ctx.editor, p.id)).released).toBe(false); // twice = once
       expect(await db.pickTask.count({ where: { lotId: lots[0]!.lot.id, status: "OPEN" } })).toBe(1);
 
-      // an admin may release an unpaid sale; the exception is recorded
+      // a second sale goes to picking too, and nothing is an exception
       const p2 = await recordSale(ctx.editor, { lotId: lots[1]!.lot.id, customerId: c.id, hammerPrice: "100" });
-      const r2 = await releasePurchase(ctx.admin, p2.id, { note: "לקוח ותיק" });
-      expect(r2.released && r2.purchase.releasedUnpaid).toBe(true);
+      expect((await db.purchase.findUniqueOrThrow({ where: { id: p2.id } })).releasedAt).not.toBeNull();
+      expect((await db.purchase.findUniqueOrThrow({ where: { id: p2.id } })).releasedUnpaid).toBe(false);
 
       // a second purchase for the same lot is impossible
       await expect(recordSale(ctx.editor, { lotId: lots[1]!.lot.id, customerId: c.id, hammerPrice: "5" })).rejects.toMatchObject({ code: "CONFLICT" });
@@ -292,7 +286,6 @@ describe.skipIf(!hasDb)("sale results import (real database)", () => {
       const p = await recordSale(ctx.editor, { lotId: ids[0]!, customerId: c.id, hammerPrice: "900" });
       expect(await db.purchase.count({ where: { lotId: ids[0]! } })).toBe(1);
       await recordPayment(ctx.editor, p.orderId!, { amount: "900" });
-      await releasePurchase(ctx.editor, p.id);
       expect(await db.pickTask.count({ where: { lotId: ids[0]!, status: "OPEN" } })).toBe(2);
     });
   });

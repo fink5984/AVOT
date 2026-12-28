@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import path from "node:path";
 import { db } from "@/server/db";
-import { orderLedger, releaseMany } from "@/server/services/sales";
+import { orderLedger, recordPayment, releaseMany } from "@/server/services/sales";
+import { createShipment, customerBooks } from "@/server/services/shipments";
 import { listSold, shekelsOf } from "@/server/services/sales-views";
 import { updateLot } from "@/server/services/lots";
 import { createConsignor } from "@/server/services/consignors";
@@ -257,22 +258,28 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect((await pay()).amount.toFixed(2)).toBe("125.00");
   });
 
-  it("\"send all to picking\": unpaid purchases are left alone unless asked for, an already released one is counted, one that cannot go does not hold the rest", async () => {
+  it("a recorded sale goes to picking at once, paid or not; shipping waits for payment, and a paid one can ship", async () => {
     const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
     const lotR1 = await lotWithExternal(org, catalogId, link.id, "ספר לשחרור א", "9401", "41");
     const lotR2 = await lotWithExternal(org, catalogId, link.id, "ספר לשחרור ב", "9402", "42");
     await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-95", items: [{ itemId: 9401, lotNumber: "41", price: 40 }, { itemId: 9402, lotNumber: "42", price: 41 }] }) });
-    const ids = (await db.purchase.findMany({ where: { lotId: { in: [lotR1, lotR2] }, status: "ACTIVE" } })).map((x) => x.id);
-    expect(ids).toHaveLength(2);
-    const bogus = randomUUID();
-    const first = await releaseMany(org.admin, [...ids, bogus], { includeUnpaid: false });
-    expect(first).toMatchObject({ released: 0, skippedUnpaid: 2 });
-    expect(first.failed).toHaveLength(1);
-    expect((await db.purchase.findMany({ where: { id: { in: ids } } })).every((x) => x.releasedAt === null)).toBe(true);
-    const second = await releaseMany(org.admin, ids, { includeUnpaid: true });
-    expect(second).toMatchObject({ released: 2, skippedUnpaid: 0 });
-    expect((await db.purchase.findMany({ where: { id: { in: ids } } })).every((x) => x.releasedAt !== null && x.releasedUnpaid)).toBe(true);
-    expect(await releaseMany(org.admin, ids, { includeUnpaid: true })).toMatchObject({ released: 0, alreadyReleased: 2 });
+    const bought = await db.purchase.findMany({ where: { lotId: { in: [lotR1, lotR2] }, status: "ACTIVE" } });
+    expect(bought).toHaveLength(2);
+    // released by itself, with a pick task per book, although nothing is paid
+    expect(bought.every((x) => x.releasedAt !== null && !x.releasedUnpaid)).toBe(true);
+    expect(await db.pickTask.count({ where: { lotId: { in: [lotR1, lotR2] }, status: "OPEN" } })).toBe(2);
+    // shipping needs payment
+    const customerId = bought[0]!.customerId!;
+    await expect(createShipment(org.admin, { customerId, purchaseIds: bought.map((x) => x.id) } as never)).rejects.toMatchObject({ details: { code: "UNPAID_SHIPMENT" } });
+    const unpaidBooks = (await customerBooks(db, org.org.id, customerId)).filter((b) => bought.some((x) => x.id === b.purchaseId));
+    expect(unpaidBooks.every((b) => !b.available && b.blockedReason === "טרם שולם")).toBe(true);
+    // the release can be run again over them: nothing more happens
+    expect(await releaseMany(org.admin, bought.map((x) => x.id))).toMatchObject({ released: 0, alreadyReleased: 2 });
+    // paid in full (the order of this buyer holds other purchases too, so the whole due is paid)
+    const ledger = await orderLedger(db, bought[0]!.orderId);
+    await recordPayment(org.admin, bought[0]!.orderId!, { amount: ledger.due });
+    const paidBooks = (await customerBooks(db, org.org.id, customerId)).filter((b) => bought.some((x) => x.id === b.purchaseId));
+    expect(paidBooks.every((b) => b.available)).toBe(true);
   });
 
   it("a sold lot and its book are locked for good - text, details, price, English text - for a manager too, with no opening; an unsold one stays editable", async () => {
