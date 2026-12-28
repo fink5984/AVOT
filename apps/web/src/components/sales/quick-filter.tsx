@@ -12,7 +12,7 @@ export interface QuickOption {
  * One-click filter above a list: links that set one filter in the address and keep the others (search, catalog, ...).
  * Server-rendered, so the list below is re-read by the page as with any other filter.
  */
-export function QuickFilter({ path, sp, name, options, label }: { path: string; sp: Record<string, string | undefined>; name: string; options: QuickOption[]; label?: string }) {
+export function QuickFilter({ path, sp, name, options, label, className }: { path: string; sp: Record<string, string | undefined>; name: string; options: QuickOption[]; label?: string; className?: string }) {
   const current = sp[name] ?? null;
   const href = (value: string | null) => {
     const q = new URLSearchParams();
@@ -22,7 +22,7 @@ export function QuickFilter({ path, sp, name, options, label }: { path: string; 
     return s ? `${path}?${s}` : path;
   };
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2" data-testid={`quick-${name}`}>
+    <div className={cn("mb-3 flex flex-wrap items-center gap-2", className)} data-testid={`quick-${name}`}>
       {label && <span className="text-[12.5px] text-muted">{label}</span>}
       {options.map((o) => {
         const active = (o.value ?? null) === current;

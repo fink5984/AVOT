@@ -6,6 +6,7 @@ import { PackageCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ListControls, ListResults, type FilterGroup } from "@/components/list/list-controls";
 import { EmptyState, Panel } from "@/components/ui/misc";
+import { Badge } from "@/components/ui/badge";
 import { FinancialBadge, ShipmentBadge } from "@/components/sales/status";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 
@@ -25,38 +26,17 @@ interface Row {
 export function ShipmentsClient({
   rows,
   open,
-  catalogs,
-  houses,
   canCustomers,
   canMoney = true,
 }: {
   rows: Row[];
   open: { id: string; number: number; status: string; customer: string; lots: number; books: number }[];
-  catalogs: { id: string; label: string }[];
-  houses: { id: string; name: string }[];
   canCustomers: boolean;
   /** payment states are hidden from warehouse staff (they do not see money) */
   canMoney?: boolean;
 }) {
   const [prep, setPrep] = useState<Row | null>(null);
   const groups: FilterGroup[] = [
-    { kind: "multi", key: "houseId", label: "בית מכירות", section: "קטלוגים ומכירות", options: houses.map((h) => ({ value: h.id, label: h.name })) },
-    { kind: "multi", key: "catalogId", label: "קטלוג", section: "קטלוגים ומכירות", searchable: true, options: catalogs.map((c) => ({ value: c.id, label: c.label })) },
-    ...(canMoney
-      ? ([
-          {
-            kind: "multi",
-            key: "financial",
-            label: "מצב כספי",
-            section: "תשלום",
-            options: [
-              { value: "UNPAID", label: "ממתין לתשלום" },
-              { value: "PARTIAL", label: "שולם חלקית" },
-              { value: "PAID", label: "שולם" },
-            ],
-          },
-        ] satisfies FilterGroup[])
-      : []),
     {
       kind: "multi",
       key: "stage",
@@ -112,16 +92,27 @@ export function ShipmentsClient({
                   <span className="num ms-2 text-[12px] text-muted">#{r.number}</span>
                   <div className="text-[12px] text-muted">{r.catalogs.join(" · ")}</div>
                 </div>
-                <div className="num text-[12.5px]">
-                  <div>
-                    <b>{r.waitingLots}</b> לוטים ממתינים · <b>{r.waitingBooks}</b> ספרים
-                  </div>
-                  <div className="text-muted">
-                    {r.readyBooks} מוכנים · {r.shippedLots} לוטים נשלחו
-                  </div>
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="customer-tags">
+                  <Badge tone="warn" dot={false}>
+                    <span className="num">{r.waitingLots}</span> לוטים ממתינים · <span className="num">{r.waitingBooks}</span> ספרים
+                  </Badge>
+                  {canMoney && r.financial !== "HIDDEN" && r.financial !== "NONE" && <FinancialBadge status={r.financial} />}
+                  {r.readyBooks > 0 && (
+                    <Badge tone="green" dot={false}>
+                      ✓ <span className="num">{r.readyBooks}</span> מוכנים למשלוח
+                    </Badge>
+                  )}
+                  {r.shippedLots > 0 && (
+                    <Badge tone="neutral" dot={false}>
+                      <span className="num">{r.shippedLots}</span> לוטים כבר נשלחו
+                    </Badge>
+                  )}
+                  {r.openShipments > 0 && (
+                    <Badge tone="info" dot={false}>
+                      משלוח בהכנה
+                    </Badge>
+                  )}
                 </div>
-                <FinancialBadge status={r.financial} />
-                {r.openShipments > 0 && <span className="text-[12.5px] text-info">יש משלוח פתוח</span>}
                 <Button size="sm" variant="primary" icon={<PackageCheck />} onClick={() => setPrep(r)}>
                   הכנת משלוח
                 </Button>

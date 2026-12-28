@@ -62,9 +62,8 @@ const GROUPS: NavGroup[] = [
     label: "מכירות ולקוחות",
     icon: BadgeDollarSign,
     items: [
-      { href: "/sold", label: "נמכרו", roles: ["ADMIN", "EDITOR", "VIEWER"] },
+      { href: "/sold", label: "נמכרו ומשלוחים", roles: ["ADMIN", "EDITOR", "VIEWER", "WAREHOUSE"] },
       { href: "/customers", label: "לקוחות", roles: ["ADMIN", "EDITOR"] },
-      { href: "/shipments", label: "משלוחים", roles: ["ADMIN", "EDITOR", "WAREHOUSE"] },
       { href: "/finance", label: "חשבונות", roles: ["ADMIN"] },
     ],
   },

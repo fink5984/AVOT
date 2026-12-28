@@ -637,6 +637,35 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
   return { totals, rows };
 }
 
+/** The shipments that already left (shipped / delivered), newest first; limited to chosen catalogs by what they carry. */
+export async function listShippedShipments(user: UserPrincipal, f: { catalogIds?: string[]; q?: string } = {}) {
+  const words = searchTokens(f.q);
+  const rows = await db.shipment.findMany({
+    where: {
+      organizationId: user.organizationId,
+      status: { in: ["SHIPPED", "DELIVERED"] },
+      ...(f.catalogIds?.length || user.houseIds ? { items: { some: { isActive: true, purchase: { catalog: { ...(f.catalogIds?.length ? { id: { in: f.catalogIds } } : {}), ...(user.houseIds ? { auctionHouseId: { in: user.houseIds } } : {}) } } } } } : {}),
+      ...(words.length ? { AND: words.map((w) => ({ OR: [{ customer: { name: { contains: w, mode: "insensitive" as const } } }, { trackingNumber: { contains: w, mode: "insensitive" as const } }] })) } : {}),
+    },
+    orderBy: [{ shippedAt: "desc" }, { createdAt: "desc" }],
+    take: 300,
+    include: { customer: { select: { id: true, name: true, number: true } }, items: { where: { isActive: true }, select: { purchaseId: true } } },
+  });
+  return rows.map((s) => ({
+    id: s.id,
+    number: s.number,
+    status: s.status,
+    method: s.method,
+    trackingNumber: s.trackingNumber,
+    customerId: s.customer.id,
+    customerName: s.customer.name,
+    customerNumber: s.customer.number,
+    lots: new Set(s.items.map((i) => i.purchaseId)).size,
+    books: s.items.length,
+    shippedAt: s.shippedAt?.toISOString() ?? null,
+  }));
+}
+
 export async function listCustomerShipments(user: UserPrincipal, customerId: string) {
   const rows = await db.shipment.findMany({ where: { organizationId: user.organizationId, customerId }, orderBy: { createdAt: "desc" }, include: { items: { where: { isActive: true }, select: { purchaseId: true } } } });
   return rows.map((s) => ({ id: s.id, number: s.number, status: s.status, method: s.method, trackingNumber: s.trackingNumber, lots: new Set(s.items.map((i) => i.purchaseId)).size, books: s.items.length, createdAt: s.createdAt.toISOString(), shippedAt: s.shippedAt?.toISOString() ?? null }));

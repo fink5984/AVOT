@@ -12,7 +12,7 @@ import { useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/field";
-import { FinancialBadge, StageBadge } from "@/components/sales/status";
+import { ProgressTags } from "@/components/sales/progress-tags";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 import { api, errorMessage } from "@/lib/api";
 import { formatUsd } from "@/lib/money";
@@ -36,14 +36,10 @@ const STAGES = [
 export function SoldTable({
   rows,
   truncated,
-  catalogs,
-  houses,
   perms,
 }: {
   rows: SoldRow[];
   truncated: boolean;
-  catalogs: { id: string; label: string }[];
-  houses: { id: string; name: string }[];
   perms: { release: boolean; releaseUnpaid: boolean; ship: boolean; customers: boolean; legacy: boolean };
 }) {
   const router = useRouter();
@@ -89,19 +85,6 @@ export function SoldTable({
   }
 
   const groups: FilterGroup[] = [
-    { kind: "multi", key: "houseId", label: "בית מכירות", section: "קטלוגים ומכירות", options: houses.map((h) => ({ value: h.id, label: h.name })) },
-    { kind: "multi", key: "catalogId", label: "קטלוג", section: "קטלוגים ומכירות", searchable: true, options: catalogs.map((c) => ({ value: c.id, label: c.label })) },
-    {
-      kind: "multi",
-      key: "financial",
-      label: "מצב תשלום",
-      section: "תשלום",
-      options: [
-        { value: "UNPAID", label: "ממתין לתשלום" },
-        { value: "PARTIAL", label: "שולם חלקית" },
-        { value: "PAID", label: "שולם" },
-      ],
-    },
     {
       kind: "multi",
       key: "stage",
@@ -161,9 +144,8 @@ export function SoldTable({
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {r.legacy && <Badge tone="neutral" dot={false}>מכירה ישנה</Badge>}
-                    {!r.legacy && <FinancialBadge status={r.financial} />}
+                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} />
                     {r.paidIls && <span className="num text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
-                    <StageBadge stage={r.stage} released={r.released} />
                   </div>
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
                 </div>
@@ -178,8 +160,7 @@ export function SoldTable({
                 <th className="px-3 py-3 text-start font-medium">קטלוג</th>
                 <th className="px-3 py-3 text-start font-medium">קונה</th>
                 <th className="px-3 py-3 text-start font-medium">פתיחה / מכירה</th>
-                <th className="px-3 py-3 text-start font-medium">תשלום</th>
-                <th className="px-3 py-3 text-start font-medium">ליקוט ומשלוח</th>
+                <th className="px-3 py-3 text-start font-medium">מצב</th>
                 <th className="w-40 px-3 py-3" aria-label="פעולות" />
               </tr>
             </thead>
@@ -228,12 +209,8 @@ export function SoldTable({
                     {r.hammerPrice === null ? <div className="text-[13px] text-muted">מחיר לא ידוע</div> : <div className="num text-[15px] font-semibold">{formatUsd(r.hammerPrice)}</div>}
                   </td>
                   <td className="px-3 py-3">
-                    {r.legacy ? <span className="text-[12px] text-muted">אין נתוני תשלום</span> : <FinancialBadge status={r.financial} />}
-                    {r.paidIls && <div className="num mt-0.5 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
-                  </td>
-                  <td className="px-3 py-3">
-                    <StageBadge stage={r.stage} released={r.released} />
-                    {r.releasedUnpaid && <div className="mt-0.5 text-[11.5px] text-warn">שוחרר לפני תשלום</div>}
+                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} />
+                    {r.paidIls && <div className="num mt-1 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
                     {r.shipmentNumber && (
                       <Link href={`/shipments/${r.shipmentId}`} className="mt-0.5 block text-[12px] text-ink-2 hover:underline">
                         משלוח {r.shipmentNumber}
