@@ -2,6 +2,7 @@ import "server-only";
 import { LABEL_STOCKS, layoutLabel, resolveProfile, type LabelContent, type LabelLayout, type LabelProfilesOverrides, type LabelType } from "@avot/shared";
 import { toGraphicField } from "./bitmap";
 import { renderLabel } from "./render";
+import { shipmentLayout, type ShipmentLabel } from "./shipment-layout";
 
 /*
  * ZPL II for thermal printers. There is NO design in this file: the layout (boxes in mm) comes from layoutLabel() in the
@@ -18,7 +19,7 @@ export function labelStock(key: string | null | undefined): LabelStock {
   return LABEL_STOCKS[key ?? ""] ?? LABEL_STOCKS["57x32"]!;
 }
 
-export type PrintLabel = LabelContent;
+export type PrintLabel = LabelContent | ShipmentLabel;
 
 const BACKSLASH = String.fromCharCode(92);
 const FH = `^FH${BACKSLASH}`;
@@ -27,13 +28,14 @@ const fd = (t: string) => t.replace(/[\^~\\]/g, (c) => `${BACKSLASH}${c.charCode
 const ascii = (t: string) => t.replace(/[^\x20-\x7e]/g, "?");
 
 /** the layout of one label with the organization's calibration applied */
-export function layoutFor(label: LabelContent, stock: LabelStock, overrides?: LabelProfilesOverrides | null): LabelLayout {
+export function layoutFor(label: PrintLabel, stock: LabelStock, overrides?: LabelProfilesOverrides | null): LabelLayout {
+  if (label.type === "SHIPMENT") return shipmentLayout(label, stock, resolveProfile("BOOK", overrides));
   const type: LabelType = label.type === "TEST" ? "BOOK" : label.type;
   return layoutLabel(label, stock, resolveProfile(type, overrides));
 }
 
 /** ZPL for the labels, each repeated `copies` times (one format per physical label). */
-export async function renderZpl(labels: LabelContent[], opts: { stock: LabelStock; dotsPerMm?: number; copies?: number; profiles?: LabelProfilesOverrides | null }): Promise<string> {
+export async function renderZpl(labels: PrintLabel[], opts: { stock: LabelStock; dotsPerMm?: number; copies?: number; profiles?: LabelProfilesOverrides | null }): Promise<string> {
   const dpm = opts.dotsPerMm ?? 8;
   const copies = Math.min(Math.max(opts.copies ?? 1, 1), 50);
   const out: string[] = [];

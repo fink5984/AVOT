@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Ban, Box, PackageCheck, Plus, Truck, Undo2 } from "lucide-react";
+import { Ban, Box, PackageCheck, Printer, Plus, Truck, Undo2 } from "lucide-react";
 import type { getShipment } from "@/server/services/shipments";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -12,6 +12,7 @@ import { Panel } from "@/components/ui/misc";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { METHOD_LABEL, STAGE_LABEL } from "@/components/sales/status";
+import { ShipmentLabelDialog } from "@/components/sales/shipment-label-dialog";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { parseUsd } from "@/lib/money";
@@ -24,6 +25,7 @@ export function ShipmentClient({ s, perms }: { s: S; perms: { status: boolean; p
   const toast = useToast();
   const [ship, setShip] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState(false);
   const [returning, setReturning] = useState<string | null>(null);
   const [partial, setPartial] = useState<number | null>(null);
   const [d, setD] = useState({ carrier: s.carrier ?? "", tracking: s.trackingNumber ?? "", cost: s.cost ?? "" });
@@ -121,6 +123,11 @@ export function ShipmentClient({ s, perms }: { s: S; perms: { status: boolean; p
         </Panel>
 
         <div className="flex flex-wrap gap-2">
+          {s.status !== "CANCELLED" && (
+            <Button icon={<Printer />} onClick={() => setLabel(true)} data-testid="shipment-label-button">
+              מדבקת משלוח
+            </Button>
+          )}
           {perms.prepare && s.status === "DRAFT" && (
             <>
               <Button icon={<Plus />} onClick={() => setAdding(true)}>
@@ -131,7 +138,7 @@ export function ShipmentClient({ s, perms }: { s: S; perms: { status: boolean; p
               </Button>
             </>
           )}
-          {perms.status && s.status === "PACKED" && (
+          {perms.status && (s.status === "DRAFT" || s.status === "PACKED") && (
             <Button variant="primary" icon={<Truck />} onClick={() => setShip(true)}>
               {s.method === "CARRIER" ? "יציאה / שליחה" : "מסירה ללקוח"}
             </Button>
@@ -154,9 +161,10 @@ export function ShipmentClient({ s, perms }: { s: S; perms: { status: boolean; p
             </Button>
           )}
         </div>
-        {s.status === "DRAFT" && <p className="text-[12.5px] text-muted">יצירת משלוח אינה מסמנת את הספרים כנשלחו. אריזה אפשרית אחרי ליקוט (במסופון), ו״נשלח״ נרשם רק ביציאה הפיזית.</p>}
+        {s.status === "DRAFT" && <p className="text-[12.5px] text-muted">יצירת משלוח אינה מסמנת את הספרים כנשלחו. אפשר לשלוח גם בלי לסמן ליקוט ואריזה קודם: הספרים יסומנו כלוקטו ונארזו בשליחה. ״נשלח״ נרשם רק ביציאה הפיזית.</p>}
       </div>
 
+      {label && <ShipmentLabelDialog shipmentId={s.id} number={s.number} recipient={s.recipient} onClose={() => setLabel(false)} />}
       <Dialog
         open={ship}
         onClose={() => {

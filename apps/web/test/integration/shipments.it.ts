@@ -7,6 +7,8 @@ import { recordSale, releasePurchase, recordPayment, cancelPurchase, orderLedger
 import { pickItemTx, shipItemTx } from "@/server/services/picking";
 import { mergeLots } from "@/server/services/lot-members";
 import { addToShipment, cancelShipment, createShipment, customerBooks, deliverShipment, getShipment, packShipment, removeFromShipment, returnBook, shipShipment, shippingHint, shippingOverview, shipmentOfItem } from "@/server/services/shipments";
+import { createPrinter, createPrintJobs, shipmentLabelPng } from "@/server/services/printing";
+import { writeFileSync } from "node:fs";
 import { createWarehouse, createZone, createShelf } from "@/server/services/warehouse";
 import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
 
@@ -221,5 +223,25 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     expect(o.totals.customersBlockedByPayment).toBeGreaterThanOrEqual(1);
     const ready = await shippingOverview(ctx.editor, { onlyReady: true });
     expect(ready.rows.some((r) => r.customerId === b.c.id)).toBe(false);
+  });
+
+  it("the parcel sticker: drawn from the shipment's recipient, edited before printing, and queued for the label printer only on the print click", async () => {
+    const { c, lots } = await buyer(2);
+    const s = await createShipment(ctx.editor, { customerId: c.id, purchaseIds: lots.map((l) => l.purchase.id) });
+    await createPrinter(ctx.admin, { name: "מדבקות", connection: "NETWORK", host: "10.0.0.9", labelSize: "100x50", dotsPerMm: 8, language: "ZPL" } as never);
+    const png = await shipmentLabelPng(ctx.editor, s.id);
+    expect(png.subarray(1, 4).toString()).toBe("PNG");
+    // an edit changes the picture and nothing else
+    const edited = await shipmentLabelPng(ctx.editor, s.id, { recipient: "שם אחר", address: "רחוב הרצל 5, חיפה", phone: "052-1234567" });
+    expect(edited.equals(png)).toBe(false);
+    if (process.env.LABEL_PNG_OUT) writeFileSync(process.env.LABEL_PNG_OUT, edited);
+    expect((await getShipment(ctx.editor, s.id)).recipient.name).toBe(c.name);
+    // opening / previewing queued nothing; the print click queues one job with the edit
+    const before = await db.printJob.count({ where: { organizationId: ctx.org.id } });
+    const jobs = await createPrintJobs(ctx.editor, { items: [{ type: "SHIPMENT", id: s.id, edit: { recipient: "שם אחר" } }], copies: 2 });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ kind: "LOCATION", labelCount: 2 });
+    expect(await db.printJob.count({ where: { organizationId: ctx.org.id } })).toBe(before + 1);
+    expect(jobs[0]!.summary).toBe("מדבקת משלוח");
   });
 });
