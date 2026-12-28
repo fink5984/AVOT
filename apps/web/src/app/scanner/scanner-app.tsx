@@ -745,8 +745,8 @@ function Scanner({ user, perms }: { user: { id: string; name: string }; perms: {
           <div className="px-3 py-2 text-[12.5px] font-semibold">
             משימות ליקוט · <span className="num">{picks.length}</span>
           </div>
-          <ol className="max-h-44 divide-y divide-rule overflow-y-auto text-[13px]">
-            {picks.slice(0, 20).map((p, i) => (
+          <ol className="max-h-[45vh] divide-y divide-rule overflow-y-auto text-[13px]">
+            {picks.map((p, i) => (
               <li key={p.id} className={cn("flex items-center gap-2 px-3 py-1.5", i === 0 && "bg-accent-soft/50")}>
                 <span className="w-36 shrink-0 truncate font-medium">{columnShelfOf(p.location?.label) || "ללא מיקום"}</span>
                 <span className="min-w-0 truncate text-ink-2">{p.item.title}</span>

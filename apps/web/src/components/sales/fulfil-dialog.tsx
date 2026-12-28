@@ -14,6 +14,7 @@ interface Book {
   lotNumber: number;
   inventoryNumber: string;
   title: string;
+  thumbAssetId?: string | null;
   released: boolean;
   stage: string;
   location?: string | null;
@@ -105,6 +106,7 @@ export function FulfilDialog({ onClose, customerId, customerName, focusPurchaseI
               return (
                 <li key={first.purchaseId} className={cn("flex items-start gap-3 px-3.5 py-2.5 text-[13.5px]", !ok && "bg-stone-2/60 text-muted")}>
                   <input type="checkbox" disabled={!ok} checked={picked.has(first.purchaseId)} onChange={() => toggle(first.purchaseId)} aria-label={`בחירת פריט ${first.lotNumber}`} className="mt-1 size-4 accent-[var(--color-ink)]" />
+                  <span className="block size-11 shrink-0 overflow-hidden rounded bg-stone ring-1 ring-rule">{first.thumbAssetId && <img src={`/api/assets/${first.thumbAssetId}/thumb`} alt="" loading="lazy" className="size-full object-cover" />}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <span className="num font-semibold">{first.lotNumber}</span>

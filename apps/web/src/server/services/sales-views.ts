@@ -135,6 +135,10 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
     const xs = payments.filter((x) => x.orderId === o && x.status === "RECORDED").map((x) => shekelsOf(x.reference)).filter((x): x is number => x !== null);
     if (xs.length) shekelsPaid.set(o, xs.reduce((n, x) => n + x, 0).toFixed(2));
   }
+  // a book whose main picture was never chosen still has photos: show its first one, as the catalog does
+  const photoIds = [...new Set([...members.map((m) => m.item.id), ...purchases.map((p) => p.item?.id).filter((x): x is string => !!x)])];
+  const firstThumbs = photoIds.length ? await db.photoAsset.findMany({ where: { inventoryItemId: { in: photoIds }, deletedAt: null, thumbKey: { not: null } }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], distinct: ["inventoryItemId"], select: { id: true, inventoryItemId: true } }) : [];
+  const thumbOf = (it: { id: string; primaryAssetId: string | null }) => it.primaryAssetId ?? firstThumbs.find((t) => t.inventoryItemId === it.id)?.id ?? null;
   let rows: SoldRow[] = purchases.map((p) => {
     const lg = p.orderId ? ledgers.get(ledgerKey(p.orderId)) : undefined;
     const mine = lg?.purchases.find((x) => x.id === p.id);
@@ -143,7 +147,7 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
     const bookRows = p.lotId ? members.filter((m) => m.lotId === p.lotId).map((m) => m.item) : p.item ? [p.item] : [];
     const books = bookRows.map((it) => {
       const delivered = lines.some((l) => l.inventoryItemId === it.id && l.shipment.status === "DELIVERED");
-      return { itemId: it.id, inventoryNumber: it.inventoryNumber, title: it.title, location: it.currentLocation ? locationLabel(it.currentLocation) : null, stage: stageOf([{ physicalStatus: it.physicalStatus, delivered }]), thumb: it.primaryAssetId };
+      return { itemId: it.id, inventoryNumber: it.inventoryNumber, title: it.title, location: it.currentLocation ? locationLabel(it.currentLocation) : null, stage: stageOf([{ physicalStatus: it.physicalStatus, delivered }]), thumb: thumbOf(it) };
     });
     const stage = stageOf(bookRows.map((it) => ({ physicalStatus: it.physicalStatus, delivered: lines.some((l) => l.inventoryItemId === it.id && l.shipment.status === "DELIVERED") })));
     const ship = lines[0]?.shipment ?? null;

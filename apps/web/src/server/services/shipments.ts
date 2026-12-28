@@ -39,6 +39,7 @@ export interface WaitingBook {
   itemId: string;
   inventoryNumber: string;
   title: string;
+  thumbAssetId: string | null;
   hammerPrice: string | null;
   released: boolean;
   financial: string;
@@ -58,14 +59,14 @@ export interface WaitingBook {
 export async function customerBooks(tx: Tx | typeof db, orgId: string, customerId: string, opts: { includeShipped?: boolean } = {}): Promise<WaitingBook[]> {
   const purchases = await tx.purchase.findMany({
     where: { organizationId: orgId, customerId, status: "ACTIVE" },
-    include: { lot: true, catalog: { include: { auctionHouse: { select: { name: true } } } }, item: { select: { id: true, inventoryNumber: true, title: true, physicalStatus: true } } },
+    include: { lot: true, catalog: { include: { auctionHouse: { select: { name: true } } } }, item: { select: { id: true, inventoryNumber: true, title: true, physicalStatus: true, primaryAssetId: true } } },
     orderBy: [{ catalog: { saleDate: "asc" } }, { lot: { lotNumber: "asc" } }, { createdAt: "asc" }],
   });
   if (!purchases.length) return [];
   const lotMembers = await tx.lotMember.findMany({
     where: { lotId: { in: purchases.map((p) => p.lotId).filter((x): x is string => !!x) }, removedAt: null },
     orderBy: { sortOrder: "asc" },
-    include: { item: { select: { id: true, inventoryNumber: true, title: true, physicalStatus: true } } },
+    include: { item: { select: { id: true, inventoryNumber: true, title: true, physicalStatus: true, primaryAssetId: true } } },
   });
   // the books of a purchase: the members of its lot, or the one book a legacy sale hangs on
   const members = [
@@ -73,6 +74,7 @@ export async function customerBooks(tx: Tx | typeof db, orgId: string, customerI
     ...purchases.filter((p) => !p.lotId && p.item).map((p) => ({ purchaseKey: p.id, lotId: null as string | null, inventoryItemId: p.item!.id, item: p.item! })),
   ];
   const itemIds = members.map((m) => m.inventoryItemId);
+  const firstThumbs = await tx.photoAsset.findMany({ where: { inventoryItemId: { in: itemIds }, deletedAt: null, thumbKey: { not: null } }, orderBy: [{ category: "asc" }, { sortOrder: "asc" }], distinct: ["inventoryItemId"], select: { id: true, inventoryItemId: true } });
   const shipItems = await tx.shipmentItem.findMany({ where: { inventoryItemId: { in: itemIds }, isActive: true }, include: { shipment: { select: { id: true, status: true } } } });
   const orders = [...new Set(purchases.map((p) => p.orderId).filter((x): x is string => !!x))];
   const ledgers = new Map<string, Awaited<ReturnType<typeof orderLedger>>>();
@@ -103,6 +105,7 @@ export async function customerBooks(tx: Tx | typeof db, orgId: string, customerI
         itemId: m.item.id,
         inventoryNumber: m.item.inventoryNumber,
         title: m.item.title,
+        thumbAssetId: m.item.primaryAssetId ?? firstThumbs.find((t) => t.inventoryItemId === m.inventoryItemId)?.id ?? null,
         hammerPrice: p.hammerPrice?.toFixed(2) ?? null,
         released: !!p.releasedAt,
         financial: fin,
