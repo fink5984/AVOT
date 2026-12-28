@@ -14,7 +14,8 @@ import { cmpMoney, formatUsd, subMoney } from "@/lib/money";
 import { fmt } from "@/i18n";
 import { parseEnumList, parseIdList } from "@/lib/search-text";
 import { ShipmentsClient } from "../shipments/shipments-client";
-import { SoldTable, SOLD_STAGES } from "./sold-table";
+import { SoldTable } from "./sold-table";
+import { SOLD_STAGES } from "@/lib/sold-stages";
 import { ShippedList } from "./shipped-list";
 import { PickReportButton } from "./pick-report";
 

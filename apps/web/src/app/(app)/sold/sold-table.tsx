@@ -39,9 +39,6 @@ function BookNumbers({ r, className }: { r: SoldRow; className?: string }) {
 
 const itemHref = (r: SoldRow) => (r.lotId ? `/lots/${r.lotId}` : `/inventory/${r.itemId}`);
 
-/** every value the "stage" filter accepts (the page validates the address against it) */
-export const SOLD_STAGES = ["OPEN", "DONE", "READY", "AWAITING_RELEASE", "AWAITING_PICK", "PICKED", "PACKED", "SHIPPED", "DELIVERED"] as const;
-
 const STAGES = [
   ["AWAITING_RELEASE", "ממתין לשחרור לליקוט"],
   ["AWAITING_PICK", "ממתין לליקוט"],

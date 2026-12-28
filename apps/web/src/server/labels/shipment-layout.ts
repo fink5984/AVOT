@@ -26,6 +26,21 @@ const HEBREW = /[\u0590-\u05FF]/;
 const alignFor = (t: string): LayoutText["align"] => (HEBREW.test(t) ? "right" : "left");
 
 /**
+ * The address as separate lines - street, then city with state and zip, then the country. An address already written in
+ * lines (a line break) is kept as it is; one written on a single line with commas ("street, city, state, zip, country")
+ * is split by its shape.
+ */
+export function addressLines(address: string): string[] {
+  if (/\n/.test(address)) return address.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 4);
+  const parts = address.split(",").map((x) => x.trim()).filter(Boolean);
+  const n = parts.length;
+  if (n <= 3) return parts;
+  const country = parts[n - 1]!;
+  if (n === 4) return [parts[0]!, /\d/.test(parts[2]!) ? `${parts[1]} ${parts[2]}` : `${parts[1]}, ${parts[2]}`, country];
+  return [parts.slice(0, n - 4).join(", "), `${parts[n - 4]}, ${parts[n - 3]} ${parts[n - 2]}`, country];
+}
+
+/**
  * Top row: the house logo and the recipient name beside it, large. Below: the address (large, up to three lines) and the
  * phone (large, apart on its own line). Hebrew text is right-aligned, English text left-aligned. A sticker with a shipment
  * number also carries its barcode at the bottom; a sticker on its own has none (nothing would ever scan it). Every height
@@ -59,13 +74,16 @@ export function shipmentLayout(c: ShipmentLabel, stock: { widthMm: number; heigh
   }
   items.push(text("title", c.recipient, nameX, y, nameW, topH, clamp(topH * 0.5, 3.6, 8.5), 3, true, 2, alignFor(c.recipient)));
   y += topH + gap;
-  const address = c.address || "אין כתובת";
-  items.push(text("subtitle", address, m, y, innerW, addrH, clamp(addrH * 0.3, 3.4, 5.6), 2.8, false, 3, alignFor(address), "top"));
-  y += addrH + gap;
+  const lines = addressLines(c.address || "אין כתובת");
+  const lineH = round2(addrH / Math.max(lines.length, 1));
+  for (const line of lines) {
+    items.push(text("subtitle", line, m, y, innerW, lineH, clamp(lineH * 0.62, 2.8, 4.6), 2.4, false, 1, alignFor(line)));
+    y += lineH;
+  }
+  y += gap;
   if (c.phone) {
-    // the number is its own left-to-right run, so the plus sign and the brackets never jump
     const latin = !HEBREW.test(c.address || c.recipient);
-    items.push(text("number", `${latin ? "Tel" : "טלפון"}  \u2066${c.phone}\u2069`, m, y, innerW, phoneH, clamp(phoneH * 0.62, 3.4, 5.6), 2.8, true, 1, latin ? "left" : "right"));
+    items.push(text("number", `${latin ? "Tel" : "טלפון"} ${c.phone}`, m, y, innerW, phoneH, clamp(phoneH * 0.62, 3.2, 5), 2.8, true, 1, latin ? "left" : "right"));
   }
   y += phoneH + gap;
   if (withBarcode) items.push({ kind: "barcode", code: c.code, x: m, y: round2(y), w: round2(innerW), h: barH, moduleMmMin: 0.25, moduleMmMax: 0.5, quietModules: 10 });

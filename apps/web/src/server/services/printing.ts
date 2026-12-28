@@ -453,7 +453,8 @@ async function labelsFor(orgId: string, items: PrintItemRef[] | { type: "TEST"; 
       if (c) {
         const a = (c.addresses as { name?: string; line1?: string; line2?: string; city?: string; state?: string; zip?: string; country?: string }[] | null)?.[0];
         const e = (r as { edit?: ShipmentLabelEdit }).edit ?? {};
-        const address = a ? [a.line1, a.line2, a.city, a.state, a.zip, a.country].filter(Boolean).join(", ") : "";
+        // street, then city / state / zip, then the country - one per line
+        const address = a ? [[a.line1, a.line2].filter(Boolean).join(", "), [a.city, [a.state, a.zip].filter(Boolean).join(" ")].filter(Boolean).join(", "), a.country].filter(Boolean).join("\n") : "";
         out.push({ type: "SHIPMENT", code: `CUS${c.number}`, number: null, recipient: e.recipient ?? a?.name ?? c.name, address: e.address ?? address, phone: e.phone ?? c.phone ?? "", books: e.books ?? 1, house: await houseOfCatalog(e.catalogId) });
       }
     } else if (r.type === "TEST") out.push(sampleLabel(r.sample === "BOOK" || r.sample === "LOCATION" || r.sample === "ZONE" ? r.sample : "TEST"));
