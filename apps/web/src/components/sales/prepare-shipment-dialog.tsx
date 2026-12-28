@@ -26,6 +26,7 @@ interface Book {
   financial: string;
   stage: string;
   available: boolean;
+  preparable: boolean;
   blockedReason: string | null;
   shipmentId: string | null;
 }
@@ -72,7 +73,7 @@ export function PrepareShipmentDialog({
     api<{ books: Book[] }>(`/api/shipping-hint?customerId=${customerId}`)
       .then((r) => {
         setBooks(r.books);
-        const focus = r.books.find((b) => b.purchaseId === focusPurchaseId && b.available);
+        const focus = r.books.find((b) => b.purchaseId === focusPurchaseId && b.preparable);
         setPicked(new Set(focus ? [focus.purchaseId] : []));
       })
       .catch((err) => toast.error(errorMessage(err)));
@@ -84,7 +85,7 @@ export function PrepareShipmentDialog({
     for (const b of books ?? []) m.set(b.purchaseId, [...(m.get(b.purchaseId) ?? []), b]);
     return [...m.values()];
   }, [books]);
-  const availableLots = lots.filter((l) => l[0]!.available || l.every((b) => b.available));
+  const availableLots = lots.filter((l) => l[0]!.preparable || l.every((b) => b.preparable));
   const toggle = (id: string) =>
     setPicked((s) => {
       const n = new Set(s);
@@ -170,7 +171,7 @@ export function PrepareShipmentDialog({
           <ul className="divide-y divide-rule overflow-hidden rounded-lg border border-rule">
             {lots.map((l) => {
               const first = l[0]!;
-              const ok = l.every((b) => b.available);
+              const ok = l.every((b) => b.preparable);
               return (
                 <li key={first.purchaseId} className={cn("flex items-start gap-3 px-3.5 py-2.5 text-[13.5px]", !ok && "bg-stone-2/60 text-muted")}>
                   <input type="checkbox" disabled={!ok} checked={picked.has(first.purchaseId)} onChange={() => toggle(first.purchaseId)} aria-label={`בחירת פריט ${first.lotNumber}`} className="mt-1 size-4 accent-[var(--color-ink)]" />
