@@ -248,7 +248,9 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
   it("a sticker on its own is only printing: it makes no shipment and changes nothing, for any sold book", async () => {
     const { c, lots } = await buyer(1, { release: false });
     const before = { shipments: await db.shipment.count({ where: { organizationId: ctx.org.id } }), lines: await db.shipmentItem.count(), purchase: await db.purchase.findUniqueOrThrow({ where: { id: lots[0]!.purchase.id } }) };
-    const png = await parcelLabelPng(ctx.editor, c.id, { books: 2, recipient: "שם לבדיקה" });
+    const png = await parcelLabelPng(ctx.editor, c.id, { books: 2, recipient: "MEYER KNOBLOCH", address: "26koritz way unit 201, NEW SQUARE, NY, 10977, United States", phone: "+1 (845) 729-08-17", catalogId: lots[0]!.purchase.catalogId ?? undefined });
+    if (process.env.LABEL_PNG_OUT2) writeFileSync(process.env.LABEL_PNG_OUT2, png);
+    if (process.env.LABEL_PNG_OUT3) writeFileSync(process.env.LABEL_PNG_OUT3, await parcelLabelPng(ctx.editor, c.id, { books: 1, recipient: "מאיר קנובלוך", address: "רחוב הרצל 5, חיפה", phone: "052-1234567" }));
     expect(png.subarray(0, 4).toString("hex")).toBe("89504e47");
     const jobs = await createPrintJobs(ctx.editor, { items: [{ type: "PARCEL", id: c.id, edit: { recipient: "שם לבדיקה", books: 2 } }], copies: 1 } as never);
     expect(jobs.length).toBe(1);

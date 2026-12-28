@@ -152,7 +152,7 @@ export function SoldTable({
                       <ShipmentLabelButton shipmentId={r.shipmentId} />
                     </div>
                   )}
-                  {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} />}
+                  {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} catalogId={r.catalogId} />}
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
                 </div>
               </li>
@@ -227,7 +227,7 @@ export function SoldTable({
                     )}
                   </td>
                   <td className="px-3 py-3">
-                    {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} />}
+                    {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} catalogId={r.catalogId} />}
                     <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
                   </td>
                 </tr>

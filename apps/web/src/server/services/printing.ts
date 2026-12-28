@@ -48,12 +48,12 @@ const CLAIM_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_ATTEMPTS = 3;
 
 /** what the person changed in the parcel sticker window before printing (never stored on the shipment) */
-export type ShipmentLabelEdit = { recipient?: string; address?: string; phone?: string; books?: number };
+export type ShipmentLabelEdit = { recipient?: string; address?: string; phone?: string; books?: number; catalogId?: string };
 export type PrintItemRef = { type: "BOOK" | "LOCATION" | "ZONE" | "SHIPMENT" | "PARCEL"; id: string; edit?: ShipmentLabelEdit };
 
 export const printRequestSchema = z.object({
   /** books, shelves and columns to print — any mix */
-  items: z.array(z.object({ type: z.enum(["BOOK", "LOCATION", "ZONE", "SHIPMENT", "PARCEL"]), id: z.string().uuid(), edit: z.object({ books: z.number().int().min(1).max(99).optional(), recipient: z.string().trim().max(200).optional(), address: z.string().trim().max(600).optional(), phone: z.string().trim().max(60).optional() }).optional() })).max(2000).default([]),
+  items: z.array(z.object({ type: z.enum(["BOOK", "LOCATION", "ZONE", "SHIPMENT", "PARCEL"]), id: z.string().uuid(), edit: z.object({ books: z.number().int().min(1).max(99).optional(), catalogId: z.string().uuid().optional(), recipient: z.string().trim().max(200).optional(), address: z.string().trim().max(600).optional(), phone: z.string().trim().max(60).optional() }).optional() })).max(2000).default([]),
   /** every shelf (+ the column label) of a column */
   zoneId: z.string().uuid().optional(),
   /** every shelf and column label of a warehouse */
@@ -420,6 +420,7 @@ async function labelsFor(orgId: string, items: PrintItemRef[] | { type: "TEST"; 
   const locs = await db.storageLocation.findMany({ where: { organizationId: orgId, id: { in: refs.filter((r) => r.type === "LOCATION").map((r) => r.id!) } }, include: locationInclude });
   const zones = await db.warehouseZone.findMany({ where: { id: { in: refs.filter((r) => r.type === "ZONE").map((r) => r.id!) }, warehouse: { organizationId: orgId } }, include: { warehouse: true } });
   const shipments = await db.shipment.findMany({ where: { organizationId: orgId, id: { in: refs.filter((r) => r.type === "SHIPMENT").map((r) => r.id!) } }, include: { items: { where: { isActive: true }, select: { purchaseId: true, inventoryItemId: true } } } });
+  const houseOfCatalog = async (catalogId?: string | null) => (catalogId ? (await db.catalog.findFirst({ where: { id: catalogId, organizationId: orgId }, select: { auctionHouse: { select: { slug: true } } } }))?.auctionHouse.slug ?? null : null);
   const parcelCustomers = await db.customer.findMany({ where: { organizationId: orgId, id: { in: refs.filter((r) => r.type === "PARCEL").map((r) => r.id!) } } });
   const num = (code: string) => (/^\d+$/.test(code) ? String(Number(code)) : code);
   for (const r of refs) {
@@ -445,7 +446,7 @@ async function labelsFor(orgId: string, items: PrintItemRef[] | { type: "TEST"; 
       if (sh) {
         const rc = sh.recipient as { name?: string; phone?: string | null; address?: string | null };
         const e = (r as { edit?: ShipmentLabelEdit }).edit ?? {};
-        out.push({ type: "SHIPMENT", code: `SHP${sh.number}`, number: sh.number, recipient: e.recipient ?? rc.name ?? "", address: e.address ?? rc.address ?? "", phone: e.phone ?? rc.phone ?? "", books: sh.items.length });
+        out.push({ type: "SHIPMENT", code: `SHP${sh.number}`, number: sh.number, recipient: e.recipient ?? rc.name ?? "", address: e.address ?? rc.address ?? "", phone: e.phone ?? rc.phone ?? "", books: sh.items.length, house: await houseOfCatalog(sh.items[0] ? (await db.purchase.findUnique({ where: { id: sh.items[0].purchaseId }, select: { catalogId: true } }))?.catalogId : null) });
       }
     } else if (r.type === "PARCEL") {
       const c = parcelCustomers.find((x) => x.id === r.id);
@@ -453,7 +454,7 @@ async function labelsFor(orgId: string, items: PrintItemRef[] | { type: "TEST"; 
         const a = (c.addresses as { name?: string; line1?: string; line2?: string; city?: string; state?: string; zip?: string; country?: string }[] | null)?.[0];
         const e = (r as { edit?: ShipmentLabelEdit }).edit ?? {};
         const address = a ? [a.line1, a.line2, a.city, a.state, a.zip, a.country].filter(Boolean).join(", ") : "";
-        out.push({ type: "SHIPMENT", code: `CUS${c.number}`, number: null, recipient: e.recipient ?? a?.name ?? c.name, address: e.address ?? address, phone: e.phone ?? c.phone ?? "", books: e.books ?? 1 });
+        out.push({ type: "SHIPMENT", code: `CUS${c.number}`, number: null, recipient: e.recipient ?? a?.name ?? c.name, address: e.address ?? address, phone: e.phone ?? c.phone ?? "", books: e.books ?? 1, house: await houseOfCatalog(e.catalogId) });
       }
     } else if (r.type === "TEST") out.push(sampleLabel(r.sample === "BOOK" || r.sample === "LOCATION" || r.sample === "ZONE" ? r.sample : "TEST"));
   }
@@ -509,7 +510,8 @@ export async function claimNextPrintJob(device: DevicePrincipal) {
       // the station only DRAWS this layout (boxes in mm); it never decides where anything goes
       const layouts = labels.map((l) => layoutFor(l, stock, profiles));
       // the logo picture travels once per job; layout items only say where it goes
-      const assets = layouts.some((l) => l.items.some((i) => i.kind === "image")) ? { logo: await logoPngBase64() } : null;
+      const logoVariant = layouts.flatMap((l) => l.items).map((i) => (i.kind === "image" ? (i as { logo?: string }).logo : undefined)).find(Boolean);
+      const assets = layouts.some((l) => l.items.some((i) => i.kind === "image")) ? { logo: await logoPngBase64(logoVariant) } : null;
       return { ...head, format: "GDI" as const, stock, copies: job.copies, labels, layouts, assets, zpl: null as string | null };
     }
     const zpl = await renderZpl(labels, { stock, dotsPerMm: printer.dotsPerMm, copies: job.copies, profiles });

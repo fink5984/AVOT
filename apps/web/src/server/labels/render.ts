@@ -45,10 +45,13 @@ export interface RenderedLabel {
 const toDots = (mm: number, dpm: number) => Math.round(mm * dpm);
 
 export const LOGO_FILE = path.join(process.cwd(), "assets", "logo-avot.png");
+/** the logo of the AVOT house, black on white (made from the gold house mark, for one-colour label printing) */
+const HOUSE_LOGOS: Record<string, string> = { avot: path.join(process.cwd(), "assets", "label-logo-avot-house.png") };
+export const logoFileOf = (variant?: string | null) => (variant && HOUSE_LOGOS[variant]) || LOGO_FILE;
 
 /** The logo as a 1-bit printer bitmap inside a w×h dot box (artwork centred, white elsewhere). */
-async function logoBitmap(w: number, h: number): Promise<Bitmap> {
-  const { data, info } = await sharp(LOGO_FILE)
+async function logoBitmap(w: number, h: number, variant?: string | null): Promise<Bitmap> {
+  const { data, info } = await sharp(logoFileOf(variant))
     .flatten({ background: "#ffffff" })
     .greyscale()
     .resize(w, h, { fit: "contain", background: "#ffffff", kernel: "lanczos3" })
@@ -62,10 +65,11 @@ async function logoBitmap(w: number, h: number): Promise<Bitmap> {
 }
 
 /** the logo as a small PNG for the Windows station (sent once per job, drawn by the driver at its own resolution) */
-let gdiLogo: string | null = null;
-export async function logoPngBase64(): Promise<string> {
-  gdiLogo ??= (await sharp(LOGO_FILE).flatten({ background: "#ffffff" }).greyscale().resize({ width: 480 }).png({ colours: 16, compressionLevel: 9 }).toBuffer()).toString("base64");
-  return gdiLogo;
+const gdiLogos = new Map<string, string>();
+export async function logoPngBase64(variant?: string | null): Promise<string> {
+  const file = logoFileOf(variant);
+  if (!gdiLogos.has(file)) gdiLogos.set(file, (await sharp(file).flatten({ background: "#ffffff" }).greyscale().resize({ width: 480 }).png({ colours: 16, compressionLevel: 9 }).toBuffer()).toString("base64"));
+  return gdiLogos.get(file)!;
 }
 const alignOf = (a: LayoutText["align"]) => (a === "center" ? "centre" : a);
 
@@ -75,7 +79,7 @@ export async function renderLabel(layout: LabelLayout, dotsPerMm: number): Promi
   let barcode: PlacedBarcode | null = null;
   for (const item of layout.items) {
     if (item.kind === "image") {
-      images.push({ x: toDots(item.x, dotsPerMm), y: toDots(item.y, dotsPerMm), bitmap: await logoBitmap(toDots(item.w, dotsPerMm), toDots(item.h, dotsPerMm)), item });
+      images.push({ x: toDots(item.x, dotsPerMm), y: toDots(item.y, dotsPerMm), bitmap: await logoBitmap(toDots(item.w, dotsPerMm), toDots(item.h, dotsPerMm), (item as { logo?: string }).logo), item });
     } else if (item.kind === "text") {
       const wDots = toDots(item.w, dotsPerMm);
       const hDots = toDots(item.h, dotsPerMm);
