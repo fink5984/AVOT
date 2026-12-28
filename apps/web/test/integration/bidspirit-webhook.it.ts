@@ -310,6 +310,22 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(many.failed).toHaveLength(0);
   });
 
+  it("a bill cancelled and replaced by one without a lot: that lot's purchase is cancelled and the lot is unsold again; the lot kept in the new bill stays sold; the cancelled bill alone changes nothing", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const keep = await lotWithExternal(org, catalogId, link.id, "נשאר בחשבון", "9811", "91");
+    const drop = await lotWithExternal(org, catalogId, link.id, "הוחזר", "9812", "92");
+    const items = [{ itemId: 9811, lotNumber: "91", price: 40 }, { itemId: 9812, lotNumber: "92", price: 30 }];
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-96", buyerRef: "u-4242", items }) });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", sale: sale({ saleId: "bill-96", buyerRef: "u-4242", status: "CANCELLED", items }) });
+    // the cancelled bill alone undoes nothing
+    expect(await db.purchase.count({ where: { lotId: { in: [keep, drop] }, status: "ACTIVE" } })).toBe(2);
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-97", buyerRef: "u-4242", items: [items[0]!] }) });
+    expect(await db.purchase.count({ where: { lotId: keep, status: "ACTIVE" } })).toBe(1);
+    const gone = await db.purchase.findFirstOrThrow({ where: { lotId: drop } });
+    expect(gone.status).toBe("CANCELLED");
+    expect((await db.lot.findUniqueOrThrow({ where: { id: drop } })).commercialStatus).toBe("UNSOLD");
+  });
+
   it("a sold lot and its book are locked for good - text, details, price, English text - for a manager too, with no opening; an unsold one stays editable", async () => {
     const book = (await db.lotMember.findFirstOrThrow({ where: { lotId: lot1, removedAt: null } })).inventoryItemId;
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot1 } })).commercialStatus).toBe("SOLD");

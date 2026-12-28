@@ -7,7 +7,7 @@ import { log } from "../log";
 import { AppError } from "../errors";
 import type { DevicePrincipal } from "../auth/principal";
 import { attachIdentities, createCustomerTx, matchCustomer } from "../services/customers";
-import { recordSaleTx } from "../services/sales";
+import { cancelPurchaseTx, recordSaleTx } from "../services/sales";
 import { addMoney, cmpMoney } from "@/lib/money";
 import { connectionOfHouse, environmentOf, webhookSecretOf } from "./connection";
 import { EVENT_KIND, RAW_KIND } from "./events";
@@ -379,19 +379,63 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     { timeout: 30_000, maxWait: 10_000 },
   );
 
+  const returned = out.ambiguous || !out.customerId ? [] : await dropLotsLeftOutOfNewBill(orgId, link.catalogId, out.customerId, sale.saleId, out.results.map((r) => r.lotId).filter((x): x is string => !!x));
   if (out.ambiguous) return noted(await note(link.catalogId, null, { summary: "לא ברור מי הלקוח (כמה לקוחות עם אותו מזהה). לא נקלט", needsAttention: true }));
   const count = (o: Outcome) => out.results.filter((r) => r.outcome === o).length;
   const needsAttention = out.results.some((r) => r.outcome === "CONFLICT" || r.outcome === "NO_LOT" || r.outcome === "NO_PRICE");
   // a bill that went back to unpaid after being paid: the payment already written stays until a person decides
   const reverted = previousStatus === "PAID" && sale.status === "PENDING_PAYMENT";
   await note(link.catalogId, out.customerId, {
-    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
-    needsAttention: needsAttention || reverted,
+    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}` : ""}${returned.filter((r) => r.cancelled).length ? ` · בוטלה הרכישה של ${returned.filter((r) => r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")} (הוחזר ללא נמכר, החשבון הקודם בוטל והחדש בלעדיו)` : ""}${returned.filter((r) => !r.cancelled).length ? ` · לא ניתן היה לבטל את הרכישה של ${returned.filter((r) => !r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")}: יש לטפל ידנית` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
+    needsAttention: needsAttention || reverted || returned.some((r) => !r.cancelled),
+    ...(returned.length ? { returned } : {}),
     payment: out.payment?.created ? { amount: out.payment.amount } : undefined,
     newCustomer: out.created,
     lots: out.results,
   });
   return { openedBuyer: out.created };
+}
+
+/**
+ * A bill was cancelled in Bidspirit and a new one opened for the same buyer with only some of its lots: that lot went back
+ * to unsold there. Its purchase here is cancelled, and only then - the cancelled bill alone never undoes anything.
+ * Not touched: a lot that is in the new bill, a bill that had a payment recorded, a book already shipped (those are
+ * reported for a person to handle).
+ */
+async function dropLotsLeftOutOfNewBill(orgId: string, catalogId: string, customerId: string, newSaleId: string, keptLotIds: string[]) {
+  const out: { purchaseId: string; lotNumber: string | null; saleId: string; cancelled: boolean; message?: string }[] = [];
+  const candidates = await db.purchase.findMany({
+    where: { organizationId: orgId, catalogId, customerId, status: "ACTIVE", lotId: { notIn: keptLotIds }, externalTransactionId: { startsWith: "bidspirit:", not: { startsWith: `bidspirit:${newSaleId}:` } } },
+    select: { id: true, lotId: true, customerId: true, catalogId: true, hammerPrice: true, externalTransactionId: true, lot: { select: { lotNumber: true } } },
+  });
+  const cancelledBills = new Map<string, boolean>();
+  const principal = systemPrincipal(orgId);
+  for (const c of candidates) {
+    const oldSale = c.externalTransactionId!.split(":")[1];
+    if (!oldSale || !c.lotId) continue;
+    if (!cancelledBills.has(oldSale)) {
+      const last = await db.saleEvent.findFirst({ where: { organizationId: orgId, kind: EVENT_KIND, data: { path: ["saleId"], equals: oldSale } }, orderBy: { createdAt: "desc" }, select: { data: true } });
+      const st = (last?.data as { status?: string } | null)?.status;
+      // only a bill that was replaced: the new one carries at least one lot of the cancelled one (a later, unrelated bill of the same buyer is not a replacement)
+      const shared = (st === "CANCELLED" || st === "REFUNDED") && (await db.purchase.count({ where: { organizationId: orgId, externalTransactionId: { startsWith: `bidspirit:${oldSale}:` }, lotId: { in: keptLotIds } } })) > 0;
+      cancelledBills.set(oldSale, shared);
+    }
+    if (!cancelledBills.get(oldSale)) continue;
+    const lotNumber = c.lot?.lotNumber === undefined || c.lot?.lotNumber === null ? null : String(c.lot.lotNumber);
+    const paid = await db.payment.count({ where: { organizationId: orgId, status: "RECORDED", externalId: { startsWith: `bidspirit:${oldSale}:` } } });
+    if (paid) {
+      out.push({ purchaseId: c.id, lotNumber, saleId: oldSale, cancelled: false, message: "נרשם תשלום על החשבון שבוטל" });
+      continue;
+    }
+    try {
+      await db.$transaction((tx) => cancelPurchaseTx(tx, principal, { id: c.id, lotId: c.lotId!, customerId: c.customerId, catalogId: c.catalogId, hammerPrice: c.hammerPrice }, { reason: `הלוט הוחזר ללא נמכר בביטספיריט: החשבון ${oldSale} בוטל והחשבון ${newSaleId} נפתח בלעדיו` }));
+      out.push({ purchaseId: c.id, lotNumber, saleId: oldSale, cancelled: true });
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      out.push({ purchaseId: c.id, lotNumber, saleId: oldSale, cancelled: false, message: e.message });
+    }
+  }
+  return out;
 }
 
 /** the last deliveries that concerned a sale of this house, newest first */

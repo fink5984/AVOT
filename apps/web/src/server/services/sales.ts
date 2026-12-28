@@ -317,8 +317,15 @@ export async function cancelPurchase(user: UserPrincipal, id: string, raw: z.inp
     const { unmarkLegacySoldTx } = await import("./legacy-sales");
     return db.$transaction((tx) => unmarkLegacySoldTx(tx, user, id, input.reason));
   }
+  return db.$transaction((tx) => cancelPurchaseTx(tx, user, { id, lotId: p.lotId!, customerId: p.customerId, catalogId: p.catalogId, hammerPrice: p.hammerPrice }, input));
+}
+
+/** The cancelling itself, for a person or for the system (a device: nobody is named as the one who cancelled). */
+export async function cancelPurchaseTx(tx: Tx, user: Principal, p: { id: string; lotId: string; customerId: string | null; catalogId: string | null; hammerPrice: { toFixed(n: number): string } | null }, input: { reason: string; refundNote?: string | null }) {
+  const id = p.id;
   const lotId = p.lotId;
-  return db.$transaction(async (tx) => {
+  const uid = user.kind === "user" ? user.userId : null;
+  {
     const itemIds = await lockLotAndItems(tx, lotId);
     const cur = await tx.purchase.findUniqueOrThrow({ where: { id } });
     if (cur.status === "CANCELLED") throw new AppError("CONFLICT", "הרכישה כבר בוטלה");
@@ -327,7 +334,7 @@ export async function cancelPurchase(user: UserPrincipal, id: string, raw: z.inp
     if (gone || items.some((i) => i.physicalStatus === "SHIPPED")) throw new AppError("CONFLICT", "הספר כבר נשלח. יש לרשום את החזרתו למחסן לפני ביטול העסקה");
     const now = new Date();
     // unsent shipment lines
-    await tx.shipmentItem.updateMany({ where: { purchaseId: id, isActive: true }, data: { isActive: false, removedAt: now, removedById: user.userId, removeReason: "העסקה בוטלה" } });
+    await tx.shipmentItem.updateMany({ where: { purchaseId: id, isActive: true }, data: { isActive: false, removedAt: now, removedById: uid, removeReason: "העסקה בוטלה" } });
     // open pick tasks: the book stays on its shelf (or must be re-shelved by the warehouse if already picked)
     for (const t of await tx.pickTask.findMany({ where: { lotId, status: { in: ["OPEN", "PICKED", "PACKED"] } } })) {
       await tx.pickTask.update({ where: { id: t.id }, data: { status: "CANCELLED", cancelledAt: now } });
@@ -336,15 +343,15 @@ export async function cancelPurchase(user: UserPrincipal, id: string, raw: z.inp
     }
     await tx.purchase.update({
       where: { id },
-      data: { status: "CANCELLED", cancelledAt: now, cancelledById: user.userId, cancelReason: input.reason, refundNote: input.refundNote ?? null, returnedToStock: true },
+      data: { status: "CANCELLED", cancelledAt: now, cancelledById: uid, cancelReason: input.reason, refundNote: input.refundNote ?? null, returnedToStock: true },
     });
     // the lot is not sold any more; its sale history stays on the purchase
     await tx.lot.update({ where: { id: lotId }, data: { commercialStatus: "UNSOLD" } });
     for (const itemId of itemIds) await syncItemCommercial(tx, user, itemId, { reason: "עסקה בוטלה", refId: lotId });
-    await tx.saleEvent.create({ data: { organizationId: user.organizationId, purchaseId: id, customerId: p.customerId, catalogId: p.catalogId, kind: "CANCELLED", data: asJson({ reason: input.reason, hammerPrice: p.hammerPrice?.toFixed(2) ?? null, refundNote: input.refundNote ?? null }), userId: user.userId } });
+    await tx.saleEvent.create({ data: { organizationId: user.organizationId, purchaseId: id, customerId: p.customerId, catalogId: p.catalogId, kind: "CANCELLED", data: asJson({ reason: input.reason, hammerPrice: p.hammerPrice?.toFixed(2) ?? null, refundNote: input.refundNote ?? null }), userId: uid } });
     await audit(user, { action: "sale.cancelled", entityType: "lot", entityId: lotId, lotId, data: asJson({ purchaseId: id, reason: input.reason }) }, tx);
     return { purchaseId: id };
-  });
+  }
 }
 
 /* ───────────────────────── payments ───────────────────────── */
