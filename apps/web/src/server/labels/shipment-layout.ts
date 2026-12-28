@@ -58,36 +58,38 @@ export function shipmentLayout(c: ShipmentLabel, stock: { widthMm: number; heigh
   const text = (role: LayoutText["role"], t: string, x: number, boxY: number, boxW: number, boxH: number, sizeMm: number, minSizeMm: number, bold: boolean, maxLines: number, align: LayoutText["align"], valign: LayoutText["valign"] = "middle"): LayoutText => ({
     kind: "text", role, text: t, x: round2(x), y: round2(boxY), w: round2(boxW), h: round2(boxH), sizeMm: round2(sizeMm), minSizeMm, bold, align, valign, maxLines, font: p.fontStyle,
   });
-  let y = m;
-  // the logo is a design mark of its own, alone in the top-left corner: it never shares a line with the text
-  const logoH = round2(innerH * (withBarcode ? 0.17 : 0.2));
-  const logoW = round2(clamp(logoH * 1.25, 6, innerW * 0.3));
-  if (innerW > logoW * 2.4) items.push({ kind: "image", role: "logo", x: m, y, w: logoW, h: logoH, ...(c.house ? { logo: c.house } : {}) } as LayoutItem);
-  y += logoH + gap;
-  // the text is one clean block under it, on one edge: name, address lines, phone
-  const nameH = round2(innerH * 0.17);
-  items.push(text("title", c.recipient, m, y, innerW, nameH, clamp(nameH * 0.62, 3.4, 7), 3, true, 1, alignFor(c.recipient)));
-  y += nameH;
-  // body: the address lines and the phone share ONE size and an even line pitch, as one block set in the middle of what is
-  // left under the header - so the eye reads name, then address, then phone, with the same rhythm
+  // two columns: the text on its reading side, the logo - a design mark of its own - on the other side, so the label is
+  // balanced and the logo never shares a line with the text
+  const rtl = HEBREW.test(c.address || c.recipient);
+  const logoW = round2(clamp(innerW * 0.27, 10, 34));
+  const hasLogo = innerW > logoW * 2.2;
+  const colGap = gap * 2.5;
+  const textW = hasLogo ? innerW - logoW - colGap : innerW;
+  const textX = hasLogo && rtl ? m + logoW + colGap : m;
+  const availH = innerH - barH - (withBarcode ? gap : 0);
+  if (hasLogo) {
+    const logoH = round2(Math.min(availH, logoW * 1.1));
+    items.push({ kind: "image", role: "logo", x: rtl ? m : m + innerW - logoW, y: round2(m + (availH - logoH) / 2), w: logoW, h: logoH, ...(c.house ? { logo: c.house } : {}) } as LayoutItem);
+  }
+  // the text is one block on one edge: name, address lines, phone - one rhythm, set in the middle of the height
   const lines = addressLines(c.address || "אין כתובת");
-  const rows: { t: string; bold: boolean; latin: boolean }[] = lines.map((t) => ({ t, bold: false, latin: !HEBREW.test(t) }));
+  const rows: { t: string; kind: "name" | "line" | "phone"; latin: boolean }[] = [{ t: c.recipient, kind: "name", latin: !HEBREW.test(c.recipient) }, ...lines.map((t) => ({ t, kind: "line" as const, latin: !HEBREW.test(t) }))];
   if (c.phone) {
     const latin = !HEBREW.test(c.address || c.recipient);
-    rows.push({ t: `${latin ? "Tel" : "טלפון"} ${c.phone}`, bold: true, latin });
+    rows.push({ t: `${latin ? "Tel" : "טלפון"} ${c.phone}`, kind: "phone", latin });
   }
-  const bodyTop = y + gap * 2;
-  const bodyH = innerH + m - bodyTop - barH - (withBarcode ? gap : 0);
-  const size = clamp(Math.min(innerH * 0.088, (bodyH / (rows.length + 0.5)) / 1.45), 2.8, 4.8);
-  const pitch = round2(size * 1.5);
-  const phoneGap = c.phone && rows.length > 1 ? round2(size * 0.5) : 0;
-  const blockH = pitch * rows.length + phoneGap;
-  let by = bodyTop + Math.max(0, (bodyH - blockH) / 2);
-  rows.forEach((r, i) => {
-    if (r.bold && i > 0) by += phoneGap;
-    items.push(text(r.bold ? "number" : "subtitle", r.t, m, by, innerW, pitch, size, 2.4, r.bold, 1, r.latin ? "left" : "right"));
-    by += pitch;
-  });
+  const size = clamp(Math.min(innerH * 0.1, availH / (rows.length + 1.2) / 1.5), 2.8, 5.2);
+  const sizeOf = (k: string) => (k === "name" ? size * 1.4 : size);
+  const pitchOf = (k: string) => round2(sizeOf(k) * 1.5);
+  const extra = round2(size * 0.45); // a little air after the name and before the phone
+  const blockH = rows.reduce((acc, r) => acc + pitchOf(r.kind), 0) + extra * (c.phone ? 2 : 1);
+  let by = m + Math.max(0, (availH - blockH) / 2);
+  for (const r of rows) {
+    if (r.kind === "phone") by += extra;
+    items.push(text(r.kind === "name" ? "title" : r.kind === "phone" ? "number" : "subtitle", r.t, textX, by, textW, pitchOf(r.kind), sizeOf(r.kind), 2.4, r.kind !== "line", 1, r.latin ? "left" : "right"));
+    by += pitchOf(r.kind);
+    if (r.kind === "name") by += extra;
+  }
   if (withBarcode) items.push({ kind: "barcode", code: c.code, x: m, y: round2(h - m - barH), w: round2(innerW), h: barH, moduleMmMin: 0.25, moduleMmMax: 0.5, quietModules: 10 });
   // the shared type list only names the three calibrated label types: this one is drawn like a book label
   return { widthMm: w, heightMm: h, type: "BOOK", items };
