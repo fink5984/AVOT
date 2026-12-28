@@ -42,9 +42,9 @@ export function stepsOf(p: ProgressInput): Step[] {
 
 /**
  * `onAdvance`: when given, the picking tag is a button (confirm the books were picked / packed without the handheld).
- * It is clickable only while the lot waits for picking or packing.
+ * It is clickable only while the lot waits for picking or packing. `onShip`: the shipping tag opens the shipment preparation.
  */
-export function ProgressTags({ className, onAdvance, ...p }: ProgressInput & { className?: string; onAdvance?: () => void }) {
+export function ProgressTags({ className, onAdvance, onShip, ...p }: ProgressInput & { className?: string; onAdvance?: () => void; onShip?: () => void }) {
   const steps = stepsOf(p);
   const next = steps.findIndex((s) => !s.done);
   return (
@@ -55,6 +55,15 @@ export function ProgressTags({ className, onAdvance, ...p }: ProgressInput & { c
           const title = p.stage === "AWAITING_PICK" ? "לחיצה: אישור שהספרים לוקטו" : "לחיצה: אישור שהספרים נארזו";
           return (
             <button key={s.key} type="button" onClick={onAdvance} title={title} aria-label={title} className="rounded-full ring-accent focus-visible:outline-none focus-visible:ring-2 hover:opacity-80">
+              <Badge tone={tone} dot={false} className="cursor-pointer">
+                {s.label} ›
+              </Badge>
+            </button>
+          );
+        }
+        if (onShip && s.key === "shipped" && !s.done) {
+          return (
+            <button key={s.key} type="button" onClick={onShip} title="לחיצה: הכנה למשלוח" aria-label="הכנה למשלוח" className="rounded-full hover:opacity-80 focus-visible:outline-none focus-visible:ring-2">
               <Badge tone={tone} dot={false} className="cursor-pointer">
                 {s.label} ›
               </Badge>

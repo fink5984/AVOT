@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { PackageCheck, Send } from "lucide-react";
 import type { SoldRow } from "@/server/services/sales-views";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { ListControls, ListResults, type FilterGroup } from "@/components/list/list-controls";
 import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
@@ -71,18 +72,24 @@ export function SoldTable({
     }
   }
 
+  const [fulfil, setFulfil] = useState<SoldRow | null>(null);
+  const [busy, setBusy] = useState(false);
   async function advance(r: SoldRow) {
-    const step = r.stage === "AWAITING_PICK" ? "לוקטו" : "נארזו";
-    const n = r.books.length || 1;
-    if (!window.confirm(`לאשר שה${n > 1 ? `־${n} ספרים` : "ספר"} ${step}${r.stage === "AWAITING_PICK" ? " (יורדים מהמדף)" : ""}?`)) return;
+    if (busy) return;
+    setBusy(true);
     try {
       await api(`/api/purchases/${r.purchaseId}/fulfil`, { method: "POST" });
       toast.success(r.stage === "AWAITING_PICK" ? "סומן כלוקט" : "סומן כנארז");
+      setFulfil(null);
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
     }
   }
+  /** the shipping tag opens the same preparation as the customer's page: only for a lot that has a buyer, is not sent and is in no shipment */
+  const canPrepare = (r: SoldRow) => perms.ship && !!r.customerId && !r.shipmentId && r.stage !== "SHIPPED" && r.stage !== "DELIVERED";
 
   const groups: FilterGroup[] = [
     {
@@ -131,7 +138,7 @@ export function SoldTable({
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {r.legacy && <Badge tone="neutral" dot={false}>מכירה ישנה</Badge>}
-                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => void advance(r) : undefined} />
+                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => setFulfil(r) : undefined} onShip={canPrepare(r) ? () => setPrep(r) : undefined} />
                     {r.paidIls && <span className="num text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
                   </div>
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
@@ -196,7 +203,7 @@ export function SoldTable({
                     {r.hammerPrice === null ? <div className="text-[13px] text-muted">מחיר לא ידוע</div> : <div className="num text-[15px] font-semibold">{formatUsd(r.hammerPrice)}</div>}
                   </td>
                   <td className="px-3 py-3">
-                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => void advance(r) : undefined} />
+                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => setFulfil(r) : undefined} onShip={canPrepare(r) ? () => setPrep(r) : undefined} />
                     {r.paidIls && <div className="num mt-1 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
                     {r.shipmentNumber && (
                       <Link href={`/shipments/${r.shipmentId}`} className="mt-0.5 block text-[12px] text-ink-2 hover:underline">
@@ -215,6 +222,34 @@ export function SoldTable({
       )}
       </ListResults>
       {truncated && <p className="mt-3 text-[12.5px] text-muted">מוצגות 1,000 השורות הראשונות. יש לצמצם את הסינון.</p>}
+      {fulfil && (
+        <Dialog
+          open
+          onClose={() => setFulfil(null)}
+          title={fulfil.stage === "AWAITING_PICK" ? "אישור ליקוט" : "אישור אריזה"}
+          footer={
+            <>
+              <Button onClick={() => setFulfil(null)}>ביטול</Button>
+              <Button variant="primary" loading={busy} onClick={() => void advance(fulfil)}>
+                {fulfil.stage === "AWAITING_PICK" ? "אישור - הספרים לוקטו" : "אישור - הספרים נארזו"}
+              </Button>
+            </>
+          }
+        >
+          <p className="mb-2 text-[13.5px]">
+            {fulfil.stage === "AWAITING_PICK" ? "הספרים יסומנו כלוקטו ויורדו מהמדף." : "הספרים יסומנו כנארזים."}
+            {fulfil.lotNumber !== null && <> לוט {fulfil.lotNumber}.</>}
+          </p>
+          <ul className="divide-y divide-rule rounded-lg ring-1 ring-rule">
+            {fulfil.books.map((b) => (
+              <li key={b.itemId} className="px-3 py-2 text-[13px]">
+                <span className="num font-mono font-medium">{b.inventoryNumber}</span> {b.title}
+                {b.location && <div className="text-[12px] text-muted">{b.location}</div>}
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
       {prep && prep.customerId && <PrepareShipmentDialog open onClose={() => setPrep(null)} customerId={prep.customerId} customerName={prep.customerName ?? ""} focusPurchaseId={prep.purchaseId} />}
       {attach && <AttachBuyerDialog open onClose={() => setAttach(null)} purchaseId={attach.purchaseId} />}
     </>
