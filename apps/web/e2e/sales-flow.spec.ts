@@ -100,12 +100,11 @@ test("sale results import → customers → נמכרו → smart shipping hint �
   await page.goto(`/sold?q=${encodeURIComponent("ספר א")}`);
   await page.getByRole("button", { name: "הכנה למשלוח" }).first().click();
   const prep = page.getByRole("dialog", { name: /הכנה למשלוח/ });
-  await expect(prep.getByTestId("more-purchases")).toContainText("רכש עוד 1 לוטים");
   // sending only one lot asks first
   await prep.getByRole("button", { name: /יצירת משלוח/ }).click();
   await expect(prep.getByText(/ללקוח יש עוד 1 לוטים שעדיין לא נשלחו/)).toBeVisible();
   await prep.getByRole("button", { name: "חזרה ובחירת פריטים נוספים" }).click();
-  await prep.getByRole("button", { name: "צרף את כל הפריטים הזמינים" }).click();
+  await prep.getByRole("button", { name: "סימון כל הזמינים" }).click();
   await prep.getByRole("button", { name: /יצירת משלוח/ }).click();
   await expect(page.getByRole("heading", { level: 1, name: /משלוח \d+/ })).toBeVisible();
   // creating the shipment did not ship anything

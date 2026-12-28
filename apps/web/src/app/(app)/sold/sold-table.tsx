@@ -12,6 +12,7 @@ import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import { ProgressTags } from "@/components/sales/progress-tags";
+import { FulfilDialog } from "@/components/sales/fulfil-dialog";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 import { api, errorMessage } from "@/lib/api";
 import { formatUsd } from "@/lib/money";
@@ -222,7 +223,8 @@ export function SoldTable({
       )}
       </ListResults>
       {truncated && <p className="mt-3 text-[12.5px] text-muted">מוצגות 1,000 השורות הראשונות. יש לצמצם את הסינון.</p>}
-      {fulfil && (
+      {fulfil && fulfil.customerId && <FulfilDialog onClose={() => setFulfil(null)} customerId={fulfil.customerId} customerName={fulfil.customerName ?? ""} focusPurchaseId={fulfil.purchaseId} step={fulfil.stage === "AWAITING_PICK" ? "pick" : "pack"} />}
+      {fulfil && !fulfil.customerId && (
         <Dialog
           open
           onClose={() => setFulfil(null)}

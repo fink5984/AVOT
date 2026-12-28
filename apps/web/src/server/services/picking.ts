@@ -243,3 +243,18 @@ export async function cancelPickTask(user: UserPrincipal, id: string) {
     await audit(user, { action: "pick.cancelled", entityType: "pick", entityId: id, inventoryItemId: task.inventoryItemId }, tx);
   });
 }
+
+/** The same click for several lots of one buyer: each lot moves one step, as in {@link advanceFulfilment}. */
+export async function advanceMany(user: UserPrincipal, purchaseIds: string[]) {
+  const done: { purchaseId: string; step: "picked" | "packed" }[] = [];
+  const failed: { purchaseId: string; message: string }[] = [];
+  for (const id of [...new Set(purchaseIds)].slice(0, 100)) {
+    try {
+      const r = await advanceFulfilment(user, id);
+      done.push({ purchaseId: id, step: r.step });
+    } catch (err) {
+      failed.push({ purchaseId: id, message: err instanceof Error ? err.message : "שגיאה" });
+    }
+  }
+  return { done, failed };
+}

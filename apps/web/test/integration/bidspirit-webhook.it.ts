@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import path from "node:path";
 import { db } from "@/server/db";
 import { orderLedger, recordPayment, releaseMany } from "@/server/services/sales";
-import { advanceFulfilment, pickReport } from "@/server/services/picking";
+import { advanceFulfilment, advanceMany, pickReport } from "@/server/services/picking";
 import { createShipment, customerBooks } from "@/server/services/shipments";
 import { listSold, shekelsOf } from "@/server/services/sales-views";
 import { updateLot } from "@/server/services/lots";
@@ -303,7 +303,11 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(await advanceFulfilment(org.admin, pa.id)).toMatchObject({ step: "packed" });
     expect(await db.pickTask.count({ where: { lotId: lotA, status: "PACKED" } })).toBe(1);
     await expect(advanceFulfilment(org.admin, pa.id)).rejects.toThrow();
-    void lotB;
+    // several lots in one confirmation: the lot with a book waiting is picked
+    const pb = await db.purchase.findFirstOrThrow({ where: { lotId: lotB, status: "ACTIVE" } });
+    const many = await advanceMany(org.admin, [pb.id]);
+    expect(many.done).toEqual([{ purchaseId: pb.id, step: "picked" }]);
+    expect(many.failed).toHaveLength(0);
   });
 
   it("a sold lot and its book are locked for good - text, details, price, English text - for a manager too, with no opening; an unsold one stays editable", async () => {

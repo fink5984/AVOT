@@ -84,7 +84,6 @@ export function PrepareShipmentDialog({
     return [...m.values()];
   }, [books]);
   const availableLots = lots.filter((l) => l[0]!.available || l.every((b) => b.available));
-  const others = lots.filter((l) => l[0]!.purchaseId !== focusPurchaseId);
   const toggle = (id: string) =>
     setPicked((s) => {
       const n = new Set(s);
@@ -156,23 +155,14 @@ export function PrepareShipmentDialog({
         </div>
       ) : (
         <div className="space-y-4">
-          {focusPurchaseId && others.length > 0 && (
-            <div className="rounded-lg bg-accent-soft px-4 py-3 text-[13.5px]" data-testid="more-purchases">
-              <p className="font-medium">שים לב: לקוח זה רכש עוד {others.length} לוטים.</p>
-              <p className="mt-0.5 text-ink-2">
-                {availableLots.length - (availableLots.some((l) => l[0]!.purchaseId === focusPurchaseId) ? 1 : 0)} מהם זמינים למשלוח עכשיו.{" "}
-                <Link href={`/customers/${customerId}`} className="underline">
-                  כל הרכישות של הלקוח
-                </Link>
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button size="sm" onClick={() => setPicked(new Set(availableLots.map((l) => l[0]!.purchaseId)))}>
-                  צרף את כל הפריטים הזמינים
-                </Button>
-                <Button size="sm" onClick={() => setPicked(new Set(focusPurchaseId ? [focusPurchaseId] : []))}>
-                  המשך עם הפריט הזה בלבד
-                </Button>
-              </div>
+          {availableLots.length > 1 && (
+            <div className="flex items-center gap-3 text-[13px]">
+              <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => setPicked(new Set(availableLots.map((l) => l[0]!.purchaseId)))}>
+                סימון כל הזמינים
+              </button>
+              <button type="button" className="text-muted underline-offset-2 hover:underline" onClick={() => setPicked(new Set())}>
+                ניקוי
+              </button>
             </div>
           )}
           {lots.length === 0 && <p className="py-4 text-center text-muted">אין ללקוח ספרים שממתינים למשלוח.</p>}
