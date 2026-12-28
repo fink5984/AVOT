@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Printer } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -116,6 +117,37 @@ export function ShipmentLabelButton({ shipmentId, className }: { shipmentId: str
         מדבקה
       </Button>
       {data && <ShipmentLabelDialog shipmentId={shipmentId} number={data.number} recipient={data.recipient} onClose={() => setData(null)} />}
+    </>
+  );
+}
+
+/**
+ * The sticker for a book that has no shipment yet: opens the sticker window at once. The shipment (one book, the
+ * buyer's other books stay untouched) is made when the window opens, because the sticker carries the shipment number.
+ */
+export function NewShipmentLabelButton({ customerId, purchaseId, className }: { customerId: string; purchaseId: string; className?: string }) {
+  const toast = useToast();
+  const router = useRouter();
+  const [data, setData] = useState<{ id: string; number: number; recipient: { name: string; phone: string | null; address: string | null } } | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function open() {
+    setBusy(true);
+    try {
+      const made = await api<{ shipment: { id: string } }>("/api/shipments", { method: "POST", json: { customerId, purchaseIds: [purchaseId], method: "CARRIER", confirmPartial: true } });
+      const r = await api<{ shipment: { number: number; recipient: { name: string; phone: string | null; address: string | null } } }>(`/api/shipments/${made.shipment.id}`);
+      setData({ id: made.shipment.id, number: r.shipment.number, recipient: r.shipment.recipient });
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Button size="sm" icon={<Printer />} loading={busy} onClick={() => void open()} className={className} title="מדבקת משלוח להדפסה" data-testid="new-shipment-label-button">
+        מדבקה
+      </Button>
+      {data && <ShipmentLabelDialog shipmentId={data.id} number={data.number} recipient={data.recipient} onClose={() => { setData(null); router.refresh(); }} />}
     </>
   );
 }

@@ -12,7 +12,7 @@ import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import { ProgressTags } from "@/components/sales/progress-tags";
-import { ShipmentLabelButton } from "@/components/sales/shipment-label-dialog";
+import { NewShipmentLabelButton, ShipmentLabelButton } from "@/components/sales/shipment-label-dialog";
 import { FulfilDialog } from "@/components/sales/fulfil-dialog";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 import { api, errorMessage } from "@/lib/api";
@@ -91,6 +91,7 @@ export function SoldTable({
     }
   }
   /** the shipping tag opens the same preparation as the customer's page: only for a lot that has a buyer, is not sent and is in no shipment */
+  const canLabel = (r: SoldRow) => perms.ship && !!r.customerId && !r.shipmentId && r.stage !== "SHIPPED" && r.stage !== "DELIVERED";
   const canPrepare = (r: SoldRow) => perms.ship && !!r.customerId && !r.shipmentId && r.stage !== "SHIPPED" && r.stage !== "DELIVERED";
 
   const groups: FilterGroup[] = [
@@ -151,6 +152,7 @@ export function SoldTable({
                       <ShipmentLabelButton shipmentId={r.shipmentId} />
                     </div>
                   )}
+                  {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} purchaseId={r.purchaseId} />}
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
                 </div>
               </li>
@@ -225,6 +227,7 @@ export function SoldTable({
                     )}
                   </td>
                   <td className="px-3 py-3">
+                    {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} purchaseId={r.purchaseId} />}
                     <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
                   </td>
                 </tr>
