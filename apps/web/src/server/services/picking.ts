@@ -75,11 +75,11 @@ export async function lotFulfilment(lotId: string, tx: Tx | typeof db = db) {
 }
 
 /** Open tasks in walking order (zone / shelf / cell) — a pick route through the warehouse. */
-export async function listPickTasks(orgId: string, opts: { status?: "open" | "all" | (typeof OPEN)[number]; zoneId?: string } = {}) {
+export async function listPickTasks(orgId: string, opts: { status?: "open" | "all" | (typeof OPEN)[number]; zoneId?: string; catalogIds?: string[] } = {}) {
   const statusWhere =
     opts.status === "all" ? {} : opts.status && opts.status !== "open" ? { status: opts.status } : { status: { in: [...OPEN] as ("OPEN" | "PICKED" | "PACKED")[] } };
   const tasks = await db.pickTask.findMany({
-    where: { organizationId: orgId, ...statusWhere, ...(opts.zoneId ? { item: { currentLocation: { shelf: { zoneId: opts.zoneId } } } } : {}) },
+    where: { organizationId: orgId, ...statusWhere, ...(opts.zoneId ? { item: { currentLocation: { shelf: { zoneId: opts.zoneId } } } } : {}), ...(opts.catalogIds?.length ? { lot: { catalogId: { in: opts.catalogIds } } } : {}) },
     include: {
       item: { select: { id: true, inventoryNumber: true, title: true, primaryAssetId: true, physicalStatus: true, currentLocation: { include: locationInclude } } },
       lot: { select: { lotNumber: true, catalog: { select: { number: true, auctionHouse: { select: { name: true } } } } } },
@@ -98,6 +98,7 @@ export async function listPickTasks(orgId: string, opts: { status?: "open" | "al
   return tasks
     .map((t) => ({
       id: t.id,
+      lotId: t.lotId,
       lotProgress: progressOf(t.lotId),
       status: t.status,
       reason: t.reason,
@@ -109,7 +110,28 @@ export async function listPickTasks(orgId: string, opts: { status?: "open" | "al
       location: t.item.currentLocation ? { code: t.item.currentLocation.code, label: locationLabel(t.item.currentLocation), sortKey: t.item.currentLocation.sortKey } : null,
       lot: t.lot ? { lotNumber: t.lot.lotNumber, catalogNumber: t.lot.catalog.number, house: t.lot.catalog.auctionHouse.name } : null,
     }))
-    .sort((a, b) => (a.location?.sortKey ?? "~").localeCompare(b.location?.sortKey ?? "~"));
+    .sort((a, b) => (a.location?.sortKey ?? "~").localeCompare(b.location?.sortKey ?? "~") || a.item.inventoryNumber.localeCompare(b.item.inventoryNumber));
+}
+
+/**
+ * The paper for the people who walk the warehouse: every book still waiting to be picked, in the order of the shelves
+ * (never in the order of the buyers), so nobody walks to the same shelf twice. Books with no place come last.
+ */
+export async function pickReport(orgId: string, opts: { catalogIds?: string[] } = {}) {
+  const tasks = (await listPickTasks(orgId, { status: "OPEN", catalogIds: opts.catalogIds })).filter((t) => t.status === "OPEN");
+  const lotIds = [...new Set(tasks.map((t) => t.lotId).filter((x): x is string => !!x))];
+  const buyers = lotIds.length ? await db.purchase.findMany({ where: { organizationId: orgId, status: "ACTIVE", lotId: { in: lotIds } }, select: { lotId: true, customer: { select: { name: true, number: true } } } }) : [];
+  const buyerOf = new Map(buyers.map((b) => [b.lotId, b.customer ? `${b.customer.name} (${b.customer.number})` : ""]));
+  return tasks.map((t, i) => ({
+    seq: i + 1,
+    location: t.location?.label ?? "ללא מיקום",
+    locationCode: t.location?.code ?? "",
+    inventoryNumber: t.item.inventoryNumber,
+    title: t.item.title,
+    lotNumber: t.lot?.lotNumber ?? null,
+    catalog: t.lot ? `${t.lot.house} · ${t.lot.catalogNumber}` : "",
+    buyer: t.lotId ? (buyerOf.get(t.lotId) ?? "") : "",
+  }));
 }
 
 /** Handheld: the scanned book is the one to pick → mark picked and take it off the shelf. */
@@ -164,12 +186,39 @@ async function loadTask(user: UserPrincipal, id: string) {
 export async function markPacked(user: UserPrincipal, id: string) {
   const task = await loadTask(user, id);
   if (task.status !== "PICKED") throw new AppError("CONFLICT", task.status === "OPEN" ? "יש ללקט את הספר לפני האריזה" : "המשימה אינה ממתינה לאריזה");
-  await db.$transaction(async (tx) => {
-    await tx.pickTask.update({ where: { id }, data: { status: "PACKED", packedAt: new Date(), packedById: user.userId } });
-    await changeStatus(tx, user, task.inventoryItemId, "PHYSICAL", "PACKED", { refType: "pick", refId: id });
-    await syncShipmentsOfItem(tx, user, task.inventoryItemId);
-    await audit(user, { action: "pick.packed", entityType: "pick", entityId: id, inventoryItemId: task.inventoryItemId }, tx);
+  await db.$transaction((tx) => packTaskTx(tx, user, id, task.inventoryItemId));
+}
+
+async function packTaskTx(tx: Tx, user: UserPrincipal, id: string, itemId: string, manual = false) {
+  await tx.pickTask.update({ where: { id }, data: { status: "PACKED", packedAt: new Date(), packedById: user.userId } });
+  await changeStatus(tx, user, itemId, "PHYSICAL", "PACKED", { refType: "pick", refId: id });
+  await syncShipmentsOfItem(tx, user, itemId);
+  await audit(user, { action: "pick.packed", entityType: "pick", entityId: id, inventoryItemId: itemId, ...(manual ? { data: { manual: true } } : {}) }, tx);
+}
+
+/**
+ * One click on the picking tag of a sold lot, without the handheld: every book of the lot that waits to be picked is
+ * marked picked (taken off its shelf, as a scan would), or - when all are already picked - marked packed.
+ */
+export async function advanceFulfilment(user: UserPrincipal, purchaseId: string) {
+  const purchase = await db.purchase.findFirst({ where: { id: purchaseId, organizationId: user.organizationId, status: "ACTIVE" }, select: { lotId: true, inventoryItemId: true } });
+  if (!purchase) throw notFound("המכירה");
+  const tasks = await db.pickTask.findMany({
+    where: { organizationId: user.organizationId, status: { in: ["OPEN", "PICKED"] }, ...(purchase.lotId ? { lotId: purchase.lotId } : purchase.inventoryItemId ? { inventoryItemId: purchase.inventoryItemId } : { id: "none" }) },
   });
+  if (!tasks.length) throw new AppError("CONFLICT", "אין ספרים שממתינים לליקוט או לאריזה. יש לשחרר את הלוט לליקוט קודם");
+  const open = tasks.filter((t) => t.status === "OPEN");
+  await db.$transaction(async (tx) => {
+    if (open.length) {
+      for (const t of open) {
+        await pickItemTx(tx, user, t.inventoryItemId);
+        await audit(user, { action: "pick.manual", entityType: "pick", entityId: t.id, inventoryItemId: t.inventoryItemId, data: { manual: true } }, tx);
+      }
+    } else {
+      for (const t of tasks) await packTaskTx(tx, user, t.id, t.inventoryItemId, true);
+    }
+  });
+  return { step: open.length ? ("picked" as const) : ("packed" as const), books: open.length || tasks.length };
 }
 
 export async function markShipped(user: UserPrincipal, id: string) {

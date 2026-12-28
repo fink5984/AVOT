@@ -40,13 +40,27 @@ export function stepsOf(p: ProgressInput): Step[] {
   return steps;
 }
 
-export function ProgressTags({ className, ...p }: ProgressInput & { className?: string }) {
+/**
+ * `onAdvance`: when given, the picking tag is a button (confirm the books were picked / packed without the handheld).
+ * It is clickable only while the lot waits for picking or packing.
+ */
+export function ProgressTags({ className, onAdvance, ...p }: ProgressInput & { className?: string; onAdvance?: () => void }) {
   const steps = stepsOf(p);
   const next = steps.findIndex((s) => !s.done);
   return (
     <div className={cn("flex flex-wrap items-center gap-1", className)} data-testid="progress-tags">
       {steps.map((s, i) => {
         const tone: Tone = s.done ? "green" : i === next ? (s.partial ? "warn" : "warn") : "neutral";
+        if (onAdvance && s.key === "packed" && !s.done && (p.stage === "AWAITING_PICK" || p.stage === "PICKED")) {
+          const title = p.stage === "AWAITING_PICK" ? "לחיצה: אישור שהספרים לוקטו" : "לחיצה: אישור שהספרים נארזו";
+          return (
+            <button key={s.key} type="button" onClick={onAdvance} title={title} aria-label={title} className="rounded-full ring-accent focus-visible:outline-none focus-visible:ring-2 hover:opacity-80">
+              <Badge tone={tone} dot={false} className="cursor-pointer">
+                {s.label} ›
+              </Badge>
+            </button>
+          );
+        }
         return (
           <Badge key={s.key} tone={tone} dot={false} className={cn(!s.done && i !== next && "opacity-60")}>
             {s.done ? "✓ " : ""}

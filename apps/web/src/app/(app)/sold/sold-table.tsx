@@ -17,6 +17,23 @@ import { formatUsd } from "@/lib/money";
 import { fmt } from "@/i18n";
 import { AttachBuyerDialog } from "@/components/sales/legacy-sale-dialog";
 
+/** the catalog number of every book of the sale, each a link to the book's own page (its certificate) */
+function BookNumbers({ r, className }: { r: SoldRow; className?: string }) {
+  return (
+    <div className={className}>
+      {r.books.length > 1 && <span className="text-muted">{r.books.length} ספרים · </span>}
+      {r.books.map((b, i) => (
+        <span key={b.itemId}>
+          {i > 0 && " · "}
+          <Link href={`/inventory/${b.itemId}`} title={`תעודת הספר: ${b.title}`} className="num font-mono font-medium text-ink-2 underline-offset-2 hover:underline">
+            {b.inventoryNumber}
+          </Link>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 const itemHref = (r: SoldRow) => (r.lotId ? `/lots/${r.lotId}` : `/inventory/${r.itemId}`);
 
 /** every value the "stage" filter accepts (the page validates the address against it) */
@@ -38,7 +55,7 @@ export function SoldTable({
 }: {
   rows: SoldRow[];
   truncated: boolean;
-  perms: { release: boolean; releaseUnpaid: boolean; ship: boolean; customers: boolean; legacy: boolean };
+  perms: { release: boolean; fulfil?: boolean; releaseUnpaid: boolean; ship: boolean; customers: boolean; legacy: boolean };
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -48,6 +65,19 @@ export function SoldTable({
     try {
       await api(`/api/purchases/${r.purchaseId}/release`, { method: "POST" });
       toast.success(r.legacy ? "הספר שוחרר לליקוט" : `פריט ${r.lotNumber} שוחרר לליקוט`);
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
+
+  async function advance(r: SoldRow) {
+    const step = r.stage === "AWAITING_PICK" ? "לוקטו" : "נארזו";
+    const n = r.books.length || 1;
+    if (!window.confirm(`לאשר שה${n > 1 ? `־${n} ספרים` : "ספר"} ${step}${r.stage === "AWAITING_PICK" ? " (יורדים מהמדף)" : ""}?`)) return;
+    try {
+      await api(`/api/purchases/${r.purchaseId}/fulfil`, { method: "POST" });
+      toast.success(r.stage === "AWAITING_PICK" ? "סומן כלוקט" : "סומן כנארז");
       router.refresh();
     } catch (err) {
       toast.error(errorMessage(err));
@@ -93,6 +123,7 @@ export function SoldTable({
                     {r.lotNumber !== null && <span className="num me-1.5 rounded bg-stone px-1.5 text-[13px] font-semibold">{r.lotNumber}</span>}
                     {r.title}
                   </Link>
+                  <BookNumbers r={r} className="mt-0.5 text-[12.5px]" />
                   <div className="mt-0.5 text-muted">{r.legacy ? `מכירה ישנה · ${r.inventoryNumber ?? ""}` : `${r.house}, קטלוג ${r.catalogNumber}`}</div>
                   {r.location && <div className="text-[12px] text-muted">{r.location}</div>}
                   <div className="mt-0.5">
@@ -100,7 +131,7 @@ export function SoldTable({
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {r.legacy && <Badge tone="neutral" dot={false}>מכירה ישנה</Badge>}
-                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} />
+                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => void advance(r) : undefined} />
                     {r.paidIls && <span className="num text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
                   </div>
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
@@ -133,7 +164,7 @@ export function SoldTable({
                   </td>
                   <td className="max-w-72 px-3 py-3">
                     <div className="font-medium leading-snug">{r.title}</div>
-                    <div className="num font-mono text-[11.5px] text-muted">{r.books.length > 1 ? `${r.books.length} ספרים · ` : ""}{r.books.map((b) => b.inventoryNumber).join(" · ")}</div>
+                    <BookNumbers r={r} className="text-[12px]" />
                     {r.location && <div className="text-[12px] text-muted">{r.location}</div>}
                     {r.afterAuction && <Badge tone="info" className="mt-1">נמכר לאחר המכרז</Badge>}
                     {r.legacy && <Badge tone="neutral" dot={false} className="mt-1">מכירה ישנה</Badge>}
@@ -165,7 +196,7 @@ export function SoldTable({
                     {r.hammerPrice === null ? <div className="text-[13px] text-muted">מחיר לא ידוע</div> : <div className="num text-[15px] font-semibold">{formatUsd(r.hammerPrice)}</div>}
                   </td>
                   <td className="px-3 py-3">
-                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} />
+                    <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => void advance(r) : undefined} />
                     {r.paidIls && <div className="num mt-1 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
                     {r.shipmentNumber && (
                       <Link href={`/shipments/${r.shipmentId}`} className="mt-0.5 block text-[12px] text-ink-2 hover:underline">

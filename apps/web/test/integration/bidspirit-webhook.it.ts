@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import path from "node:path";
 import { db } from "@/server/db";
 import { orderLedger, recordPayment, releaseMany } from "@/server/services/sales";
+import { advanceFulfilment, pickReport } from "@/server/services/picking";
 import { createShipment, customerBooks } from "@/server/services/shipments";
 import { listSold, shekelsOf } from "@/server/services/sales-views";
 import { updateLot } from "@/server/services/lots";
@@ -282,6 +283,29 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(paidBooks.every((b) => b.available)).toBe(true);
   });
 
+  it("the picking tag: one click picks every open book of the lot (off the shelf), the next click packs them; the report lists open books by shelf, not by buyer", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lotA = await lotWithExternal(org, catalogId, link.id, "ספר ליקוט א", "9801", "81");
+    const lotB = await lotWithExternal(org, catalogId, link.id, "ספר ליקוט ב", "9802", "82");
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-98", items: [{ itemId: 9801, lotNumber: "81", price: 30 }, { itemId: 9802, lotNumber: "82", price: 31 }] }) });
+    const report = await pickReport(org.org.id, { catalogIds: [catalogId] });
+    const mine = report.filter((r) => r.title.startsWith("ספר ליקוט"));
+    expect(mine).toHaveLength(2);
+    expect(mine.every((r) => r.inventoryNumber && r.buyer)).toBe(true);
+    // the whole report is in shelf order
+    const keys = report.map((r) => r.location);
+    expect(report.map((r, i) => r.seq === i + 1).every(Boolean)).toBe(true);
+    expect(keys.filter((k) => k === "ללא מיקום").length === 0 || keys.lastIndexOf("ללא מיקום") === keys.length - 1 || keys.slice(keys.indexOf("ללא מיקום")).every((k) => k === "ללא מיקום")).toBe(true);
+    const pa = await db.purchase.findFirstOrThrow({ where: { lotId: lotA, status: "ACTIVE" } });
+    expect(await advanceFulfilment(org.admin, pa.id)).toMatchObject({ step: "picked", books: 1 });
+    expect(await db.pickTask.count({ where: { lotId: lotA, status: "PICKED" } })).toBe(1);
+    expect((await pickReport(org.org.id, { catalogIds: [catalogId] })).some((r) => r.title === "ספר ליקוט א")).toBe(false);
+    expect(await advanceFulfilment(org.admin, pa.id)).toMatchObject({ step: "packed" });
+    expect(await db.pickTask.count({ where: { lotId: lotA, status: "PACKED" } })).toBe(1);
+    await expect(advanceFulfilment(org.admin, pa.id)).rejects.toThrow();
+    void lotB;
+  });
+
   it("a sold lot and its book are locked for good - text, details, price, English text - for a manager too, with no opening; an unsold one stays editable", async () => {
     const book = (await db.lotMember.findFirstOrThrow({ where: { lotId: lot1, removedAt: null } })).inventoryItemId;
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot1 } })).commercialStatus).toBe("SOLD");
@@ -314,7 +338,7 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     await db.itemCommission.create({ data: { inventoryItemId: bookC, organizationId: org.org.id, rate: "20", source: "CUSTOM" } });
     const before = (await accountsOverview(org.admin, { catalogIds: [catalogId] })).totals;
     // the bill: lots 662 shekels = 200 dollars at 3.31, commission 165.50 = 50 dollars
-    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-96", amounts: { items: 662, buyersPremium: 165.5, tax: 0, shipping: 0, total: 827.5 }, items: [{ itemId: 9601, lotNumber: "61", price: 200 }] }) });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-98", amounts: { items: 662, buyersPremium: 165.5, tax: 0, shipping: 0, total: 827.5 }, items: [{ itemId: 9601, lotNumber: "61", price: 200 }] }) });
     const after = await accountsOverview(org.admin, { catalogIds: [catalogId] });
     const d = (k: keyof typeof before) => (Number(after.totals[k]) - Number(before[k])).toFixed(2);
     expect(d("hammer")).toBe("200.00");

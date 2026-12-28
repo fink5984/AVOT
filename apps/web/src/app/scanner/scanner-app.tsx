@@ -69,6 +69,12 @@ const activityOf = (mode: ScanMode, intent: Intent) => Object.values(ACTIVITIES)
 /** "מחסן 1 · עמודה 5 · מדף 5" → "מדף 5" */
 const shelfOf = (label: string | undefined | null) => (label ?? "").split(" · ").find((s) => s.startsWith("מדף")) ?? label ?? "";
 
+/** "מחסן 1 · עמודה 5 · מדף 5" → "עמודה 5 · מדף 5": the walk in the pick list needs the column too */
+const columnShelfOf = (label: string | undefined | null) => {
+  const parts = (label ?? "").split(" · ");
+  return parts.length >= 3 ? parts.slice(1).join(" · ") : (label ?? "");
+};
+
 function statusOf(r: ScanResponse): ScanStatus {
   return r.result === "OK" || r.result === "NOOP" ? "synced" : r.result === "CONFLICT" ? "conflict" : "error";
 }
@@ -742,7 +748,7 @@ function Scanner({ user, perms }: { user: { id: string; name: string }; perms: {
           <ol className="max-h-44 divide-y divide-rule overflow-y-auto text-[13px]">
             {picks.slice(0, 20).map((p, i) => (
               <li key={p.id} className={cn("flex items-center gap-2 px-3 py-1.5", i === 0 && "bg-accent-soft/50")}>
-                <span className="w-24 shrink-0 truncate font-medium">{shelfOf(p.location?.label) || "ללא מיקום"}</span>
+                <span className="w-36 shrink-0 truncate font-medium">{columnShelfOf(p.location?.label) || "ללא מיקום"}</span>
                 <span className="min-w-0 truncate text-ink-2">{p.item.title}</span>
               </li>
             ))}
