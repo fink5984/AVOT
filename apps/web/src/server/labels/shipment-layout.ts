@@ -23,7 +23,8 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const HEBREW = /[\u0590-\u05FF]/;
 /** a text with no Hebrew letter reads left to right: it sits on the left edge */
-const alignFor = (t: string): LayoutText["align"] => (HEBREW.test(t) ? "right" : "left");
+// the text block is centred under the logo, whatever the language
+const alignFor = (_t: string): LayoutText["align"] => "center";
 
 /**
  * The address as separate lines - street, then city with state and zip, then the country. An address already written in
@@ -66,7 +67,7 @@ export function shipmentLayout(c: ShipmentLabel, stock: { widthMm: number; heigh
   y += logoH + gap;
   // the text is one clean block under it, on one edge: name, address lines, phone
   const nameH = round2(innerH * 0.17);
-  items.push(text("title", c.recipient, m, y, innerW, nameH, clamp(nameH * 0.62, 3.4, 7), 3, true, 1, alignFor(c.recipient)));
+  items.push(text("title", c.recipient, m, y, innerW, nameH, clamp(nameH * 0.62, 3.4, 7), 3, true, 1, "center"));
   y += nameH;
   // body: the address lines and the phone share ONE size and an even line pitch, as one block set in the middle of what is
   // left under the header - so the eye reads name, then address, then phone, with the same rhythm
@@ -85,7 +86,7 @@ export function shipmentLayout(c: ShipmentLabel, stock: { widthMm: number; heigh
   let by = bodyTop + Math.max(0, (bodyH - blockH) / 2);
   rows.forEach((r, i) => {
     if (r.bold && i > 0) by += phoneGap;
-    items.push(text(r.bold ? "number" : "subtitle", r.t, m, by, innerW, pitch, size, 2.4, r.bold, 1, r.latin ? "left" : "right"));
+    items.push(text(r.bold ? "number" : "subtitle", r.t, m, by, innerW, pitch, size, 2.4, r.bold, 1, "center"));
     by += pitch;
   });
   if (withBarcode) items.push({ kind: "barcode", code: c.code, x: m, y: round2(h - m - barH), w: round2(innerW), h: barH, moduleMmMin: 0.25, moduleMmMax: 0.5, quietModules: 10 });
