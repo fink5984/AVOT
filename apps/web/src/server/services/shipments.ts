@@ -370,20 +370,36 @@ export async function packShipment(user: UserPrincipal, shipmentId: string) {
   return db.$transaction(async (tx) => {
     const s = await tx.shipment.findUniqueOrThrow({ where: { id: shipmentId } });
     if (s.status !== "DRAFT") throw new AppError("CONFLICT", s.status === "PACKED" ? "המשלוח כבר נארז" : "המשלוח אינו בהכנה");
-    const items = await tx.shipmentItem.findMany({ where: { shipmentId, isActive: true }, include: { item: { select: { inventoryNumber: true, physicalStatus: true } } } });
-    const notPicked = items.filter((i) => !["PICKED", "PACKED"].includes(i.item.physicalStatus));
-    if (notPicked.length) throw new AppError("CONFLICT", `לא ניתן לארוז: ${notPicked.length} ספרים עוד לא לוקטו (${notPicked.slice(0, 3).map((i) => i.item.inventoryNumber).join(", ")}${notPicked.length > 3 ? "…" : ""})`, { code: "NOT_PICKED", count: notPicked.length });
-    const now = new Date();
-    for (const i of items) {
-      const task = await tx.pickTask.findFirst({ where: { inventoryItemId: i.inventoryItemId, status: "PICKED" } });
-      if (!task) continue;
-      await tx.pickTask.update({ where: { id: task.id }, data: { status: "PACKED", packedAt: now, packedById: user.userId } });
-      await changeStatus(tx, user, i.inventoryItemId, "PHYSICAL", "PACKED", { refType: "pick", refId: task.id, reason: `משלוח ${s.number}` });
-    }
-    await tx.shipment.update({ where: { id: shipmentId }, data: { status: "PACKED", packedAt: now, packedById: user.userId } });
-    await tx.saleEvent.create({ data: { organizationId: user.organizationId, shipmentId, customerId: s.customerId, kind: "SHIPMENT_PACKED", userId: user.userId } });
-    return { packed: items.length };
+    return packShipmentTx(tx, user, s);
   });
+}
+
+/**
+ * Packing the shipment is what packs its books. A book nobody marked as picked or packed first is picked (taken off its
+ * shelf) and packed here, so a shipment never waits for the two earlier tags; a book with no pick task at all is refused.
+ */
+async function packShipmentTx(tx: Tx, user: UserPrincipal, s: { id: string; number: number; customerId: string }) {
+  const shipmentId = s.id;
+  const items = await tx.shipmentItem.findMany({ where: { shipmentId, isActive: true }, include: { item: { select: { inventoryNumber: true, physicalStatus: true } } } });
+  const { pickItemTx } = await import("./picking");
+  const stuck: string[] = [];
+  for (const i of items) {
+    if (["PICKED", "PACKED"].includes(i.item.physicalStatus)) continue;
+    const open = await tx.pickTask.findFirst({ where: { inventoryItemId: i.inventoryItemId, status: "OPEN" } });
+    if (open) await pickItemTx(tx, user, i.inventoryItemId);
+    else stuck.push(i.item.inventoryNumber);
+  }
+  if (stuck.length) throw new AppError("CONFLICT", `לא ניתן לארוז: ${stuck.length} ספרים בלי משימת ליקוט (${stuck.slice(0, 3).join(", ")}${stuck.length > 3 ? "…" : ""})`, { code: "NOT_PICKED", count: stuck.length });
+  const now = new Date();
+  for (const i of items) {
+    const task = await tx.pickTask.findFirst({ where: { inventoryItemId: i.inventoryItemId, status: "PICKED" } });
+    if (!task) continue;
+    await tx.pickTask.update({ where: { id: task.id }, data: { status: "PACKED", packedAt: now, packedById: user.userId } });
+    await changeStatus(tx, user, i.inventoryItemId, "PHYSICAL", "PACKED", { refType: "pick", refId: task.id, reason: `משלוח ${s.number}` });
+  }
+  await tx.shipment.update({ where: { id: shipmentId }, data: { status: "PACKED", packedAt: now, packedById: user.userId } });
+  await tx.saleEvent.create({ data: { organizationId: user.organizationId, shipmentId, customerId: s.customerId, kind: "SHIPMENT_PACKED", userId: user.userId } });
+  return { packed: items.length };
 }
 
 export const shipSchema = z.object({
@@ -404,8 +420,18 @@ export async function shipShipment(user: UserPrincipal, shipmentId: string, raw:
   }
   await loadShipment(user, shipmentId);
   return db.$transaction(async (tx) => {
-    const s = await tx.shipment.findUniqueOrThrow({ where: { id: shipmentId } });
-    if (s.status === "DRAFT") throw new AppError("CONFLICT", "יש לארוז את המשלוח לפני השליחה");
+    let s = await tx.shipment.findUniqueOrThrow({ where: { id: shipmentId } });
+    // sending a shipment that was never marked packed packs it on the way (its books are picked and packed with it)
+    if (s.status === "DRAFT") {
+      const draft = s;
+      const lines = await tx.shipmentItem.findMany({ where: { shipmentId, isActive: true }, include: { purchase: true } });
+      for (const i of lines) {
+        if (!i.purchase.releasedAt || i.purchase.status !== "ACTIVE") throw new AppError("CONFLICT", "אחת הרכישות במשלוח אינה משוחררת או בוטלה");
+        await assertPaidForShipping(tx, i.purchase);
+      }
+      await packShipmentTx(tx, user, draft);
+      s = await tx.shipment.findUniqueOrThrow({ where: { id: shipmentId } });
+    }
     if (s.status !== "PACKED") throw new AppError("CONFLICT", s.status === "CANCELLED" ? "המשלוח בוטל" : "המשלוח כבר נשלח");
     const items = await tx.shipmentItem.findMany({ where: { shipmentId, isActive: true }, include: { purchase: true } });
     for (const i of items) {

@@ -3,7 +3,7 @@ import { db } from "@/server/db";
 import { createCatalog } from "@/server/services/catalogs";
 import { assignToCatalog } from "@/server/services/assignments";
 import { createCustomer } from "@/server/services/customers";
-import { recordSale, releasePurchase, recordPayment, cancelPurchase } from "@/server/services/sales";
+import { recordSale, releasePurchase, recordPayment, cancelPurchase, orderLedger } from "@/server/services/sales";
 import { pickItemTx, shipItemTx } from "@/server/services/picking";
 import { mergeLots } from "@/server/services/lot-members";
 import { addToShipment, cancelShipment, createShipment, customerBooks, deliverShipment, getShipment, packShipment, removeFromShipment, returnBook, shipShipment, shippingHint, shippingOverview, shipmentOfItem } from "@/server/services/shipments";
@@ -29,6 +29,8 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
       if (opts.release !== false) await releasePurchase(ctx.admin, p.id);
       lots.push({ lot, item, purchase: p });
     }
+    // shipping needs payment: the buyer paid everything (released ones only - an unreleased lot is a test of its own)
+    if (opts.release !== false && lots[0]?.purchase.orderId) await recordPayment(ctx.admin, lots[0].purchase.orderId, { amount: (await orderLedger(db, lots[0].purchase.orderId)).due });
     return { c, lots, catalog };
   }
   /** the warehouse picks the book on the handheld */
@@ -42,11 +44,7 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     expect(s.recipient).toMatchObject({ name: c.name, address: expect.stringContaining("הרצל 1") });
     // creating the shipment did NOT ship the book
     expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: lots[0]!.item.id } })).physicalStatus).toBe("AWAITING_PICK");
-    expect(await codeOf(shipShipment(ctx.editor, s.id))).toBe("CONFLICT"); // not packed
-    expect(await codeOf(packShipment(ctx.editor, s.id))).toBe("NOT_PICKED"); // not picked yet
-    await pick(lots[0]!.item.id);
-    await packShipment(ctx.editor, s.id);
-    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: lots[0]!.item.id } })).physicalStatus).toBe("PACKED");
+    // nobody marked the book picked or packed: sending the shipment picks and packs it on the way
     const sent = await shipShipment(ctx.editor, s.id, { carrier: "דואר", trackingNumber: "RR123", cost: "35.5" });
     expect(sent).toMatchObject({ status: "SHIPPED", trackingNumber: "RR123" });
     expect(sent.cost!.toFixed(2)).toBe("35.50");
@@ -102,6 +100,7 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     const single = await recordSale(ctx.editor, { lotId: made[2]!.lot.id, customerId: c.id, hammerPrice: "50" });
     await releasePurchase(ctx.admin, combined.id);
     await releasePurchase(ctx.admin, single.id);
+    await recordPayment(ctx.admin, combined.orderId!, { amount: (await orderLedger(db, combined.orderId!)).due });
     const s = await createShipment(ctx.editor, { customerId: c.id, purchaseIds: [combined.id, single.id] });
     const detail = await getShipment(ctx.editor, s.id);
     expect(detail.items.filter((i) => i.active)).toHaveLength(3); // 2 books of the combined lot + 1
@@ -119,16 +118,16 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     expect((await db.shipment.findUniqueOrThrow({ where: { id: s.id } })).status).toBe("PACKED");
   });
 
-  it("no shipment without a proper release: an unreleased sale cannot be put into a shipment", async () => {
+  it("no shipment before payment: an unpaid sale cannot be put into a shipment", async () => {
     const { c, lots } = await buyer(2, { release: false });
-    expect(await codeOf(createShipment(ctx.editor, { customerId: c.id, purchaseIds: [lots[0]!.purchase.id] }))).toBe("CONFLICT");
+    expect(await codeOf(createShipment(ctx.editor, { customerId: c.id, purchaseIds: [lots[0]!.purchase.id] }))).toBe("UNPAID_SHIPMENT"); // released by itself after the sale, but not paid
     const books = await customerBooks(db, ctx.org.id, c.id);
     expect(books.every((b) => !b.available && b.blockedReason?.includes("טרם"))).toBe(true);
     // paying releases nothing by itself; releasing after payment is a normal action
-    await recordPayment(ctx.editor, lots[0]!.purchase.orderId!, { amount: "300" });
+    await recordPayment(ctx.editor, lots[0]!.purchase.orderId!, { amount: "150" });
     await releasePurchase(ctx.editor, lots[0]!.purchase.id);
     expect((await customerBooks(db, ctx.org.id, c.id)).filter((b) => b.available)).toHaveLength(1);
-    await releasePurchase(ctx.editor, lots[1]!.purchase.id);
+    await recordPayment(ctx.editor, lots[1]!.purchase.orderId!, { amount: (await orderLedger(db, lots[1]!.purchase.orderId!)).due });
     expect((await customerBooks(db, ctx.org.id, c.id)).filter((b) => b.available)).toHaveLength(2);
   });
 

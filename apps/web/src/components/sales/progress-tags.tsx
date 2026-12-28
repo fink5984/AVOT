@@ -32,11 +32,11 @@ export function stepsOf(p: ProgressInput): Step[] {
   // release to picking happens by itself after the sale, so it is no tag: picking and packing are two separate steps
   steps.push({ key: "picked", label: AFTER_PICK.includes(p.stage) ? "לוקט" : "ליקוט", done: AFTER_PICK.includes(p.stage) });
   steps.push({ key: "packed", label: AFTER_PACK.includes(p.stage) ? "נארז" : "אריזה", done: AFTER_PACK.includes(p.stage) });
-  // payment is what the shipment waits for (an old sale and warehouse staff have no payment tag)
+  steps.push({ key: "shipped", label: p.stage === "DELIVERED" ? "נמסר" : GONE.includes(p.stage) ? "נשלח" : "משלוח", done: GONE.includes(p.stage) });
+  // payment is a tag of its own, shown below the way of the book (picking, packing, shipping); shipping waits for it (an old sale and warehouse staff have no payment tag)
   if (!p.legacy && p.financial !== "HIDDEN") {
     steps.push({ key: "paid", label: p.financial === "PAID" ? "שולם" : p.financial === "PARTIAL" ? "שולם חלקית" : "ממתין לתשלום", done: p.financial === "PAID", partial: p.financial === "PARTIAL" });
   }
-  steps.push({ key: "shipped", label: p.stage === "DELIVERED" ? "נמסר" : GONE.includes(p.stage) ? "נשלח" : "משלוח", done: GONE.includes(p.stage) });
   return steps;
 }
 
@@ -45,12 +45,15 @@ export function stepsOf(p: ProgressInput): Step[] {
  * It is clickable only while the lot waits for picking or packing. `onShip`: the shipping tag opens the shipment preparation.
  */
 export function ProgressTags({ className, onAdvance, onShip, ...p }: ProgressInput & { className?: string; onAdvance?: () => void; onShip?: () => void }) {
-  const steps = stepsOf(p);
-  const next = steps.findIndex((s) => !s.done);
+  const all = stepsOf(p);
+  const steps = all.filter((x) => x.key !== "paid");
+  const pay = all.find((x) => x.key === "paid");
+  const next = steps.findIndex((x) => !x.done);
   return (
-    <div className={cn("flex flex-wrap items-center gap-1", className)} data-testid="progress-tags">
+    <div className={cn("flex flex-col items-start gap-1", className)} data-testid="progress-tags">
+      <div className="flex flex-wrap items-center gap-1">
       {steps.map((s, i) => {
-        const tone: Tone = s.done ? "green" : i === next ? (s.partial ? "warn" : "warn") : "neutral";
+        const tone: Tone = s.done ? "green" : i === next ? "warn" : "neutral";
         if (onAdvance && !s.done && ((s.key === "picked" && p.stage === "AWAITING_PICK") || (s.key === "packed" && p.stage === "PICKED"))) {
           const title = s.key === "picked" ? "לחיצה: אישור שהספרים לוקטו" : "לחיצה: אישור שהספרים נארזו";
           return (
@@ -77,6 +80,13 @@ export function ProgressTags({ className, onAdvance, onShip, ...p }: ProgressInp
           </Badge>
         );
       })}
+      </div>
+      {pay && (
+        <Badge tone={pay.done ? "green" : "warn"} dot={false}>
+          {pay.done ? "✓ " : ""}
+          {pay.label}
+        </Badge>
+      )}
     </div>
   );
 }
