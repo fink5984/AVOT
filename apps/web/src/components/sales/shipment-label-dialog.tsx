@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Printer } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -15,7 +14,7 @@ import { withPrintConfirmation } from "@/lib/print";
  * will draw it (the same engine), lets the person change the name, address and phone for this print only, and prints on
  * the button below. The shipment itself is not changed.
  */
-export function ShipmentLabelDialog({ shipmentId, number, recipient, onClose }: { shipmentId: string; number: number; recipient: { name: string; phone: string | null; address: string | null }; onClose: () => void }) {
+export function ShipmentLabelDialog({ shipmentId, number, parcel, recipient, onClose }: { shipmentId?: string; number?: number; /** a sticker on its own for a customer: no shipment is made or touched */ parcel?: { customerId: string; books: number }; recipient: { name: string; phone: string | null; address: string | null }; onClose: () => void }) {
   const toast = useToast();
   const [name, setName] = useState(recipient.name ?? "");
   const [address, setAddress] = useState(recipient.address ?? "");
@@ -28,7 +27,9 @@ export function ShipmentLabelDialog({ shipmentId, number, recipient, onClose }: 
     const t = setTimeout(() => setShown({ name, address, phone }), 350);
     return () => clearTimeout(t);
   }, [name, address, phone]);
-  const src = `/api/shipments/${shipmentId}/label?${new URLSearchParams({ recipient: shown.name, address: shown.address, phone: shown.phone }).toString()}`;
+  const src = parcel
+    ? `/api/customers/${parcel.customerId}/parcel-label?${new URLSearchParams({ recipient: shown.name, address: shown.address, phone: shown.phone, books: String(parcel.books) }).toString()}`
+    : `/api/shipments/${shipmentId}/label?${new URLSearchParams({ recipient: shown.name, address: shown.address, phone: shown.phone }).toString()}`;
 
   async function print() {
     if (busy) return;
@@ -38,7 +39,7 @@ export function ShipmentLabelDialog({ shipmentId, number, recipient, onClose }: 
       const r = await withPrintConfirmation((confirm) =>
         api<{ jobs: { id: string; labelCount: number }[] }>("/api/print/jobs", {
           method: "POST",
-          json: { items: [{ type: "SHIPMENT", id: shipmentId, edit: { recipient: name, address, phone } }], copies, idemKey, ...confirm },
+          json: { items: [parcel ? { type: "PARCEL", id: parcel.customerId, edit: { recipient: name, address, phone, books: parcel.books } } : { type: "SHIPMENT", id: shipmentId, edit: { recipient: name, address, phone } }], copies, idemKey, ...confirm },
         }),
       );
       if (!r) return;
@@ -57,7 +58,7 @@ export function ShipmentLabelDialog({ shipmentId, number, recipient, onClose }: 
       open
       onClose={onClose}
       width="lg"
-      title={`מדבקת משלוח ${number}`}
+      title={parcel ? "מדבקה להדפסה" : `מדבקת משלוח ${number}`}
       footer={
         <>
           <label className="me-auto flex items-center gap-2 text-[13px]">
@@ -86,7 +87,7 @@ export function ShipmentLabelDialog({ shipmentId, number, recipient, onClose }: 
         <Field label="טלפון">
           {(f) => <Input {...f} value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={60} dir="ltr" className="text-start" />}
         </Field>
-        <p className="text-[12px] text-muted">השינויים כאן חלים על ההדפסה בלבד, ופרטי המשלוח והלקוח לא משתנים.</p>
+        <p className="text-[12px] text-muted">{parcel ? "זו הדפסה בלבד: לא נוצר משלוח, וההזמנה, הספר והלקוח לא משתנים." : "השינויים כאן חלים על ההדפסה בלבד, ופרטי המשלוח והלקוח לא משתנים."}</p>
       </div>
     </Dialog>
   );
@@ -122,20 +123,18 @@ export function ShipmentLabelButton({ shipmentId, className }: { shipmentId: str
 }
 
 /**
- * The sticker for a book that has no shipment yet: opens the sticker window at once. The shipment (one book, the
- * buyer's other books stay untouched) is made when the window opens, because the sticker carries the shipment number.
+ * The sticker for a book that has no shipment: pure printing. Nothing is created or changed - no shipment, no reservation
+ * of the book, no status. It opens the window with the buyer's details (editable), and prints on its button.
  */
-export function NewShipmentLabelButton({ customerId, purchaseId, className }: { customerId: string; purchaseId: string; className?: string }) {
+export function NewShipmentLabelButton({ customerId, className }: { customerId: string; purchaseId?: string; className?: string }) {
   const toast = useToast();
-  const router = useRouter();
-  const [data, setData] = useState<{ id: string; number: number; recipient: { name: string; phone: string | null; address: string | null } } | null>(null);
+  const [data, setData] = useState<{ name: string; phone: string | null; address: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   async function open() {
     setBusy(true);
     try {
-      const made = await api<{ shipment: { id: string } }>("/api/shipments", { method: "POST", json: { customerId, purchaseIds: [purchaseId], method: "CARRIER", confirmPartial: true } });
-      const r = await api<{ shipment: { number: number; recipient: { name: string; phone: string | null; address: string | null } } }>(`/api/shipments/${made.shipment.id}`);
-      setData({ id: made.shipment.id, number: r.shipment.number, recipient: r.shipment.recipient });
+      const r = await api<{ recipient: { name: string; phone: string | null; address: string | null } }>(`/api/customers/${customerId}/parcel-label?format=json`);
+      setData(r.recipient);
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -144,10 +143,10 @@ export function NewShipmentLabelButton({ customerId, purchaseId, className }: { 
   }
   return (
     <>
-      <Button size="sm" icon={<Printer />} loading={busy} onClick={() => void open()} className={className} title="מדבקת משלוח להדפסה" data-testid="new-shipment-label-button">
+      <Button size="sm" icon={<Printer />} loading={busy} onClick={() => void open()} className={className} title="הדפסת מדבקה בלבד - לא משנה דבר" data-testid="new-shipment-label-button">
         מדבקה
       </Button>
-      {data && <ShipmentLabelDialog shipmentId={data.id} number={data.number} recipient={data.recipient} onClose={() => { setData(null); router.refresh(); }} />}
+      {data && <ShipmentLabelDialog parcel={{ customerId, books: 1 }} recipient={data} onClose={() => setData(null)} />}
     </>
   );
 }

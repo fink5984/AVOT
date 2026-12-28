@@ -48,12 +48,12 @@ const CLAIM_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_ATTEMPTS = 3;
 
 /** what the person changed in the parcel sticker window before printing (never stored on the shipment) */
-export type ShipmentLabelEdit = { recipient?: string; address?: string; phone?: string };
-export type PrintItemRef = { type: "BOOK" | "LOCATION" | "ZONE" | "SHIPMENT"; id: string; edit?: ShipmentLabelEdit };
+export type ShipmentLabelEdit = { recipient?: string; address?: string; phone?: string; books?: number };
+export type PrintItemRef = { type: "BOOK" | "LOCATION" | "ZONE" | "SHIPMENT" | "PARCEL"; id: string; edit?: ShipmentLabelEdit };
 
 export const printRequestSchema = z.object({
   /** books, shelves and columns to print — any mix */
-  items: z.array(z.object({ type: z.enum(["BOOK", "LOCATION", "ZONE", "SHIPMENT"]), id: z.string().uuid(), edit: z.object({ recipient: z.string().trim().max(200).optional(), address: z.string().trim().max(600).optional(), phone: z.string().trim().max(60).optional() }).optional() })).max(2000).default([]),
+  items: z.array(z.object({ type: z.enum(["BOOK", "LOCATION", "ZONE", "SHIPMENT", "PARCEL"]), id: z.string().uuid(), edit: z.object({ books: z.number().int().min(1).max(99).optional(), recipient: z.string().trim().max(200).optional(), address: z.string().trim().max(600).optional(), phone: z.string().trim().max(60).optional() }).optional() })).max(2000).default([]),
   /** every shelf (+ the column label) of a column */
   zoneId: z.string().uuid().optional(),
   /** every shelf and column label of a warehouse */
@@ -226,6 +226,9 @@ export async function createPrintJobs(user: UserPrincipal, input: z.input<typeof
   const locIds = items.filter((i) => i.type === "LOCATION").map((i) => i.id);
   const zoneIds = items.filter((i) => i.type === "ZONE").map((i) => i.id);
   const shipIds = items.filter((i) => i.type === "SHIPMENT").map((i) => i.id);
+  const parcelIds = [...new Set(items.filter((i) => i.type === "PARCEL").map((i) => i.id))];
+  // a sticker on its own: only the customer must exist, nothing else is read or changed
+  if (parcelIds.length && (await db.customer.count({ where: { organizationId: user.organizationId, id: { in: parcelIds } } })) !== parcelIds.length) throw new AppError("NOT_FOUND", "הלקוח לא נמצא");
   const [books, locs, zones, ships] = await Promise.all([
     bookIds.length ? db.inventoryItem.findMany({ where: { organizationId: user.organizationId, id: { in: bookIds }, deletionRequestedAt: null }, select: { id: true, inventoryNumber: true, title: true } }) : [],
     locIds.length ? db.storageLocation.count({ where: { organizationId: user.organizationId, id: { in: locIds } } }) : 0,
@@ -243,7 +246,7 @@ export async function createPrintJobs(user: UserPrincipal, input: z.input<typeof
     const ok = needs === "typed" ? req.confirmed === true && req.confirmCount === totalLabels : req.confirmed === true;
     if (!first && !ok) {
       const kinds = new Set(items.map((i) => i.type));
-      const kindLabel = kinds.size > 1 ? "מדבקות מעורבות" : kinds.has("SHIPMENT") ? "מדבקות משלוח" : kinds.has("BOOK") ? "מדבקות ספרים" : kinds.has("LOCATION") ? "מדבקות מדפים" : "מדבקות עמודות";
+      const kindLabel = kinds.size > 1 ? "מדבקות מעורבות" : kinds.has("SHIPMENT") || kinds.has("PARCEL") ? "מדבקות משלוח" : kinds.has("BOOK") ? "מדבקות ספרים" : kinds.has("LOCATION") ? "מדבקות מדפים" : "מדבקות עמודות";
       const details: PrintConfirmation = { level: needs, labels: totalLabels, items: items.length, copies: req.copies, printerName: printer?.name ?? "המדפסת הראשית", kindLabel };
       const wrongCount = needs === "typed" && req.confirmed === true && req.confirmCount !== undefined;
       throw new AppError("CONFIRMATION_REQUIRED", wrongCount ? "המספר שהוקלד אינו כמות המדבקות" : `נדרש אישור להדפסת ${totalLabels} מדבקות`, details);
@@ -271,7 +274,7 @@ export async function createPrintJobs(user: UserPrincipal, input: z.input<typeof
         ? `${bookInfo.get(first.id)?.inventoryNumber ?? ""} · ${bookInfo.get(first.id)?.title ?? ""}`.slice(0, 120)
         : first.type === "LOCATION"
           ? "תווית מדף"
-          : first.type === "SHIPMENT"
+          : first.type === "SHIPMENT" || first.type === "PARCEL"
             ? "מדבקת משלוח"
             : "תווית עמודה";
     try {
@@ -417,6 +420,7 @@ async function labelsFor(orgId: string, items: PrintItemRef[] | { type: "TEST"; 
   const locs = await db.storageLocation.findMany({ where: { organizationId: orgId, id: { in: refs.filter((r) => r.type === "LOCATION").map((r) => r.id!) } }, include: locationInclude });
   const zones = await db.warehouseZone.findMany({ where: { id: { in: refs.filter((r) => r.type === "ZONE").map((r) => r.id!) }, warehouse: { organizationId: orgId } }, include: { warehouse: true } });
   const shipments = await db.shipment.findMany({ where: { organizationId: orgId, id: { in: refs.filter((r) => r.type === "SHIPMENT").map((r) => r.id!) } }, include: { items: { where: { isActive: true }, select: { purchaseId: true, inventoryItemId: true } } } });
+  const parcelCustomers = await db.customer.findMany({ where: { organizationId: orgId, id: { in: refs.filter((r) => r.type === "PARCEL").map((r) => r.id!) } } });
   const num = (code: string) => (/^\d+$/.test(code) ? String(Number(code)) : code);
   for (const r of refs) {
     if (r.type === "BOOK") {
@@ -442,6 +446,14 @@ async function labelsFor(orgId: string, items: PrintItemRef[] | { type: "TEST"; 
         const rc = sh.recipient as { name?: string; phone?: string | null; address?: string | null };
         const e = (r as { edit?: ShipmentLabelEdit }).edit ?? {};
         out.push({ type: "SHIPMENT", code: `SHP${sh.number}`, number: sh.number, recipient: e.recipient ?? rc.name ?? "", address: e.address ?? rc.address ?? "", phone: e.phone ?? rc.phone ?? "", books: sh.items.length });
+      }
+    } else if (r.type === "PARCEL") {
+      const c = parcelCustomers.find((x) => x.id === r.id);
+      if (c) {
+        const a = (c.addresses as { name?: string; line1?: string; line2?: string; city?: string; state?: string; zip?: string; country?: string }[] | null)?.[0];
+        const e = (r as { edit?: ShipmentLabelEdit }).edit ?? {};
+        const address = a ? [a.line1, a.line2, a.city, a.state, a.zip, a.country].filter(Boolean).join(", ") : "";
+        out.push({ type: "SHIPMENT", code: `CUS${c.number}`, number: null, recipient: e.recipient ?? a?.name ?? c.name, address: e.address ?? address, phone: e.phone ?? c.phone ?? "", books: e.books ?? 1 });
       }
     } else if (r.type === "TEST") out.push(sampleLabel(r.sample === "BOOK" || r.sample === "LOCATION" || r.sample === "ZONE" ? r.sample : "TEST"));
   }
@@ -657,4 +669,21 @@ export async function shipmentLabelPng(user: UserPrincipal, shipmentId: string, 
   const stock = labelStock(printer?.labelSize);
   const layout = layoutFor(label, stock, await getLabelProfiles(user.organizationId));
   return renderLabelPng(await renderLabel(layout, printer?.dotsPerMm ?? 8), 4);
+}
+
+/** The sticker of a customer's parcel as a PNG, with no shipment behind it - nothing is created or changed. */
+export async function parcelLabelPng(user: UserPrincipal, customerId: string, edit?: ShipmentLabelEdit) {
+  const [label] = await labelsFor(user.organizationId, [{ type: "PARCEL", id: customerId, edit }]);
+  if (!label) throw notFound("הלקוח");
+  const printer = await db.printer.findFirst({ where: { organizationId: user.organizationId, isPrimary: true, active: true } });
+  const stock = labelStock(printer?.labelSize);
+  const layout = layoutFor(label, stock, await getLabelProfiles(user.organizationId));
+  return renderLabelPng(await renderLabel(layout, printer?.dotsPerMm ?? 8), 4);
+}
+
+/** the name, phone and address a customer's sticker starts with (read only) */
+export async function parcelRecipient(user: UserPrincipal, customerId: string) {
+  const [label] = await labelsFor(user.organizationId, [{ type: "PARCEL", id: customerId }]);
+  if (!label || label.type !== "SHIPMENT") throw notFound("הלקוח");
+  return { name: label.recipient, phone: label.phone || null, address: label.address || null };
 }

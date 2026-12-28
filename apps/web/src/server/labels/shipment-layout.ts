@@ -9,7 +9,8 @@ export interface ShipmentLabel {
   type: "SHIPMENT";
   /** the barcode value: the shipment number */
   code: string;
-  number: number;
+  /** null: a sticker printed on its own, with no shipment behind it */
+  number: number | null;
   recipient: string;
   address: string;
   phone: string;
@@ -48,7 +49,7 @@ export function shipmentLayout(c: ShipmentLabel, stock: { widthMm: number; heigh
   const text = (role: LayoutText["role"], t: string, x: number, boxY: number, boxW: number, boxH: number, sizeMm: number, minSizeMm: number, bold: boolean, maxLines: number, align: LayoutText["align"], valign: LayoutText["valign"] = "middle"): LayoutText => ({
     kind: "text", role, text: t, x: round2(x), y: round2(boxY), w: round2(boxW), h: round2(boxH), sizeMm: round2(sizeMm), minSizeMm, bold, align, valign, maxLines, font: p.fontStyle,
   });
-  items.push(text("number", `משלוח ${c.number}${c.books > 1 ? ` · ${c.books} ספרים` : ""}`, headX, y, headW, headH, clamp(headH * 0.62, 2.6, 5), 2.4, true, 1, "right"));
+  items.push(text("number", c.number === null ? (c.books > 1 ? `משלוח · ${c.books} ספרים` : "משלוח") : `משלוח ${c.number}${c.books > 1 ? ` · ${c.books} ספרים` : ""}`, headX, y, headW, headH, clamp(headH * 0.62, 2.6, 5), 2.4, true, 1, "right"));
   y += headH + gap;
   items.push(text("title", c.recipient, m, y, innerW, nameH, clamp(nameH * 0.78, 3, 8), 3, true, 1, "right"));
   y += nameH;

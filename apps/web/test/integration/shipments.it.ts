@@ -7,7 +7,7 @@ import { recordSale, releasePurchase, recordPayment, cancelPurchase, orderLedger
 import { pickItemTx, shipItemTx } from "@/server/services/picking";
 import { mergeLots } from "@/server/services/lot-members";
 import { addToShipment, cancelShipment, createShipment, customerBooks, deliverShipment, getShipment, packShipment, removeFromShipment, returnBook, shipShipment, shippingHint, shippingOverview, shipmentOfItem } from "@/server/services/shipments";
-import { createPrinter, createPrintJobs, shipmentLabelPng } from "@/server/services/printing";
+import { createPrinter, createPrintJobs, parcelLabelPng, shipmentLabelPng } from "@/server/services/printing";
 import { writeFileSync } from "node:fs";
 import { createWarehouse, createZone, createShelf } from "@/server/services/warehouse";
 import { hasDb, makeOrg, createPhotographedBook as createBook } from "./helpers";
@@ -243,5 +243,18 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     expect(jobs[0]).toMatchObject({ kind: "LOCATION", labelCount: 2 });
     expect(await db.printJob.count({ where: { organizationId: ctx.org.id } })).toBe(before + 1);
     expect(jobs[0]!.summary).toBe("מדבקת משלוח");
+  });
+
+  it("a sticker on its own is only printing: it makes no shipment and changes nothing, for any sold book", async () => {
+    const { c, lots } = await buyer(1, { release: false });
+    const before = { shipments: await db.shipment.count({ where: { organizationId: ctx.org.id } }), lines: await db.shipmentItem.count(), purchase: await db.purchase.findUniqueOrThrow({ where: { id: lots[0]!.purchase.id } }) };
+    const png = await parcelLabelPng(ctx.editor, c.id, { books: 2, recipient: "שם לבדיקה" });
+    expect(png.subarray(0, 4).toString("hex")).toBe("89504e47");
+    const jobs = await createPrintJobs(ctx.editor, { items: [{ type: "PARCEL", id: c.id, edit: { recipient: "שם לבדיקה", books: 2 } }], copies: 1 } as never);
+    expect(jobs.length).toBe(1);
+    expect(await db.shipment.count({ where: { organizationId: ctx.org.id } })).toBe(before.shipments);
+    expect(await db.shipmentItem.count()).toBe(before.lines);
+    const after = await db.purchase.findUniqueOrThrow({ where: { id: lots[0]!.purchase.id } });
+    expect(after.updatedAt).toEqual(before.purchase.updatedAt);
   });
 });
