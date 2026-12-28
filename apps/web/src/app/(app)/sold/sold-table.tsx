@@ -12,6 +12,7 @@ import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import { ProgressTags } from "@/components/sales/progress-tags";
+import { ShipmentLabelButton } from "@/components/sales/shipment-label-dialog";
 import { FulfilDialog } from "@/components/sales/fulfil-dialog";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 import { api, errorMessage } from "@/lib/api";
@@ -142,6 +143,14 @@ export function SoldTable({
                     <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => setFulfil(r) : undefined} onShip={canPrepare(r) ? () => setPrep(r) : undefined} />
                     {r.paidIls && <span className="num text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
                   </div>
+                  {r.shipmentNumber && r.shipmentId && (
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <Link href={`/shipments/${r.shipmentId}`} className="text-[12px] text-ink-2 hover:underline">
+                        משלוח {r.shipmentNumber}
+                      </Link>
+                      <ShipmentLabelButton shipmentId={r.shipmentId} />
+                    </div>
+                  )}
                   <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
                 </div>
               </li>
@@ -207,9 +216,12 @@ export function SoldTable({
                     <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => setFulfil(r) : undefined} onShip={canPrepare(r) ? () => setPrep(r) : undefined} />
                     {r.paidIls && <div className="num mt-1 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
                     {r.shipmentNumber && (
-                      <Link href={`/shipments/${r.shipmentId}`} className="mt-0.5 block text-[12px] text-ink-2 hover:underline">
-                        משלוח {r.shipmentNumber}
-                      </Link>
+                      <div className="mt-1 flex items-center gap-2">
+                        <Link href={`/shipments/${r.shipmentId}`} className="text-[12px] text-ink-2 hover:underline">
+                          משלוח {r.shipmentNumber}
+                        </Link>
+                        {r.shipmentId && <ShipmentLabelButton shipmentId={r.shipmentId} />}
+                      </div>
                     )}
                   </td>
                   <td className="px-3 py-3">

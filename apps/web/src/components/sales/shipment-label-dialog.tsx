@@ -90,3 +90,32 @@ export function ShipmentLabelDialog({ shipmentId, number, recipient, onClose }: 
     </Dialog>
   );
 }
+
+/**
+ * The small "מדבקה" button next to a shipment anywhere in the lists: opens the sticker window (it loads the shipment's
+ * recipient itself). Nothing is printed until the print button inside the window.
+ */
+export function ShipmentLabelButton({ shipmentId, className }: { shipmentId: string; className?: string }) {
+  const toast = useToast();
+  const [data, setData] = useState<{ number: number; recipient: { name: string; phone: string | null; address: string | null } } | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function open() {
+    setBusy(true);
+    try {
+      const r = await api<{ shipment: { number: number; recipient: { name: string; phone: string | null; address: string | null } } }>(`/api/shipments/${shipmentId}`);
+      setData({ number: r.shipment.number, recipient: r.shipment.recipient });
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Button size="sm" icon={<Printer />} loading={busy} onClick={() => void open()} className={className} title="מדבקת משלוח להדפסה" data-testid="shipment-label-button">
+        מדבקה
+      </Button>
+      {data && <ShipmentLabelDialog shipmentId={shipmentId} number={data.number} recipient={data.recipient} onClose={() => setData(null)} />}
+    </>
+  );
+}

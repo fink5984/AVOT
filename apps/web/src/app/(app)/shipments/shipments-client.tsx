@@ -8,6 +8,7 @@ import { ListControls, ListResults, type FilterGroup } from "@/components/list/l
 import { EmptyState, Panel } from "@/components/ui/misc";
 import { Badge } from "@/components/ui/badge";
 import { FinancialBadge, ShipmentBadge } from "@/components/sales/status";
+import { ShipmentLabelButton } from "@/components/sales/shipment-label-dialog";
 import { PrepareShipmentDialog } from "@/components/sales/prepare-shipment-dialog";
 
 interface Row {
@@ -65,6 +66,7 @@ export function ShipmentsClient({
                   {s.lots} לוטים · {s.books} ספרים
                 </span>
                 <ShipmentBadge status={s.status} />
+                <ShipmentLabelButton shipmentId={s.id} />
               </li>
             ))}
           </ul>

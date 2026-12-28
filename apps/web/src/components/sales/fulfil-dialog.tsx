@@ -45,6 +45,7 @@ export function FulfilDialog({ onClose, customerId, customerName, focusPurchaseI
     return [...m.values()];
   }, [books]);
   const eligible = lots.filter((l) => l.some((b) => b.stage === waiting));
+  const allOn = eligible.length > 0 && eligible.every((l) => picked.has(l[0]!.purchaseId));
   const toggle = (id: string) =>
     setPicked((s) => {
       const n = new Set(s);
@@ -90,14 +91,19 @@ export function FulfilDialog({ onClose, customerId, customerName, focusPurchaseI
         <div className="space-y-3">
           {step === "pick" && <p className="text-[12.5px] text-muted">הספרים המסומנים יסומנו כלוקטו ויורדו מהמדף.</p>}
           {eligible.length > 1 && (
-            <div className="flex items-center gap-3 text-[13px]">
-              <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => setPicked(new Set(eligible.map((l) => l[0]!.purchaseId)))}>
-                סימון הכול
-              </button>
-              <button type="button" className="text-muted underline-offset-2 hover:underline" onClick={() => setPicked(new Set())}>
-                ניקוי
-              </button>
-            </div>
+            <label className="flex cursor-pointer items-center gap-3 rounded-lg bg-stone-2/70 px-3.5 py-2.5 text-[13.5px] font-medium" data-testid="pick-all-of-buyer">
+              <input
+                type="checkbox"
+                checked={allOn}
+                ref={(el) => {
+                  if (el) el.indeterminate = !allOn && picked.size > 0;
+                }}
+                onChange={() => setPicked(allOn ? new Set() : new Set(eligible.map((l) => l[0]!.purchaseId)))}
+                className="size-4 accent-[var(--color-ink)]"
+              />
+              <span>כל הפריטים של הקונה</span>
+              <span className="num ms-auto text-[12.5px] font-normal text-muted">{eligible.length} לוטים</span>
+            </label>
           )}
           <ul className="divide-y divide-rule overflow-hidden rounded-lg border border-rule">
             {lots.map((l) => {

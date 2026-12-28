@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { EmptyState } from "@/components/ui/misc";
 import { ShipmentBadge, METHOD_LABEL } from "@/components/sales/status";
+import { ShipmentLabelButton } from "@/components/sales/shipment-label-dialog";
 import { fmt } from "@/i18n";
 
 export interface ShippedRow {
@@ -48,6 +49,7 @@ export function ShippedList({ rows, canCustomers }: { rows: ShippedRow[]; canCus
             </span>
             <span className="text-[12.5px] text-muted">{s.shippedAt ? fmt.date(s.shippedAt) : ""}</span>
             <ShipmentBadge status={s.status} />
+            <ShipmentLabelButton shipmentId={s.id} />
           </li>
         ))}
       </ul>
