@@ -88,7 +88,6 @@ export function SoldTable({
     }
   }
   /** the shipping tag opens the same preparation as the customer's page: only for a lot that has a buyer, is not sent and is in no shipment */
-  const canLabel = (r: SoldRow) => !!r.customerId && !r.shipmentId; // a sticker is only printing: always offered
   const canPrepare = (r: SoldRow) => perms.ship && !!r.customerId && !r.shipmentId && r.stage !== "SHIPPED" && r.stage !== "DELIVERED";
 
   const groups: FilterGroup[] = [
@@ -141,16 +140,10 @@ export function SoldTable({
                     <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => setFulfil(r) : undefined} onShip={canPrepare(r) ? () => setPrep(r) : undefined} />
                     {r.paidIls && <span className="num text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
                   </div>
-                  {r.shipmentNumber && r.shipmentId && (
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <Link href={`/shipments/${r.shipmentId}`} className="text-[12px] text-ink-2 hover:underline">
-                        משלוח {r.shipmentNumber}
-                      </Link>
-                      <ShipmentLabelButton shipmentId={r.shipmentId} />
-                    </div>
-                  )}
-                  {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} catalogId={r.catalogId} />}
-                  <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <StickerAndShipment r={r} />
+                    <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
+                  </div>
                 </div>
               </li>
             ))}
@@ -214,18 +207,12 @@ export function SoldTable({
                   <td className="px-3 py-3">
                     <ProgressTags financial={r.financial} released={r.released} stage={r.stage} legacy={r.legacy} releasedUnpaid={r.releasedUnpaid} onAdvance={perms.fulfil ? () => setFulfil(r) : undefined} onShip={canPrepare(r) ? () => setPrep(r) : undefined} />
                     {r.paidIls && <div className="num mt-1 text-[11.5px] text-muted">שולם ₪{Number(r.paidIls).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
-                    {r.shipmentNumber && (
-                      <div className="mt-1 flex items-center gap-2">
-                        <Link href={`/shipments/${r.shipmentId}`} className="text-[12px] text-ink-2 hover:underline">
-                          משלוח {r.shipmentNumber}
-                        </Link>
-                        {r.shipmentId && <ShipmentLabelButton shipmentId={r.shipmentId} />}
-                      </div>
-                    )}
                   </td>
                   <td className="px-3 py-3">
-                    {canLabel(r) && <NewShipmentLabelButton customerId={r.customerId!} catalogId={r.catalogId} />}
-                    <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
+                    <div className="flex flex-col items-start gap-1.5">
+                      <StickerAndShipment r={r} />
+                      <RowActions r={r} perms={perms} onRelease={release} onPrepare={setPrep} onAttach={setAttach} />
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -266,6 +253,20 @@ export function SoldTable({
       )}
       {prep && prep.customerId && <PrepareShipmentDialog open onClose={() => setPrep(null)} customerId={prep.customerId} customerName={prep.customerName ?? ""} focusPurchaseId={prep.purchaseId} />}
       {attach && <AttachBuyerDialog open onClose={() => setAttach(null)} purchaseId={attach.purchaseId} />}
+    </>
+  );
+}
+
+/** the sticker button is always in the same place; once a shipment exists the same spot also names it - nothing moves */
+function StickerAndShipment({ r }: { r: SoldRow }) {
+  return (
+    <>
+      {r.customerId && (r.shipmentId ? <ShipmentLabelButton shipmentId={r.shipmentId} /> : <NewShipmentLabelButton customerId={r.customerId} catalogId={r.catalogId} />)}
+      {r.shipmentNumber && r.shipmentId && (
+        <Link href={`/shipments/${r.shipmentId}`} className="text-[12px] text-ink-2 hover:underline">
+          משלוח {r.shipmentNumber}
+        </Link>
+      )}
     </>
   );
 }

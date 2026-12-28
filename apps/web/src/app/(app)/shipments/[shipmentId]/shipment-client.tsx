@@ -143,11 +143,7 @@ export function ShipmentClient({ s, perms }: { s: S; perms: { status: boolean; p
               {s.method === "CARRIER" ? "יציאה / שליחה" : "מסירה ללקוח"}
             </Button>
           )}
-          {perms.status && s.status === "SHIPPED" && (
-            <Button variant="primary" icon={<PackageCheck />} onClick={() => act("deliver", {}, "המשלוח סומן כנמסר")}>
-              סימון כנמסר
-            </Button>
-          )}
+          {/* a shipment that left is finished: there is no separate "delivered" step to press */}
           {perms.status && (s.status === "DRAFT" || s.status === "PACKED") && (
             <Button
               variant="danger"
