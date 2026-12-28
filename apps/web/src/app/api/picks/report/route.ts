@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { authenticateUser } from "@/server/auth/principal";
-import { contentDisposition, route } from "@/server/http";
+import { contentDisposition, json, route } from "@/server/http";
 import { pickReport } from "@/server/services/picking";
 import { parseIdList } from "@/lib/search-text";
 
@@ -11,6 +11,7 @@ export const GET = route(async (req) => {
   const user = await authenticateUser(req, "warehouse.view");
   const catalogIds = parseIdList(new URL(req.url).searchParams.get("catalogId") ?? undefined);
   const rows = await pickReport(user.organizationId, { catalogIds });
+  if (new URL(req.url).searchParams.get("format") === "json") return json({ rows });
   const wb = new ExcelJS.Workbook();
   wb.creator = "AVOT";
   const ws = wb.addWorksheet("ליקוט", { views: [{ rightToLeft: true, state: "frozen", ySplit: 1 }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });

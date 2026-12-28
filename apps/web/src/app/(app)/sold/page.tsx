@@ -16,6 +16,7 @@ import { parseEnumList, parseIdList } from "@/lib/search-text";
 import { ShipmentsClient } from "../shipments/shipments-client";
 import { SoldTable, SOLD_STAGES } from "./sold-table";
 import { ShippedList } from "./shipped-list";
+import { PickReportButton } from "./pick-report";
 
 export const metadata = { title: "נמכרו ומשלוחים" };
 
@@ -115,14 +116,7 @@ export default async function SoldPage({ searchParams }: { searchParams: Promise
           <CatalogSelect catalogs={catalogOptions} />
           <QuickFilter path="/sold" sp={spForChips} name="view" options={chips} className="mb-0" />
           {canUser(user, "warehouse.view") && (
-            <a
-              href={`/api/picks/report${catalogIds.length ? `?catalogId=${catalogIds.join(",")}` : ""}`}
-              className="ms-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-paper px-3 text-[13px] font-medium ring-1 ring-rule hover:bg-stone-2"
-              title="כל הספרים שממתינים לליקוט, לפי סדר המדפים"
-              data-testid="pick-report"
-            >
-              הורדת דוח ליקוט
-            </a>
+            <PickReportButton catalogIds={catalogIds} />
           )}
         </div>
         {body}
