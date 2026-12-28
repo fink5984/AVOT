@@ -29,9 +29,9 @@ const GONE = ["SHIPPED", "DELIVERED"];
 
 export function stepsOf(p: ProgressInput): Step[] {
   const steps: Step[] = [];
-  const released = p.released || p.stage !== "IN_WAREHOUSE";
-  steps.push({ key: "released", label: released ? "שוחרר לליקוט" : "ממתין לשחרור", done: released });
-  steps.push({ key: "packed", label: AFTER_PACK.includes(p.stage) ? "נארז" : AFTER_PICK.includes(p.stage) ? "לוקט" : "ליקוט ואריזה", done: AFTER_PACK.includes(p.stage) });
+  // release to picking happens by itself after the sale, so it is no tag: picking and packing are two separate steps
+  steps.push({ key: "picked", label: AFTER_PICK.includes(p.stage) ? "לוקט" : "ליקוט", done: AFTER_PICK.includes(p.stage) });
+  steps.push({ key: "packed", label: AFTER_PACK.includes(p.stage) ? "נארז" : "אריזה", done: AFTER_PACK.includes(p.stage) });
   // payment is what the shipment waits for (an old sale and warehouse staff have no payment tag)
   if (!p.legacy && p.financial !== "HIDDEN") {
     steps.push({ key: "paid", label: p.financial === "PAID" ? "שולם" : p.financial === "PARTIAL" ? "שולם חלקית" : "ממתין לתשלום", done: p.financial === "PAID", partial: p.financial === "PARTIAL" });
@@ -51,8 +51,8 @@ export function ProgressTags({ className, onAdvance, onShip, ...p }: ProgressInp
     <div className={cn("flex flex-wrap items-center gap-1", className)} data-testid="progress-tags">
       {steps.map((s, i) => {
         const tone: Tone = s.done ? "green" : i === next ? (s.partial ? "warn" : "warn") : "neutral";
-        if (onAdvance && s.key === "packed" && !s.done && (p.stage === "AWAITING_PICK" || p.stage === "PICKED")) {
-          const title = p.stage === "AWAITING_PICK" ? "לחיצה: אישור שהספרים לוקטו" : "לחיצה: אישור שהספרים נארזו";
+        if (onAdvance && !s.done && ((s.key === "picked" && p.stage === "AWAITING_PICK") || (s.key === "packed" && p.stage === "PICKED"))) {
+          const title = s.key === "picked" ? "לחיצה: אישור שהספרים לוקטו" : "לחיצה: אישור שהספרים נארזו";
           return (
             <button key={s.key} type="button" onClick={onAdvance} title={title} aria-label={title} className="rounded-full ring-accent focus-visible:outline-none focus-visible:ring-2 hover:opacity-80">
               <Badge tone={tone} dot={false} className="cursor-pointer">
