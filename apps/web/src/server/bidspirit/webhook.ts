@@ -428,7 +428,7 @@ async function dropLotsLeftOutOfNewBill(orgId: string, catalogId: string, custom
       continue;
     }
     try {
-      await db.$transaction((tx) => cancelPurchaseTx(tx, principal, { id: c.id, lotId: c.lotId!, customerId: c.customerId, catalogId: c.catalogId, hammerPrice: c.hammerPrice }, { reason: `הלוט הוחזר ללא נמכר בביטספיריט: החשבון ${oldSale} בוטל והחשבון ${newSaleId} נפתח בלעדיו` }));
+      await db.$transaction((tx) => cancelPurchaseTx(tx, principal, { id: c.id, lotId: c.lotId!, customerId: c.customerId, catalogId: c.catalogId, hammerPrice: c.hammerPrice }, { reason: `הלוט הוחזר ללא נמכר בביטספיריט: החשבון ${oldSale} בוטל והחשבון ${newSaleId} נפתח בלעדיו`, lotStatus: "ASSIGNED" }));
       out.push({ purchaseId: c.id, lotNumber, saleId: oldSale, cancelled: true });
     } catch (e) {
       if (!(e instanceof AppError)) throw e;

@@ -323,7 +323,7 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(await db.purchase.count({ where: { lotId: keep, status: "ACTIVE" } })).toBe(1);
     const gone = await db.purchase.findFirstOrThrow({ where: { lotId: drop } });
     expect(gone.status).toBe("CANCELLED");
-    expect((await db.lot.findUniqueOrThrow({ where: { id: drop } })).commercialStatus).toBe("UNSOLD");
+    expect((await db.lot.findUniqueOrThrow({ where: { id: drop } })).commercialStatus).toBe("ASSIGNED");
   });
 
   it("a sold lot and its book are locked for good - text, details, price, English text - for a manager too, with no opening; an unsold one stays editable", async () => {

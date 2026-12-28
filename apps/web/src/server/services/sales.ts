@@ -321,7 +321,7 @@ export async function cancelPurchase(user: UserPrincipal, id: string, raw: z.inp
 }
 
 /** The cancelling itself, for a person or for the system (a device: nobody is named as the one who cancelled). */
-export async function cancelPurchaseTx(tx: Tx, user: Principal, p: { id: string; lotId: string; customerId: string | null; catalogId: string | null; hammerPrice: { toFixed(n: number): string } | null }, input: { reason: string; refundNote?: string | null }) {
+export async function cancelPurchaseTx(tx: Tx, user: Principal, p: { id: string; lotId: string; customerId: string | null; catalogId: string | null; hammerPrice: { toFixed(n: number): string } | null }, input: { reason: string; refundNote?: string | null; lotStatus?: "UNSOLD" | "ASSIGNED" }) {
   const id = p.id;
   const lotId = p.lotId;
   const uid = user.kind === "user" ? user.userId : null;
@@ -346,7 +346,7 @@ export async function cancelPurchaseTx(tx: Tx, user: Principal, p: { id: string;
       data: { status: "CANCELLED", cancelledAt: now, cancelledById: uid, cancelReason: input.reason, refundNote: input.refundNote ?? null, returnedToStock: true },
     });
     // the lot is not sold any more; its sale history stays on the purchase
-    await tx.lot.update({ where: { id: lotId }, data: { commercialStatus: "UNSOLD" } });
+    await tx.lot.update({ where: { id: lotId }, data: { commercialStatus: input.lotStatus ?? "UNSOLD" } });
     for (const itemId of itemIds) await syncItemCommercial(tx, user, itemId, { reason: "עסקה בוטלה", refId: lotId });
     await tx.saleEvent.create({ data: { organizationId: user.organizationId, purchaseId: id, customerId: p.customerId, catalogId: p.catalogId, kind: "CANCELLED", data: asJson({ reason: input.reason, hammerPrice: p.hammerPrice?.toFixed(2) ?? null, refundNote: input.refundNote ?? null }), userId: uid } });
     await audit(user, { action: "sale.cancelled", entityType: "lot", entityId: lotId, lotId, data: asJson({ purchaseId: id, reason: input.reason }) }, tx);
