@@ -13,6 +13,7 @@ import { ListControls, ListResults } from "@/components/list/list-controls";
 import { cmpMoney, formatUsd, subMoney } from "@/lib/money";
 import { fmt } from "@/i18n";
 import { parseEnumList, parseIdList } from "@/lib/search-text";
+import { DESTINATIONS, destinationOfAddresses } from "@/lib/destination";
 import { ShipmentsClient } from "../shipments/shipments-client";
 import { SoldTable } from "./sold-table";
 import { SOLD_STAGES } from "@/lib/sold-stages";
@@ -57,15 +58,18 @@ export default async function SoldPage({ searchParams }: { searchParams: Promise
   let line = "";
   let body: ReactNode;
   if (view === "toship") {
-    const [data, recent] = await Promise.all([
-      shippingOverview(user, { q: sp.q, catalogIds, stages: parseEnumList(sp.stage, ["AWAITING_PICK", "PICKED", "PACKED"] as const), onlyPartial: sp.partial === "1", onlyReady: sp.ready === "1" }),
-      db.shipment.findMany({ where: { organizationId: user.organizationId, status: { in: ["DRAFT", "PACKED"] } }, orderBy: { createdAt: "desc" }, take: 30, include: { customer: { select: { id: true, name: true } }, items: { where: { isActive: true }, select: { purchaseId: true } } } }),
+    const destinations = parseEnumList(sp.dest, DESTINATIONS);
+    const [data, recentAll] = await Promise.all([
+      shippingOverview(user, { q: sp.q, catalogIds, stages: parseEnumList(sp.stage, ["AWAITING_PICK", "PICKED", "PACKED"] as const), onlyPartial: sp.partial === "1", onlyReady: sp.ready === "1", destinations }),
+      // with a destination chosen the shipments in preparation are narrowed by the same rule, so a wider slice is read first
+      db.shipment.findMany({ where: { organizationId: user.organizationId, status: { in: ["DRAFT", "PACKED"] } }, orderBy: { createdAt: "desc" }, take: destinations.length ? 300 : 30, include: { customer: { select: { id: true, name: true, addresses: true } }, items: { where: { isActive: true }, select: { purchaseId: true } } } }),
     ]);
+    const recent = (destinations.length ? recentAll.filter((s) => (destinations as string[]).includes(destinationOfAddresses(s.customer.addresses).destination)) : recentAll).slice(0, 30);
     line = `${fmt.num(data.totals.waitingLots)} לוטים מחכים למשלוח · ${fmt.num(data.totals.customersOpen)} לקוחות${seeMoney && data.totals.customersBlockedByPayment ? ` · ${fmt.num(data.totals.customersBlockedByPayment)} מחכים לתשלום` : ""}`;
     body = (
       <ShipmentsClient
         rows={data.rows}
-        open={recent.map((s) => ({ id: s.id, number: s.number, status: s.status, customer: s.customer.name, lots: new Set(s.items.map((i) => i.purchaseId)).size, books: s.items.length }))}
+        open={recent.map((s) => ({ id: s.id, number: s.number, status: s.status, customer: s.customer.name, abroadTo: destinationOfAddresses(s.customer.addresses).destination === "ABROAD" ? destinationOfAddresses(s.customer.addresses).country : null, lots: new Set(s.items.map((i) => i.purchaseId)).size, books: s.items.length }))}
         canCustomers={canUser(user, "customer.view")}
         canMoney={seeMoney}
       />

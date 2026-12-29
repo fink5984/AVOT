@@ -20,9 +20,9 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
   });
 
   /** a customer who bought `n` lots (each its own book) in one new catalog; all released to picking */
-  async function buyer(n: number, opts: { release?: boolean; catalogId?: string } = {}) {
+  async function buyer(n: number, opts: { release?: boolean; catalogId?: string; country?: string } = {}) {
     const catalog = opts.catalogId ? { id: opts.catalogId } : await createCatalog(ctx.editor, { auctionHouseId: ctx.house.id, number: `H${++seq}-${Date.now() % 100000}`, name: "משלוחים" });
-    const c = await createCustomer(ctx.editor, { name: `יצחק כהן ${seq}`, email: `c${seq}-${Date.now()}@example.com`, phone: `050-${String(Math.floor(Math.random() * 9e6 + 1e6))}`, addresses: [{ line1: "הרצל 1", city: "ירושלים", country: "ישראל" }] });
+    const c = await createCustomer(ctx.editor, { name: `יצחק כהן ${seq}`, email: `c${seq}-${Date.now()}@example.com`, phone: `050-${String(Math.floor(Math.random() * 9e6 + 1e6))}`, addresses: [{ line1: "הרצל 1", city: "ירושלים", country: opts.country ?? "ישראל" }] });
     const lots = [];
     for (let i = 0; i < n; i++) {
       const { item } = await createBook(ctx.editor, { title: `ספר ${seq}-${i + 1}` });
@@ -223,6 +223,33 @@ describe.skipIf(!hasDb)("customer shipments (real database)", () => {
     expect(o.totals.customersBlockedByPayment).toBeGreaterThanOrEqual(1);
     const ready = await shippingOverview(ctx.editor, { onlyReady: true });
     expect(ready.rows.some((r) => r.customerId === b.c.id)).toBe(false);
+  });
+
+  it("the destination filter: abroad shows only customers whose shipping address is outside Israel (Hebrew or English names), inside Israel the others", async () => {
+    const il = await buyer(1);
+    const us = await buyer(1, { country: "United States" });
+    const he = await buyer(1, { country: "בלגיה" });
+    const en = await buyer(1, { country: "Israel" });
+    const abroad = await shippingOverview(ctx.editor, { destinations: ["ABROAD"] });
+    const ids = abroad.rows.map((r) => r.customerId);
+    expect(ids).toEqual(expect.arrayContaining([us.c.id, he.c.id]));
+    expect(ids).not.toContain(il.c.id);
+    expect(ids).not.toContain(en.c.id);
+    expect(abroad.rows.every((r) => r.destination === "ABROAD")).toBe(true);
+    expect(abroad.rows.find((r) => r.customerId === us.c.id)!.country).toBe("United States");
+    const inside = await shippingOverview(ctx.editor, { destinations: ["IL"] });
+    expect(inside.rows.map((r) => r.customerId)).toEqual(expect.arrayContaining([il.c.id, en.c.id]));
+    expect(inside.rows.map((r) => r.customerId)).not.toContain(us.c.id);
+    // a customer whose address has no country is in neither list (never guessed abroad) - but is there when nothing is chosen
+    const nowhere = await buyer(1, { country: "" });
+    const both = await shippingOverview(ctx.editor, { destinations: ["ABROAD", "IL"] });
+    const all = await shippingOverview(ctx.editor, {});
+    expect(both.rows.map((r) => r.customerId)).not.toContain(nowhere.c.id);
+    expect(all.rows.map((r) => r.customerId)).toContain(nowhere.c.id);
+    expect(all.rows.find((r) => r.customerId === nowhere.c.id)!.destination).toBe("UNKNOWN");
+    expect(both.rows.length).toBe(abroad.rows.length + inside.rows.length);
+    // the totals follow the filter
+    expect(abroad.totals.customersOpen).toBe(abroad.rows.length);
   });
 
   it("the parcel sticker: drawn from the shipment's recipient, edited before printing, and queued for the label printer only on the print click", async () => {

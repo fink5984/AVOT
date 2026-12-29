@@ -1,4 +1,5 @@
 import "server-only";
+import { destinationOfAddresses, type Destination } from "@/lib/destination";
 import { searchTokens } from "@/lib/search-text";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -601,6 +602,8 @@ export interface ShipmentFilters {
   stages?: string[];
   onlyPartial?: boolean;
   onlyReady?: boolean;
+  /** where the parcel goes, by the country of the customer's shipping address: abroad / inside Israel (several = any of them) */
+  destinations?: Destination[];
 }
 
 /**
@@ -612,6 +615,7 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
   const catalogIds = [...(f.catalogIds ?? []), ...(f.catalogId ? [f.catalogId] : [])];
   const financials = [...(f.financials ?? []), ...(f.financial ? [f.financial] : [])];
   const stages = [...(f.stages ?? []), ...(f.stage ? [f.stage] : [])];
+  const destinations = f.destinations ?? [];
   const purchases = await db.purchase.findMany({
     where: {
       organizationId: user.organizationId,
@@ -631,6 +635,8 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
   // warehouse staff prepare shipments but do not see money: payment states are hidden from them
   const seeMoney = canUser(user, "sales.view");
   for (const c of customers) {
+    const dest = destinationOfAddresses(c.addresses);
+    if (destinations.length && !(destinations as string[]).includes(dest.destination)) continue;
     const books = await customerBooks(db, user.organizationId, c.id, { includeShipped: true });
     const waiting = books.filter((b) => b.stage !== "SHIPPED" && b.stage !== "DELIVERED");
     const shipped = books.filter((b) => b.stage === "SHIPPED" || b.stage === "DELIVERED");
@@ -669,6 +675,8 @@ export async function shippingOverview(user: UserPrincipal, f: ShipmentFilters =
       financial: !seeMoney ? "HIDDEN" : waiting.some((b) => b.financial === "UNPAID") ? "UNPAID" : waiting.some((b) => b.financial === "PARTIAL") ? "PARTIAL" : waiting.length ? "PAID" : "NONE",
       catalogs: [...new Set(books.map((b) => (b.legacy ? "מכירה ישנה" : `${b.house} ${b.catalogNumber}`)))],
       openShipments: open,
+      destination: dest.destination,
+      country: dest.country,
     });
   }
   totals.completedShipments = await db.shipment.count({ where: { organizationId: user.organizationId, status: { in: ["SHIPPED", "DELIVERED"] } } });

@@ -22,6 +22,9 @@ interface Row {
   financial: string;
   catalogs: string[];
   openShipments: number;
+  /** where the parcel goes, by the country of the shipping address */
+  destination: "IL" | "ABROAD" | "UNKNOWN";
+  country: string | null;
 }
 
 export function ShipmentsClient({
@@ -31,13 +34,23 @@ export function ShipmentsClient({
   canMoney = true,
 }: {
   rows: Row[];
-  open: { id: string; number: number; status: string; customer: string; lots: number; books: number }[];
+  open: { id: string; number: number; status: string; customer: string; /** the country, when the shipment goes abroad */ abroadTo?: string | null; lots: number; books: number }[];
   canCustomers: boolean;
   /** payment states are hidden from warehouse staff (they do not see money) */
   canMoney?: boolean;
 }) {
   const [prep, setPrep] = useState<Row | null>(null);
   const groups: FilterGroup[] = [
+    {
+      kind: "multi",
+      key: "dest",
+      label: "יעד",
+      section: "יעד",
+      options: [
+        { value: "ABROAD", label: "משלוחים לחו״ל" },
+        { value: "IL", label: "משלוחים בישראל" },
+      ],
+    },
     {
       kind: "multi",
       key: "stage",
@@ -62,6 +75,11 @@ export function ShipmentsClient({
                 <Link href={`/shipments/${s.id}`} className="font-medium hover:underline">
                   משלוח {s.number} · {s.customer}
                 </Link>
+                {s.abroadTo !== undefined && s.abroadTo !== null && (
+                  <Badge tone="info" dot={false}>
+                    חו״ל · {s.abroadTo}
+                  </Badge>
+                )}
                 <span className="num text-muted">
                   {s.lots} לוטים · {s.books} ספרים
                 </span>
@@ -107,6 +125,11 @@ export function ShipmentsClient({
                   {r.shippedLots > 0 && (
                     <Badge tone="neutral" dot={false}>
                       <span className="num">{r.shippedLots}</span> לוטים כבר נשלחו
+                    </Badge>
+                  )}
+                  {r.destination === "ABROAD" && (
+                    <Badge tone="info" dot={false}>
+                      חו״ל{r.country ? ` · ${r.country}` : ""}
                     </Badge>
                   )}
                   {r.openShipments > 0 && (
