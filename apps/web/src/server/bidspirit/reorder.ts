@@ -53,3 +53,35 @@ export function nextMove(mine: Placed[], others: number[]): { id: string; to: nu
   const down = off.filter((l) => l.desired < l.current && free(l)).sort((a, b) => a.desired - b.desired);
   return down[0] ? { id: down[0].id, to: down[0].desired } : null;
 }
+
+/**
+ * What the platform's "move" cannot do: lots that only swap or rotate numbers among themselves while other lots sit
+ * between them (24 -> 169 -> 30 -> 151 -> 24 with strangers at 25..168). A plain save of one number refuses while another
+ * lot holds it, so the way through is: a lot whose wanted number is free takes it; when everything left waits for each
+ * other (a cycle), one of them steps out to a free parking number, which opens the cycle, and goes back last.
+ * Returns the next single-number save, or null when nothing (more) can be done this way - a lot whose wanted number is
+ * held by something that is not part of this run stays as it is (the ordinary save reports it).
+ */
+export function nextDirect(mine: Placed[], others: number[], parkedFrom: number): { id: string; to: number } | null {
+  const off = mine.filter((l) => l.current !== l.desired);
+  if (!off.length) return null;
+  const occupied = new Set<number>([...mine.map((l) => l.current), ...others]);
+  const free = off.find((l) => !occupied.has(l.desired));
+  if (free) return { id: free.id, to: free.desired };
+  // everything left waits for a number someone holds: is one of them on a cycle of lots of this run?
+  const holder = new Map(mine.map((l) => [l.current, l]));
+  for (const start of off) {
+    let at = start;
+    for (let step = 0; step <= off.length; step++) {
+      const next = holder.get(at.desired);
+      if (!next || next.current === next.desired) break; // held by a lot that is not waiting, or by a stranger: no cycle through here
+      if (next === start) {
+        let parked = parkedFrom;
+        while (occupied.has(parked)) parked++;
+        return { id: start.id, to: parked };
+      }
+      at = next;
+    }
+  }
+  return null;
+}

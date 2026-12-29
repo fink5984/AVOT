@@ -16,7 +16,7 @@ import { environmentOf, noteConnectionError, platformFor, settingsOf, writeBlock
 import { describeDiff, diffPayload } from "./diff";
 import { executeLot, type Approvals, type ImageRow, type LotState, type LotStore } from "./execute";
 import { renderPicture } from "./images";
-import { nextMove, type Placed } from "./reorder";
+import { nextDirect, nextMove, type Placed } from "./reorder";
 import { chooseTags } from "./tag-choice";
 import { AVOT_CURRENCY, headlineInDescription, mapLot, payloadHash, type LotPayload } from "./mapper";
 import { needsPerson, PlatformError, type RemoteLot, type SalesPlatform } from "./platform";
@@ -769,7 +769,19 @@ async function renumber(run: RunWithSale, platform: SalesPlatform, listLots: (fr
         if (lot && Number.isInteger(Number(n))) lot.current = Number(n);
       }
     }
-    if (moves) log.info("bidspirit renumbered", { runId: run.id, moves });
+    // what is left (lots that only swap or rotate numbers among themselves with strangers between): single saves, one lot
+    // stepping out to a parking number to open a cycle. Every step is read back from the platform's own answer below.
+    let saves = 0;
+    const byId = new Map(remote.map((l) => [l.id, l]));
+    for (let guard = 0; guard < mine.length * 2 + 5; guard++) {
+      const step = nextDirect(mine, others, PARKED_FROM);
+      if (!step) break;
+      const lot = byId.get(step.id)!;
+      await platform.saveLot(run.sale.externalId, { itemIndex: String(step.to) }, lot);
+      saves++;
+      mine.find((l) => l.id === step.id)!.current = step.to;
+    }
+    if (moves || saves) log.info("bidspirit renumbered", { runId: run.id, moves, saves });
     await listLots(true);
   } catch (err) {
     // a failed move changes nothing that matters: the lots are saved the ordinary way, and their errors are shown as usual

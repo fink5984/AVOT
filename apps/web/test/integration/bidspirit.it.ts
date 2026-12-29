@@ -1005,6 +1005,27 @@ describe.skipIf(!hasDb)("bidspirit: automatic synchronization", () => {
     expect(remoteLot(s, 3).startPrice).toBe("270");
   });
 
+  it("lots that swap numbers among themselves with other lots between them are put right (one steps out to a parking number): nothing is refused and nothing is doubled", async () => {
+    const s = await automatic("bs-cycle", 6);
+    await auto(s.catalog.id);
+    // on the platform lots 2 and 5 hold each other's numbers (lots 3 and 4 sit between them, untouched)
+    const state = s.mock.read();
+    const sale = state.sales.find((x) => String(x.id) === "227")!;
+    sale.lots.find((l) => String(l.itemIndex) === "2")!.itemIndex = "5x";
+    sale.lots.find((l) => String(l.itemIndex) === "5")!.itemIndex = "2";
+    sale.lots.find((l) => String(l.itemIndex) === "5x")!.itemIndex = "5";
+    s.mock.write(state);
+    await setStartingPrice(s.org.admin, s.lots[1]!.lotId, { price: "260" });
+    await setStartingPrice(s.org.admin, s.lots[4]!.lotId, { price: "290" });
+    const run = await sync(s, { kind: "CHANGES" });
+    expect(run.items.map((i) => i.status)).not.toContain("FAILED");
+    expect(run.status).toBe("SUCCEEDED");
+    expect(shown(s).map(([n, name]) => `${n}:${name}`)).toEqual(["1:כותרת: ספר 1", "2:כותרת: ספר 2", "3:כותרת: ספר 3", "4:כותרת: ספר 4", "5:כותרת: ספר 5", "6:כותרת: ספר 6"]);
+    expect(remoteLot(s, 2).startPrice).toBe("260");
+    expect(remoteLot(s, 5).startPrice).toBe("290");
+    expect(remoteSale(s).lots).toHaveLength(6);
+  });
+
   it("after one lot is edited the automatic look reads that lot alone, not the catalog", async () => {
     const s = await automatic("bs-narrow", 4);
     await auto(s.catalog.id);
