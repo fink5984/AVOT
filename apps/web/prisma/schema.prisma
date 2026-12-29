@@ -2250,6 +2250,10 @@ model Payment {
   voidedAt       DateTime?
   voidedById     String?       @db.Uuid
   voidReason     String?
+  /// the part of a payment that is the bill's shipping (an import payment): money collected for the delivery, not for the books
+  shippingPart   Decimal?      @db.Decimal(12, 2)
+  /// how an import payment divides, in dollars: { hammer, premium, tax, shipping, total, billTotal, billCurrency }
+  breakdown      Json?
   createdAt      DateTime      @default(now())
 
   order BuyerOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)

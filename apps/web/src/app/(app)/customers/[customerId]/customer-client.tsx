@@ -189,6 +189,7 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
                     </div>
                     <div className="num mt-1 text-[12.5px] text-ink-2">
                       לחיוב {formatUsd(o.ledger.charge, "$0")} · שולם {formatUsd(o.ledger.paid, "$0")} · יתרה <b className={Number(o.ledger.due) > 0 ? "text-danger" : ""}>{formatUsd(o.ledger.due, "$0")}</b>
+                      {Number(o.ledger.shipping) > 0 && <span className="text-muted"> (בלחיוב משלוח {formatUsd(o.ledger.shipping)})</span>}
                       {o.ledger.incomplete && <span className="text-muted"> (עמלה או מס לא הוגדרו, הסכום חלקי)</span>}
                       {o.ledger.overpaid && <span className="text-warn"> · שולם ביתר {formatUsd(o.ledger.overpaid)}</span>}
                     </div>
@@ -197,6 +198,11 @@ export function CustomerClient({ data, perms }: { data: Data; perms: Perms }) {
                         {o.payments.map((p) => (
                           <li key={p.id} className={p.status === "VOIDED" ? "text-faint line-through" : ""}>
                             <span className="num">{formatUsd(p.amount)}</span> · {fmt.date(p.paidAt)} {p.method ? `· ${p.method}` : ""} {p.reference ? `· אסמכתה ${p.reference}` : ""}
+                            {p.breakdown && (
+                              <div className="num text-muted" data-testid="payment-breakdown">
+                                פטיש {formatUsd(p.breakdown.hammer)} · עמלה {formatUsd(p.breakdown.premium)} · מס {formatUsd(p.breakdown.tax)} · משלוח {formatUsd(p.breakdown.shipping)}
+                              </div>
+                            )}
                             {p.status === "RECORDED" && perms.payment && (
                               <button
                                 type="button"

@@ -11,6 +11,7 @@ import { locationInclude, locationLabel } from "./location-label";
 import { customerBooks } from "./shipments";
 import { listCustomerShipments } from "./shipments";
 import type { Address } from "./customers";
+import type { PaymentBreakdown } from "../bidspirit/webhook";
 
 /* Read models for the sales screens: "נמכרו", customers, the book / lot pages and the handheld. */
 
@@ -122,7 +123,7 @@ export async function listSold(user: UserPrincipal, f: SoldFilters = {}) {
   const lotIds = purchases.map((p) => p.lotId).filter((x): x is string => !!x);
   const [orderPurchases, payments, members, shipLines] = await Promise.all([
     db.purchase.findMany({ where: { orderId: { in: orderIds } }, select: { id: true, orderId: true, status: true, hammerPrice: true, buyerPremium: true, tax: true, createdAt: true, lot: { select: { lotNumber: true } } } }),
-    db.payment.findMany({ where: { orderId: { in: orderIds } }, select: { orderId: true, amount: true, status: true, reference: true } }),
+    db.payment.findMany({ where: { orderId: { in: orderIds } }, select: { orderId: true, amount: true, status: true, reference: true, shippingPart: true } }),
     db.lotMember.findMany({ where: { lotId: { in: lotIds }, removedAt: null }, orderBy: { sortOrder: "asc" }, include: { item: { select: bookSelect } } }),
     db.shipmentItem.findMany({ where: { purchaseId: { in: purchases.map((p) => p.id) }, isActive: true }, include: { shipment: { select: { id: true, number: true, status: true } } } }),
   ]);
@@ -295,7 +296,7 @@ export async function listCustomers(user: UserPrincipal, opts: { q?: string; fil
   const [purchases, orders, payments] = await Promise.all([
     db.purchase.findMany({ where: { customerId: { in: ids }, status: "ACTIVE" }, select: { id: true, customerId: true, orderId: true, catalogId: true, lotId: true, inventoryItemId: true, hammerPrice: true, buyerPremium: true, tax: true, createdAt: true, lot: { select: { lotNumber: true } } } }),
     db.buyerOrder.findMany({ where: { customerId: { in: ids } }, select: { id: true, customerId: true } }),
-    db.payment.findMany({ where: { order: { customerId: { in: ids } } }, select: { orderId: true, amount: true, status: true } }),
+    db.payment.findMany({ where: { order: { customerId: { in: ids } } }, select: { orderId: true, amount: true, status: true, shippingPart: true } }),
   ]);
   const members = await db.lotMember.findMany({ where: { lotId: { in: purchases.map((p) => p.lotId).filter((x): x is string => !!x) }, removedAt: null }, select: { lotId: true, item: { select: { physicalStatus: true } } } });
   const legacyItems = await db.inventoryItem.findMany({ where: { id: { in: purchases.map((p) => p.inventoryItemId).filter((x): x is string => !!x) } }, select: { id: true, physicalStatus: true } });
@@ -358,7 +359,7 @@ export async function customerDetail(user: UserPrincipal, id: string) {
       saleDate: o.catalog.saleDate?.toISOString() ?? null,
       externalOrderId: o.externalOrderId,
       ledger: lg,
-      payments: o.payments.map((p) => ({ id: p.id, amount: p.amount.toFixed(2), paidAt: p.paidAt.toISOString(), method: p.method, reference: p.reference, status: p.status, voidReason: p.voidReason })),
+      payments: o.payments.map((p) => ({ id: p.id, amount: p.amount.toFixed(2), paidAt: p.paidAt.toISOString(), method: p.method, reference: p.reference, status: p.status, voidReason: p.voidReason, shipping: p.shippingPart?.toFixed(2) ?? null, breakdown: (p.breakdown as PaymentBreakdown | null) ?? null })),
     };
   });
   const totalPaid = addMoney(...orderViews.map((o) => o.ledger.paid));
@@ -421,7 +422,7 @@ export async function saleOfItem(user: UserPrincipal, itemId: string, opts: { fo
   let due = "0.00";
   if (p.orderId) {
     const lg = await db.purchase.findMany({ where: { orderId: p.orderId }, select: { id: true, orderId: true, status: true, hammerPrice: true, buyerPremium: true, tax: true, createdAt: true, lot: { select: { lotNumber: true } } } });
-    const pay = await db.payment.findMany({ where: { orderId: p.orderId }, select: { amount: true, status: true } });
+    const pay = await db.payment.findMany({ where: { orderId: p.orderId }, select: { amount: true, status: true, shippingPart: true } });
     const ledger = computeLedger(p.orderId, lg, pay);
     fin = ledger.purchases.find((x) => x.id === p.id)?.status ?? "NONE";
     due = ledger.due;

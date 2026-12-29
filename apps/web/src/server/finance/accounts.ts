@@ -39,6 +39,8 @@ export interface CatalogAccount {
   buyerCommission: string;
   tax: string;
   buyerCharge: string;
+  /** of what was collected, the delivery money buyers paid on their bills (not income: it pays the carrier) */
+  shippingCollected: string;
   buyerCollected: string;
   buyerOutstanding: string;
   consignorCommission: string;
@@ -76,7 +78,7 @@ export async function accountsOverview(user: UserPrincipal, f: AccountsFilter = 
 
   const [purchases, payments, settlements] = await Promise.all([
     db.purchase.groupBy({ by: ["catalogId"], where: { organizationId: user.organizationId, catalogId: { in: ids }, status: "ACTIVE", lotId: { not: null } }, _sum: { hammerPrice: true, buyerPremium: true, tax: true }, _count: true }),
-    db.payment.findMany({ where: { organizationId: user.organizationId, status: "RECORDED", order: { catalogId: { in: ids } } }, select: { amount: true, order: { select: { catalogId: true } } } }),
+    db.payment.findMany({ where: { organizationId: user.organizationId, status: "RECORDED", order: { catalogId: { in: ids } } }, select: { amount: true, shippingPart: true, order: { select: { catalogId: true } } } }),
     db.settlement.findMany({ where: { organizationId: user.organizationId, catalogId: { in: ids }, status: "APPROVED" }, select: { catalogId: true, payments: { select: { amount: true, status: true } } } }),
   ]);
 
@@ -89,7 +91,8 @@ export async function accountsOverview(user: UserPrincipal, f: AccountsFilter = 
     const hammer = dec(p._sum.hammerPrice);
     const buyerCommission = dec(p._sum.buyerPremium);
     const tax = dec(p._sum.tax);
-    const buyerCharge = sum([hammer, buyerCommission, tax]);
+    const shippingCollected = sum(payments.filter((x) => x.order.catalogId === c.id).map((x) => x.shippingPart?.toFixed(2)));
+    const buyerCharge = sum([hammer, buyerCommission, tax, shippingCollected]);
     const buyerCollected = sum(payments.filter((x) => x.order.catalogId === c.id).map((x) => x.amount.toFixed(2)));
     const consignorHammer = sum(sold.map((l) => l.hammerPrice));
     const consignorCommission = sum(sold.map((l) => l.commissionAmount));
@@ -108,6 +111,7 @@ export async function accountsOverview(user: UserPrincipal, f: AccountsFilter = 
       buyerCommission,
       tax,
       buyerCharge,
+      shippingCollected,
       buyerCollected,
       buyerOutstanding: cmpMoney(buyerCharge, buyerCollected) > 0 ? subMoney(buyerCharge, buyerCollected) : zero,
       consignorCommission,
@@ -131,6 +135,7 @@ function totalsOf(rows: CatalogAccount[]) {
     buyerCommission: t("buyerCommission"),
     tax: t("tax"),
     buyerCharge: t("buyerCharge"),
+    shippingCollected: t("shippingCollected"),
     buyerCollected: t("buyerCollected"),
     buyerOutstanding: t("buyerOutstanding"),
     consignorCommission: t("consignorCommission"),

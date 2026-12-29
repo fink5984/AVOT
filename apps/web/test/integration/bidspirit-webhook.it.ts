@@ -459,6 +459,63 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(await db.payment.count({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-921:" } } })).toBe(1);
   });
 
+  it("a bill in shekels replaced by one in dollars with shipping: the lots are unchanged, nothing is charged for the shipping until it is paid, and then the payment holds the shipping apart from the books - divided into hammer, commission, tax and shipping", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lotA = await lotWithExternal(org, catalogId, link.id, "ספר עם משלוח א", "9731", "91");
+    const lotB = await lotWithExternal(org, catalogId, link.id, "ספר עם משלוח ב", "9732", "92");
+    const items = [{ itemId: 9731, lotNumber: "91", price: 100 }, { itemId: 9732, lotNumber: "92", price: 40 }];
+    // the first bill: in shekels at 3.31, commission 25%, no shipping
+    const ils = (status: string) => sale({ saleId: "bill-931", billNumber: 931, status, currency: "ILS", buyerRef: "u-4242", items, amounts: { items: 463.4, buyersPremium: 115.85, tax: 0, shipping: 0, total: 579.25 } });
+    // the replacement: in dollars, the same lots, 55 dollars of shipping added
+    const usd = (status: string) => sale({ saleId: "bill-932", billNumber: 932, status, currency: "USD", buyerRef: "u-4242", items, amounts: { items: 140, buyersPremium: 35, tax: 0, shipping: 55, total: 230 } });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: ils("PENDING_PAYMENT") });
+    const purchase = await db.purchase.findFirstOrThrow({ where: { lotId: lotA, status: "ACTIVE" } });
+    const orderId = purchase.orderId!;
+    const dueBefore = (await orderLedger(db, orderId)).due;
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: ils("CANCELLED") });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: usd("PENDING_PAYMENT") });
+    // the lots are as they were; the bill carries the shipping in its log line, and nothing is paid yet
+    expect((await db.purchase.findUniqueOrThrow({ where: { id: purchase.id } })).buyerPremium?.toFixed(2)).toBe("25.00");
+    expect((await db.purchase.findFirstOrThrow({ where: { lotId: lotB, status: "ACTIVE" } })).buyerPremium?.toFixed(2)).toBe("10.00");
+    const pendingLog = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-932" } } });
+    expect((pendingLog.data as { shipping?: string; summary: string }).shipping).toBe("55.00");
+    expect((pendingLog.data as { summary: string }).summary).toContain("משלוח של 55.00");
+    expect(await db.payment.count({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-932:" } } })).toBe(0);
+    // still owed for the books only: the shipping is not charged before it is paid
+    expect((await orderLedger(db, orderId)).due).toBe(dueBefore);
+
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: usd("PAID") });
+    const pay = await db.payment.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-932:" } } });
+    // 140 hammer + 35 commission + 0 tax + 55 shipping
+    expect(pay.amount.toFixed(2)).toBe("230.00");
+    expect(pay.shippingPart?.toFixed(2)).toBe("55.00");
+    expect(pay.breakdown).toMatchObject({ hammer: "140.00", premium: "35.00", tax: "0.00", shipping: "55.00", total: "230.00", billTotal: 230, billCurrency: "USD" });
+    // a bill in dollars is written in dollars (no shekel mark that would be read as shekels paid)
+    expect(pay.reference).toContain("$230");
+    expect(pay.reference).not.toContain("₪");
+    expect(shekelsOf(pay.reference)).toBeNull();
+    const paidLog = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-932" }, AND: { data: { path: ["status"], equals: "PAID" } } } });
+    expect((paidLog.data as { summary: string }).summary).toContain("140.00 פטיש + 35.00 עמלה + 0.00 מס + 55.00 משלוח");
+
+    // the shipping is a charge of its own, so it is not an overpayment, and the books are not underpaid by it
+    const lg = await orderLedger(db, orderId);
+    expect(lg.shipping).toBe("55.00");
+    expect(lg.overpaid).toBeNull();
+    // what is still owed fell by exactly the books (175): the shipping came in with its own charge
+    expect(lg.due).toBe((Number(dueBefore) - 175).toFixed(2));
+    // the accounts show it apart: collected for the delivery, not income
+    const acc = (await accountsOverview(org.admin, { catalogIds: [catalogId] })).totals;
+    expect(Number(acc.shippingCollected)).toBeGreaterThanOrEqual(55);
+
+    // the same bill told again changes nothing; a cancelled bill takes the whole payment, shipping included
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: usd("PAID") });
+    expect(await db.payment.count({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-932:" } } })).toBe(1);
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: usd("REFUNDED") });
+    const after = await orderLedger(db, orderId);
+    expect(after.shipping).toBe("0.00");
+    expect(after.paid).toBe((Number(lg.paid) - 230).toFixed(2));
+  });
+
   it("ignores what it cannot place: another sale, a lot it never sent, a shop purchase, other events", async () => {
     const before = await db.purchase.count({ where: { organizationId: org.org.id } });
     expect((await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-40", auction: { id: 12345 } }) })).status).toBe(200);

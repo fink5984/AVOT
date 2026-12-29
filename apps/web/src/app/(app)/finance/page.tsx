@@ -60,7 +60,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
               <Stat label="הכנסות" value={formatUsd(t.income)} tone="green" sub={`עמלת קונה ${formatUsd(t.buyerCommission)} · עמלת מפקיד ${formatUsd(t.consignorCommission)}`} />
               <Stat label="מגיע למפקידים" value={formatUsd(t.consignorOwed)} sub={`שולם ${formatUsd(t.consignorPaid)}`} />
               <Stat label="יתרה למפקידים" value={formatUsd(t.consignorOutstanding)} tone="warn" />
-              <Stat label="יתרה לגבייה מקונים" value={formatUsd(t.buyerOutstanding)} tone="danger" sub={`נגבו ${formatUsd(t.buyerCollected)} מתוך ${formatUsd(t.buyerCharge)}`} />
+              <Stat label="יתרה לגבייה מקונים" value={formatUsd(t.buyerOutstanding)} tone="danger" sub={`נגבו ${formatUsd(t.buyerCollected)} מתוך ${formatUsd(t.buyerCharge)}${Number(t.shippingCollected) > 0 ? ` · מזה משלוח ${formatUsd(t.shippingCollected)}` : ""}`} />
             </div>
             {t.unresolved > 0 && <p className="mb-3 rounded-md bg-warn-soft px-3 py-2 text-[12.5px] text-[#6b4105]">ל־{fmt.num(t.unresolved)} לוטים של מפקידים אין עמלה מוגדרת, ולכן עמלת המפקיד נמוכה מהאמת עד שתוגדר.</p>}
             <div className="overflow-x-auto rounded-xl border border-rule bg-paper shadow-card">
@@ -106,7 +106,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
                       <td className="num px-3 py-3 text-end">
                         {formatUsd(r.buyerCharge)}
                         <div className="text-[11.5px] text-muted">
-                          נגבו {formatUsd(r.buyerCollected)} · יתרה {formatUsd(r.buyerOutstanding)}
+                          נגבו {formatUsd(r.buyerCollected)} · יתרה {formatUsd(r.buyerOutstanding)}{Number(r.shippingCollected) > 0 ? ` · מזה משלוח ${formatUsd(r.shippingCollected)}` : ""}
                         </div>
                       </td>
                     </tr>

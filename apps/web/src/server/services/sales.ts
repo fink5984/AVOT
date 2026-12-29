@@ -43,8 +43,11 @@ export interface PurchaseCharge {
 export interface OrderLedger {
   orderId: string;
   purchases: PurchaseCharge[];
+  /** what is charged: the books (hammer, commission, tax) and the delivery paid for with a payment */
   charge: string;
   paid: string;
+  /** of what was paid, the part that is the delivery (collected for shipping, never counted against the books) */
+  shipping: string;
   /** what is still due (never negative) */
   due: string;
   overpaid: string | null;
@@ -55,10 +58,13 @@ export interface OrderLedger {
 type LedgerPurchase = { id: string; status: string; hammerPrice: Prisma.Decimal | null; buyerPremium: Prisma.Decimal | null; tax: Prisma.Decimal | null; createdAt: Date; lot?: { lotNumber: number } | null };
 
 /** Pure: money states from the active purchases and the recorded payments of one order. Payments settle purchases in lot order. */
-export function computeLedger(orderId: string, purchases: LedgerPurchase[], payments: { amount: Prisma.Decimal; status: string }[]): OrderLedger {
+export function computeLedger(orderId: string, purchases: LedgerPurchase[], payments: { amount: Prisma.Decimal; status: string; shippingPart?: Prisma.Decimal | null }[]): OrderLedger {
   const active = purchases.filter((p) => p.status === "ACTIVE").sort((a, b) => (a.lot?.lotNumber ?? 0) - (b.lot?.lotNumber ?? 0) || a.createdAt.getTime() - b.createdAt.getTime());
   const totalPaid = addMoney(...payments.filter((p) => p.status === "RECORDED").map((p) => p.amount.toFixed(2)));
-  let left = totalPaid;
+  // the delivery part of a payment pays for the delivery: it is a charge of its own, and the books are paid from the rest
+  const shipping = addMoney(...payments.filter((p) => p.status === "RECORDED").map((p) => p.shippingPart?.toFixed(2)));
+  const forBooks = cmpMoney(totalPaid, shipping) > 0 ? subMoney(totalPaid, shipping) : "0.00";
+  let left = forBooks;
   const rows: PurchaseCharge[] = active.map((p) => {
     const charge = addMoney(p.hammerPrice?.toFixed(2), p.buyerPremium?.toFixed(2), p.tax?.toFixed(2));
     const put = cmpMoney(left, charge) >= 0 ? charge : cmpMoney(left, "0.00") > 0 ? left : "0.00";
@@ -71,17 +77,18 @@ export function computeLedger(orderId: string, purchases: LedgerPurchase[], paym
       status: cmpMoney(put, "0.00") === 0 ? "UNPAID" : cmpMoney(put, charge) >= 0 ? "PAID" : "PARTIAL",
     };
   });
-  const charge = addMoney(...rows.map((r) => r.charge));
+  const books = addMoney(...rows.map((r) => r.charge));
+  const charge = addMoney(books, shipping);
   const status: FinancialStatus = !rows.length ? "NONE" : cmpMoney(totalPaid, "0.00") === 0 ? "UNPAID" : cmpMoney(totalPaid, charge) >= 0 ? "PAID" : "PARTIAL";
   const due = cmpMoney(charge, totalPaid) > 0 ? subMoney(charge, totalPaid) : "0.00";
-  return { orderId, purchases: rows, charge, paid: totalPaid, due, overpaid: cmpMoney(totalPaid, charge) > 0 && rows.length ? subMoney(totalPaid, charge) : null, incomplete: rows.some((r) => r.incomplete), status };
+  return { orderId, purchases: rows, charge, paid: totalPaid, shipping, due, overpaid: cmpMoney(totalPaid, charge) > 0 && rows.length ? subMoney(totalPaid, charge) : null, incomplete: rows.some((r) => r.incomplete), status };
 }
 
 export async function orderLedger(tx: Tx | typeof db, orderId: string | null): Promise<OrderLedger> {
   if (!orderId) return computeLedger("", [], []);
   const [purchases, payments] = await Promise.all([
     tx.purchase.findMany({ where: { orderId }, select: { id: true, status: true, hammerPrice: true, buyerPremium: true, tax: true, createdAt: true, lot: { select: { lotNumber: true } } } }),
-    tx.payment.findMany({ where: { orderId }, select: { amount: true, status: true } }),
+    tx.payment.findMany({ where: { orderId }, select: { amount: true, status: true, shippingPart: true } }),
   ]);
   return computeLedger(orderId, purchases, payments);
 }

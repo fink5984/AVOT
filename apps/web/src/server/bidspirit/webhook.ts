@@ -216,17 +216,19 @@ export interface BillMoney {
   rate: number;
   premiumUsd: number;
   taxUsd: number;
+  /** what the bill charges for delivery, in dollars (0 when it has none) */
+  shippingUsd: number;
   totalUsd: number;
   hammerSum: number;
 }
-export function billMoney(sale: { amounts?: { items?: number | null; buyersPremium?: number | null; tax?: number | null; total?: number | null } | null; items: { price?: number | null }[] }): BillMoney | null {
+export function billMoney(sale: { amounts?: { items?: number | null; buyersPremium?: number | null; tax?: number | null; shipping?: number | null; total?: number | null } | null; items: { price?: number | null }[] }): BillMoney | null {
   const a = sale.amounts;
   const hammerSum = sale.items.reduce((n, i) => n + (i.price ?? 0), 0);
   if (!a || !a.items || a.items <= 0 || hammerSum <= 0) return null;
   const rate = a.items / hammerSum;
   if (!Number.isFinite(rate) || rate < 0.5 || rate > 20) return null;
   const usd = (v: number | null | undefined) => Math.round(((v ?? 0) / rate) * 100) / 100;
-  return { rate, premiumUsd: usd(a.buyersPremium), taxUsd: usd(a.tax), totalUsd: usd(a.total ?? a.items), hammerSum };
+  return { rate, premiumUsd: usd(a.buyersPremium), taxUsd: usd(a.tax), shippingUsd: usd(a.shipping), totalUsd: usd(a.total ?? a.items), hammerSum };
 }
 /** a share of `total` (dollars) for each weight, to the cent, the last share taking what is left */
 export function splitByWeight(total: number, weights: number[]): number[] {
@@ -252,10 +254,29 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = { CARD: "כרטיס אשר�
 /** "bill 10432 · paid ₪1017.83 (about $307.5)": what the buyer actually paid, in the currency it was paid in */
 function billReference(sale: z.infer<typeof saleSchema>, money: BillMoney | null): string {
   const total = sale.amounts?.total;
-  return `חשבון ${sale.billNumber ?? sale.saleId}${total != null ? ` · שולם ₪${total}${money ? ` (כ-$${money.totalUsd})` : ""}` : ""}`;
+  // the bill's amounts are in dollars when they equal the hammer prices (rate 1); the shekel mark and the dollar equivalent are for a bill in shekels
+  const inDollars = money ? Math.abs(money.rate - 1) < 0.01 : sale.currency === "USD";
+  return `חשבון ${sale.billNumber ?? sale.saleId}${total != null ? (inDollars ? ` · שולם $${total}` : ` · שולם ₪${total}${money ? ` (כ-$${money.totalUsd})` : ""}`) : ""}`;
 }
 
-async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSchema>, results: LotResult[], customerId: string, catalogId: string, money: BillMoney | null): Promise<{ amount: string; created: boolean; corrected?: boolean } | null> {
+/** ": 140.00 פטיש + 35.00 עמלה + 0.00 מס + 55.00 משלוח" - the division of a payment in a line of the log */
+export function paymentParts(b: PaymentBreakdown | undefined): string {
+  if (!b) return "";
+  return `: ${b.hammer} פטיש + ${b.premium} עמלה + ${b.tax} מס + ${b.shipping} משלוח`;
+}
+
+/** how one payment divides, in dollars: what the books cost (hammer, commission, tax) and what the delivery cost */
+export interface PaymentBreakdown {
+  hammer: string;
+  premium: string;
+  tax: string;
+  shipping: string;
+  total: string;
+  billTotal: number | null;
+  billCurrency: string | null;
+}
+
+async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSchema>, results: LotResult[], customerId: string, catalogId: string, money: BillMoney | null): Promise<{ amount: string; created: boolean; corrected?: boolean; breakdown?: PaymentBreakdown } | null> {
   const ids = results.filter((r) => (r.outcome === "SOLD" || r.outcome === "UNCHANGED") && r.purchaseId).map((r) => r.purchaseId!);
   if (!ids.length) return null;
   const purchases = await tx.purchase.findMany({ where: { id: { in: ids }, status: "ACTIVE", orderId: { not: null } }, select: { orderId: true, hammerPrice: true, buyerPremium: true, tax: true } });
@@ -263,22 +284,31 @@ async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSc
   if (!orderId) return null;
   const externalId = `bidspirit:${sale.saleId}:${orderId}`;
   // what AVOT charges for these lots: hammer, and the commission and tax taken from the bill
-  const amount = addMoney(...purchases.filter((p) => p.orderId === orderId).map((p) => addMoney(p.hammerPrice?.toFixed(2), p.buyerPremium?.toFixed(2), p.tax?.toFixed(2))));
-  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true, reference: true, voidedById: true } });
+  const mine = purchases.filter((p) => p.orderId === orderId);
+  const hammer = addMoney(...mine.map((p) => p.hammerPrice?.toFixed(2)));
+  const premium = addMoney(...mine.map((p) => p.buyerPremium?.toFixed(2)));
+  const taxSum = addMoney(...mine.map((p) => p.tax?.toFixed(2)));
+  // the delivery the buyer paid for on this bill: part of what was paid, kept apart from the books
+  const shipping = money && money.shippingUsd > 0 ? money.shippingUsd.toFixed(2) : "0.00";
+  const amount = addMoney(hammer, premium, taxSum, shipping);
+  const breakdown: PaymentBreakdown = { hammer, premium, tax: taxSum, shipping, total: amount, billTotal: sale.amounts?.total ?? null, billCurrency: sale.currency ?? null };
+  const shippingPart = cmpMoney(shipping, "0.00") > 0 ? shipping : null;
+  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true, reference: true, voidedById: true, shippingPart: true, breakdown: true } });
   // voided by the cancel / refund of this very bill (no person did it): the bill is paid again, so the payment stands again
   if (existing && existing.status === "VOIDED" && existing.source === "IMPORT" && !existing.voidedById && cmpMoney(amount, "0.00") > 0) {
-    await tx.payment.update({ where: { id: existing.id }, data: { status: "RECORDED", amount, reference: billReference(sale, money), voidedAt: null, voidReason: null } });
+    await tx.payment.update({ where: { id: existing.id }, data: { status: "RECORDED", amount, reference: billReference(sale, money), shippingPart, breakdown: asJson(breakdown), voidedAt: null, voidReason: null } });
     await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: existing.id, amount, source: "bidspirit", saleId: sale.saleId, restored: true }) } });
-    return { amount, created: true };
+    return { amount, created: true, breakdown };
   }
   if (existing) {
     // written by this import before the commission and tax were known: brought up to the charge now (never a payment a person wrote or voided)
     const ref = billReference(sale, money);
-    const lacksShekels = !!sale.amounts?.total && !(existing.reference ?? "").includes("₪");
-    if (existing.source === "IMPORT" && existing.status === "RECORDED" && cmpMoney(amount, "0.00") > 0 && (cmpMoney(existing.amount.toFixed(2), amount) !== 0 || lacksShekels)) {
+    const lacksShekels = !!sale.amounts?.total && !/[₪$]\d/.test(existing.reference ?? "");
+    const shippingChanged = cmpMoney(existing.shippingPart?.toFixed(2) ?? "0.00", shipping) !== 0;
+    if (existing.source === "IMPORT" && existing.status === "RECORDED" && cmpMoney(amount, "0.00") > 0 && (cmpMoney(existing.amount.toFixed(2), amount) !== 0 || lacksShekels || shippingChanged || existing.breakdown === null)) {
       const changed = cmpMoney(existing.amount.toFixed(2), amount) !== 0;
-      await tx.payment.update({ where: { id: existing.id }, data: { amount, reference: ref } });
-      return changed ? { amount, created: false, corrected: true } : { amount: "", created: false };
+      await tx.payment.update({ where: { id: existing.id }, data: { amount, reference: ref, shippingPart, breakdown: asJson(breakdown) } });
+      return changed ? { amount, created: false, corrected: true, breakdown } : { amount: "", created: false };
     }
     return { amount: "", created: false };
   }
@@ -286,9 +316,9 @@ async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSc
   const at = sale.statusTime ? new Date(sale.statusTime) : null;
   const method = (sale.paymentMethod && PAYMENT_METHOD_LABEL[sale.paymentMethod]) || (sale.paymentMethod ? `ביטספיריט - ${sale.paymentMethod}` : "ביטספיריט");
   // the bill's own total (shekels) stays visible in the reference; anything above AVOT's charge (shipping, a card fee) is not part of the order
-  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: billReference(sale, money), source: "IMPORT", externalId } });
-  await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: pay.id, amount, method, source: "bidspirit", saleId: sale.saleId, billTotalIls: sale.amounts?.total ?? null }) } });
-  return { amount, created: true };
+  const pay = await tx.payment.create({ data: { organizationId: orgId, orderId, amount, paidAt: at && !Number.isNaN(at.getTime()) ? at : new Date(), method, reference: billReference(sale, money), source: "IMPORT", externalId, shippingPart, breakdown: asJson(breakdown) } });
+  await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: pay.id, amount, method, source: "bidspirit", saleId: sale.saleId, billTotalIls: sale.amounts?.total ?? null, breakdown }) } });
+  return { amount, created: true, breakdown };
 }
 
 async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null): Promise<{ openedBuyer: boolean }> {
@@ -340,7 +370,7 @@ async function applySale(orgId: string, environment: string, connectionId: strin
         customerId = c.id;
         created = true;
       } else {
-        return { customerId: null as string | null, created: false, results: [] as LotResult[], ambiguous: true, payment: null as { amount: string; created: boolean; corrected?: boolean } | null, filled: 0 };
+        return { customerId: null as string | null, created: false, results: [] as LotResult[], ambiguous: true, payment: null as { amount: string; created: boolean; corrected?: boolean; breakdown?: PaymentBreakdown } | null, filled: 0, shippingUsd: 0 };
       }
       await attachIdentities(tx, orgId, customerId, { system: "bidspirit", buyerId });
 
@@ -394,7 +424,7 @@ async function applySale(orgId: string, environment: string, connectionId: strin
         }
       }
       const payment = sale.status === "PAID" ? await recordBillPaid(tx, orgId, sale, results, customerId, link.catalogId, money) : null;
-      return { customerId, created, results, ambiguous: false, payment, filled };
+      return { customerId, created, results, ambiguous: false, payment, filled, shippingUsd: money?.shippingUsd ?? 0 };
     },
     { timeout: 30_000, maxWait: 10_000 },
   );
@@ -406,10 +436,11 @@ async function applySale(orgId: string, environment: string, connectionId: strin
   // a bill that went back to unpaid after being paid: the payment already written stays until a person decides
   const reverted = previousStatus === "PAID" && sale.status === "PENDING_PAYMENT";
   await note(link.catalogId, out.customerId, {
-    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}` : ""}${returned.filter((r) => r.cancelled).length ? ` · בוטלה הרכישה של ${returned.filter((r) => r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")} (הוחזר ללא נמכר, החשבון הקודם בוטל והחדש בלעדיו)` : ""}${returned.filter((r) => !r.cancelled).length ? ` · לא ניתן היה לבטל את הרכישה של ${returned.filter((r) => !r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")}: יש לטפל ידנית` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
+    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount}${paymentParts(out.payment.breakdown)})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}${paymentParts(out.payment.breakdown)}` : ""}${!out.payment && out.shippingUsd > 0 ? ` · בחשבון משלוח של ${out.shippingUsd.toFixed(2)} (יירשם בתשלום)` : ""}${returned.filter((r) => r.cancelled).length ? ` · בוטלה הרכישה של ${returned.filter((r) => r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")} (הוחזר ללא נמכר, החשבון הקודם בוטל והחדש בלעדיו)` : ""}${returned.filter((r) => !r.cancelled).length ? ` · לא ניתן היה לבטל את הרכישה של ${returned.filter((r) => !r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")}: יש לטפל ידנית` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
     needsAttention: needsAttention || reverted || returned.some((r) => !r.cancelled),
     ...(returned.length ? { returned } : {}),
-    payment: out.payment?.created ? { amount: out.payment.amount } : undefined,
+    payment: out.payment?.created ? { amount: out.payment.amount, breakdown: out.payment.breakdown } : undefined,
+    ...(out.shippingUsd > 0 ? { shipping: out.shippingUsd.toFixed(2) } : {}),
     newCustomer: out.created,
     lots: out.results,
   });
