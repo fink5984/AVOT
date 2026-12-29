@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Camera, FlaskConical, MonitorSmartphone, RefreshCw, Smartphone } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
@@ -40,11 +40,15 @@ export function CameraPicker({
   const [agent, setAgent] = useState<AgentHello | null | undefined>(undefined);
   const [stations, setStations] = useState<StationDto[]>([]);
   const [camError, setCamError] = useState<string | null>(null);
+  /** the list of stations could not be read from the server (a slow moment): not the same as "not paired" */
+  const [stationsFailed, setStationsFailed] = useState(false);
+  const autoScans = useRef(0);
 
   const scan = useCallback(async () => {
     setWebcams(null);
     setAgent(undefined);
     setCamError(null);
+    setStationsFailed(false);
     const [cams, hello, st] = await Promise.all([
       listWebcams().catch((e) => {
         setCamError(String(e?.message ?? e));
@@ -52,9 +56,15 @@ export function CameraPicker({
       }),
       probeAgent(agentUrl),
       fetch("/api/devices", { credentials: "same-origin" })
-        .then((r) => (r.ok ? r.json() : { devices: [] }))
+        .then((r) => {
+          if (!r.ok) throw new Error(String(r.status));
+          return r.json();
+        })
         .then((d: { devices: StationDto[] }) => d.devices)
-        .catch(() => []),
+        .catch(() => {
+          setStationsFailed(true);
+          return [] as StationDto[];
+        }),
     ]);
     setWebcams(cams);
     setAgent(hello);
@@ -62,8 +72,22 @@ export function CameraPicker({
   }, [agentUrl]);
 
   useEffect(() => {
-    if (open) void scan();
+    if (open) {
+      autoScans.current = 0;
+      void scan();
+    }
   }, [open, scan]);
+
+  // the agent not found yet, or found with the camera not connected yet (just switched on): look again by itself for a while
+  const waiting = agent === null || (!!agent && !agent.camera.connected) || stationsFailed;
+  useEffect(() => {
+    if (!open || agent === undefined || !waiting || autoScans.current >= 6) return;
+    const id = setTimeout(() => {
+      autoScans.current += 1;
+      void scan();
+    }, 4000);
+    return () => clearTimeout(id);
+  }, [open, agent, waiting, scan]);
 
   const station = agent?.deviceId ? stations.find((s) => s.id === agent.deviceId) : undefined;
 
@@ -98,6 +122,16 @@ export function CameraPicker({
               <Link href="/settings/stations#install" className="text-accent-2 underline underline-offset-2">
                 הוראות התקנה וצימוד
               </Link>
+              <ul className="mt-2 list-disc space-y-0.5 ps-5 text-[12px]" data-testid="agent-not-found-hints">
+                <li>שהתוכנה פתוחה (סמל ליד השעון) ופועלת</li>
+                <li>שהאתר נפתח מאותה כתובת שבה העמדה צומדה (לא קישור ישן, לא עם או בלי www)</li>
+                <li>שהדפדפן לא חוסם גישה לרשת המקומית: הסמל ליד הכתובת ← הגדרות אתר ← גישה לרשת המקומית</li>
+              </ul>
+              {autoScans.current < 6 && <div className="mt-1.5 text-[12px]">סורק שוב אוטומטית…</div>}
+            </div>
+          ) : stationsFailed ? (
+            <div className="rounded-lg bg-warn-soft px-3.5 py-3 text-[13px] text-warn" data-testid="stations-failed">
+              Capture Agent {agent.version} פועל, אבל לא הצלחתי לקרוא מהשרת את רשימת העמדות (רגע איטי בשרת). סורק שוב…
             </div>
           ) : !agent.paired || !station ? (
             <div className="rounded-lg bg-warn-soft px-3.5 py-3 text-[13px] text-warn">

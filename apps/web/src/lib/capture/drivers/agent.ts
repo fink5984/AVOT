@@ -16,19 +16,36 @@ export interface AgentHello {
   camera: { kind: "CANON" | "DIGICAM" | "SIMULATOR" | "NONE"; model: string | null; connected: boolean };
 }
 
-/** Probes the local Capture Agent. Returns null when it is not installed/running. */
-export async function probeAgent(baseUrl = DEFAULT_AGENT_URL): Promise<AgentHello | null> {
+/**
+ * One look at the local Capture Agent. A busy agent (right after a shot, while files move) can answer later than a
+ * second, and a single missed answer used to read as "no agent": so a look waits longer and is repeated.
+ * The browser cannot tell "not running" from "refused (another address)" or "blocked (local network access)": all
+ * of them are a failed request, so the screen lists them together.
+ */
+async function lookOnce(baseUrl: string, timeoutMs: number): Promise<AgentHello | null> {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const ctrl = new AbortController();
-    const id = setTimeout(() => ctrl.abort(), 1200);
     const res = await fetch(`${baseUrl}/v1/hello`, { signal: ctrl.signal, mode: "cors", cache: "no-store" });
-    clearTimeout(id);
     if (!res.ok) return null;
     const data = (await res.json()) as AgentHello;
     return data.product === "avot-capture-agent" ? data : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(id);
   }
+}
+
+/** Probes the local Capture Agent. Returns null when it is not installed/running (after `attempts` looks). */
+export async function probeAgent(baseUrl = DEFAULT_AGENT_URL, opts: { attempts?: number; timeoutMs?: number; gapMs?: number } = {}): Promise<AgentHello | null> {
+  const { attempts = 3, timeoutMs = 2500, gapMs = 400 } = opts;
+  for (let i = 0; i < attempts; i++) {
+    const hello = await lookOnce(baseUrl, timeoutMs);
+    if (hello) return hello;
+    if (i < attempts - 1) await new Promise((r) => setTimeout(r, gapMs));
+  }
+  return null;
 }
 
 interface AgentStatus {
