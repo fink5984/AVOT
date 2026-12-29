@@ -190,6 +190,17 @@ async function processDelivery(connection: NonNullable<Awaited<ReturnType<typeof
     if (auctionId !== undefined && auctionId !== null) requestBillsCheck(connection.organizationId, houseId, String(auctionId));
     return ok("סיום יום מכירה: נקבעה בדיקת חשבונות");
   }
+  if (type === "ITEMS_UPDATED") {
+    // a lot sold after the sale (a direct purchase) comes with its price but not its buyer: the buyer is read from the catalog, and the lot is recorded without waiting for a bill
+    const sold = soldItemsOfUpdate(parsed);
+    const auctionId = (parsed as { auctionId?: string | number }).auctionId;
+    if (sold.length && auctionId !== undefined && auctionId !== null) {
+      const { requestDirectSaleLook } = await import("./direct-sales");
+      requestDirectSaleLook(connection.organizationId, houseId, String(auctionId), sold);
+      return ok(`קנייה ישירה על ${sold.map((i) => `לוט ${i.lotNumber ?? "?"}`).join(", ")}: נקבעה בדיקת הקונה`);
+    }
+    return ok(`סוג ${type}: אושר ולא טופל`);
+  }
   if ((type !== "SALE_CREATED" && type !== "SALE_STATUS_CHANGED") || !parsed.sale) return ok(`סוג ${type}: אושר ולא טופל`);
 
   // the same delivery arrives again after a failed answer: it is settled once
@@ -321,7 +332,7 @@ async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSc
   return { amount, created: true, breakdown };
 }
 
-async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null): Promise<{ openedBuyer: boolean }> {
+async function applySale(orgId: string, environment: string, connectionId: string, deliveryId: string | null, event: string, sale: z.infer<typeof saleSchema>, previousStatus: string | null, opts: { direct?: boolean } = {}): Promise<{ openedBuyer: boolean }> {
   const base = { deliveryId, event, saleId: sale.saleId, status: sale.status, previousStatus, billNumber: sale.billNumber ?? null, buyerRef: sale.buyerRef ?? null,
     // the currency written on the bill is only kept in the log: Bidspirit labels this house's bills ILS while the prices are the dollar prices of the sale, so it is not a reason to refuse
     billCurrency: sale.currency ?? null };
@@ -429,22 +440,24 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     { timeout: 30_000, maxWait: 10_000 },
   );
 
-  const returned = out.ambiguous || !out.customerId ? [] : await dropLotsLeftOutOfNewBill(orgId, link.catalogId, out.customerId, sale.saleId, out.results.map((r) => r.lotId).filter((x): x is string => !!x));
+  // a direct purchase has no bill to replace: nothing is dropped and no earlier bill is settled by it
+  const returned = out.ambiguous || !out.customerId || opts.direct ? [] : await dropLotsLeftOutOfNewBill(orgId, link.catalogId, out.customerId, sale.saleId, out.results.map((r) => r.lotId).filter((x): x is string => !!x));
   if (out.ambiguous) return noted(await note(link.catalogId, null, { summary: "לא ברור מי הלקוח (כמה לקוחות עם אותו מזהה). לא נקלט", needsAttention: true }));
   const count = (o: Outcome) => out.results.filter((r) => r.outcome === o).length;
   const needsAttention = out.results.some((r) => r.outcome === "CONFLICT" || r.outcome === "NO_LOT" || r.outcome === "NO_PRICE");
   // a bill that went back to unpaid after being paid: the payment already written stays until a person decides
   const reverted = previousStatus === "PAID" && sale.status === "PENDING_PAYMENT";
   await note(link.catalogId, out.customerId, {
-    summary: `${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount}${paymentParts(out.payment.breakdown)})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}${paymentParts(out.payment.breakdown)}` : ""}${!out.payment && out.shippingUsd > 0 ? ` · בחשבון משלוח של ${out.shippingUsd.toFixed(2)} (יירשם בתשלום)` : ""}${returned.filter((r) => r.cancelled).length ? ` · בוטלה הרכישה של ${returned.filter((r) => r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")} (הוחזר ללא נמכר, החשבון הקודם בוטל והחדש בלעדיו)` : ""}${returned.filter((r) => !r.cancelled).length ? ` · לא ניתן היה לבטל את הרכישה של ${returned.filter((r) => !r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")}: יש לטפל ידנית` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
+    summary: `${opts.direct ? "קנייה ישירה (עוד אין חשבון, העמלה והמס יתמלאו כשיגיע): " : ""}${count("SOLD")} נרשמו כנמכרו${count("UNCHANGED") ? `, ${count("UNCHANGED")} כבר היו רשומים` : ""}${needsAttention ? `, ${out.results.length - count("SOLD") - count("UNCHANGED")} דורשים טיפול` : ""}${out.created ? " · נפתח לקוח חדש" : ""}${out.filled ? ` · עודכנו עמלה ומס ב-${out.filled} לוטים` : ""}${out.payment?.created ? ` · נרשם תשלום (${out.payment.amount}${paymentParts(out.payment.breakdown)})` : ""}${out.payment?.corrected ? ` · התשלום עודכן ל-${out.payment.amount}${paymentParts(out.payment.breakdown)}` : ""}${!out.payment && out.shippingUsd > 0 ? ` · בחשבון משלוח של ${out.shippingUsd.toFixed(2)} (יירשם בתשלום)` : ""}${returned.filter((r) => r.cancelled).length ? ` · בוטלה הרכישה של ${returned.filter((r) => r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")} (הוחזר ללא נמכר, החשבון הקודם בוטל והחדש בלעדיו)` : ""}${returned.filter((r) => !r.cancelled).length ? ` · לא ניתן היה לבטל את הרכישה של ${returned.filter((r) => !r.cancelled).map((r) => `לוט ${r.lotNumber ?? "?"}`).join(", ")}: יש לטפל ידנית` : ""}${reverted ? " · החשבון חזר למצב ממתין לתשלום. התשלום שנרשם לא בוטל - יש לטפל ידנית" : ""}`,
     needsAttention: needsAttention || reverted || returned.some((r) => !r.cancelled),
     ...(returned.length ? { returned } : {}),
     payment: out.payment?.created ? { amount: out.payment.amount, breakdown: out.payment.breakdown } : undefined,
     ...(out.shippingUsd > 0 ? { shipping: out.shippingUsd.toFixed(2) } : {}),
+    ...(opts.direct ? { direct: true } : {}),
     newCustomer: out.created,
     lots: out.results,
   });
-  await settleReplacedBills(orgId, link.catalogId, sale.saleId, out.results.flatMap((r) => (r.lotId && (r.outcome === "SOLD" || r.outcome === "UNCHANGED") ? [r.lotId] : [])));
+  if (!opts.direct) await settleReplacedBills(orgId, link.catalogId, sale.saleId, out.results.flatMap((r) => (r.lotId && (r.outcome === "SOLD" || r.outcome === "UNCHANGED") ? [r.lotId] : [])));
   return { openedBuyer: out.created };
 }
 
@@ -557,6 +570,63 @@ async function dropLotsLeftOutOfNewBill(orgId: string, catalogId: string, custom
     }
   }
   return out;
+}
+
+export interface DirectItem {
+  itemId: string;
+  lotNumber: string | null;
+  price: number;
+}
+
+/**
+ * The lots an "items updated" notice says were SOLD just now: an item that carries the sold price and the winning bid.
+ * (An update of an unsold item carries neither.) Each item once, whatever the number of languages it comes in.
+ */
+export function soldItemsOfUpdate(body: unknown): DirectItem[] {
+  const out = new Map<string, DirectItem>();
+  const langs = (body as { itemsByLanguage?: Record<string, unknown> } | null)?.itemsByLanguage;
+  if (!langs || typeof langs !== "object") return [];
+  for (const list of Object.values(langs)) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const e = entry as { soldBid?: { price?: unknown } | null; item?: { id?: unknown; itemIndex?: unknown; soldPrice?: unknown } } | null;
+      const item = e?.item;
+      const price = typeof item?.soldPrice === "number" ? item.soldPrice : null;
+      if (!e?.soldBid || !item || item.id === undefined || item.id === null || price === null || price <= 0) continue;
+      const id = String(item.id);
+      if (!out.has(id)) out.set(id, { itemId: id, lotNumber: item.itemIndex === undefined || item.itemIndex === null ? null : String(item.itemIndex), price });
+    }
+  }
+  return [...out.values()];
+}
+
+export interface DirectPurchaseInput extends DirectItem {
+  /** the Bidspirit user id of the buyer, as the catalog gives it */
+  buyerId: string;
+}
+
+/**
+ * Records what Bidspirit says was bought directly (a lot sold after the sale, no bill yet): each lot not yet recorded as sold
+ * becomes sold to its buyer at the sold price, as if its bill had arrived without commission and tax (those stay empty - never
+ * invented - and are filled when the bill's own notice comes). Nothing is written to Bidspirit. A lot already sold here is left as it is.
+ */
+export async function recordDirectPurchases(connection: NonNullable<Awaited<ReturnType<typeof connectionOfHouse>>>, auctionId: string, items: DirectPurchaseInput[]): Promise<{ recorded: string[]; openedBuyer: boolean }> {
+  const link = await db.externalSale.findFirst({ where: { organizationId: connection.organizationId, connectionId: connection.id, environment: environmentOf(connection), externalId: auctionId, unlinkedAt: null } });
+  if (!link || !items.length) return { recorded: [], openedBuyer: false };
+  const ext = await db.externalLot.findMany({ where: { saleId: link.id, externalId: { in: items.map((i) => i.itemId) } }, select: { externalId: true, lotId: true } });
+  const lotOf = new Map(ext.flatMap((e) => (e.externalId ? [[e.externalId, e.lotId] as [string, string]] : [])));
+  const taken = new Set((await db.purchase.findMany({ where: { lotId: { in: [...lotOf.values()] }, status: "ACTIVE" }, select: { lotId: true } })).map((p) => p.lotId));
+  const recorded: string[] = [];
+  let openedBuyer = false;
+  for (const it of items) {
+    const lotId = lotOf.get(it.itemId);
+    if (lotId && taken.has(lotId)) continue; // already sold here (its bill came first)
+    const sale: z.infer<typeof saleSchema> = { saleId: `direct-${it.itemId}`, source: "AUCTION", status: "PENDING_PAYMENT", buyerRef: `u-${it.buyerId}`, auction: { id: auctionId }, items: [{ itemId: it.itemId, lotNumber: it.lotNumber, price: it.price }] };
+    const r = await applySale(connection.organizationId, environmentOf(connection), connection.id, null, "DIRECT_PURCHASE", sale, null, { direct: true });
+    if (r.openedBuyer) openedBuyer = true;
+    recorded.push(it.itemId);
+  }
+  return { recorded, openedBuyer };
 }
 
 /** the last deliveries that concerned a sale of this house, newest first */

@@ -18,7 +18,7 @@ import { setStartingPrice } from "@/server/services/lot-pricing";
 import { connectionOfHouse, environmentOf, mockStoreOf, platformFor, saveConnection } from "@/server/bidspirit/connection";
 import { dailyDue, lastPull, pullIfNeeded, runCustomerPull, DAY_MS, RETRY_AFTER_FAILURE_MS } from "@/server/bidspirit/customer-sync";
 import { describeBuyer, groupUnrecorded } from "@/server/bidspirit/bills-check";
-import { EVENT_KIND, RAW_KIND, receiveWebhook, recentDeliveries, replayKeptDeliveries, signForTest, verifySignature } from "@/server/bidspirit/webhook";
+import { EVENT_KIND, RAW_KIND, receiveWebhook, recentDeliveries, recordDirectPurchases, replayKeptDeliveries, signForTest, soldItemsOfUpdate, verifySignature } from "@/server/bidspirit/webhook";
 import { addVerifiedPhoto, createBook, hasDb, makeOrg } from "./helpers";
 
 process.env.BIDSPIRIT_MOCK_DIR = path.resolve(__dirname, "../../.data/it-bidspirit-mock");
@@ -514,6 +514,52 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     const after = await orderLedger(db, orderId);
     expect(after.shipping).toBe("0.00");
     expect(after.paid).toBe((Number(lg.paid) - 230).toFixed(2));
+  });
+
+  it("a direct purchase (a lot sold after the sale, no bill yet): recorded as sold to its buyer at the sold price with commission and tax left empty, filled by the bill that comes later; a lot already sold here is left alone", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const connection = (await connectionOfHouse(org.house.id))!;
+    const lotD = await lotWithExternal(org, catalogId, link.id, "ספר שנקנה ישירות", "9741", "95");
+    const lotE = await lotWithExternal(org, catalogId, link.id, "ספר שכבר נמכר בחשבון", "9742", "96");
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-941", billNumber: 941, buyerRef: "u-4242", items: [{ itemId: 9742, lotNumber: "96", price: 30 }] }) });
+
+    // the notice of the purchase carries the lot and the price, never the buyer: the lot is picked out of it
+    const body = { notificationType: "ITEMS_UPDATED", auctionId: Number(AUCTION), itemIds: [9741], itemsByLanguage: { en: [{ startPrice: 50, soldBid: { price: 50, soldTime: 1 }, item: { id: 9741, itemIndex: "95", soldPrice: 50 } }], he: [{ startPrice: 50, soldBid: { price: 50, soldTime: 1 }, item: { id: 9741, itemIndex: "95", soldPrice: 50 } }] } };
+    expect(soldItemsOfUpdate(body)).toEqual([{ itemId: "9741", lotNumber: "95", price: 50 }]);
+    // an update of an unsold item has neither the price nor the winning bid
+    expect(soldItemsOfUpdate({ itemsByLanguage: { en: [{ startPrice: 50, item: { id: 9741, itemIndex: "95" } }] } })).toEqual([]);
+    const told = await deliver(org.house.id, body);
+    expect(told.status).toBe(200);
+    expect(((await db.saleEvent.findFirst({ where: { organizationId: org.org.id, kind: RAW_KIND }, orderBy: { createdAt: "desc" } }))!.data as { result: string }).result).toContain("קנייה ישירה על לוט 95");
+
+    // the buyer is read from the catalog by the look; here that read is given: lot 95 to user 4242, and lot 96 which a bill already sold
+    const r = await recordDirectPurchases(connection, AUCTION, [{ itemId: "9741", lotNumber: "95", price: 50, buyerId: "4242" }, { itemId: "9742", lotNumber: "96", price: 30, buyerId: "4242" }]);
+    expect(r.recorded).toEqual(["9741"]);
+    const p = await db.purchase.findFirstOrThrow({ where: { lotId: lotD, status: "ACTIVE" }, include: { customer: true } });
+    expect(p.hammerPrice?.toFixed(2)).toBe("50.00");
+    expect(p.buyerPremium).toBeNull();
+    expect(p.tax).toBeNull();
+    expect(p.source).toBe("IMPORT");
+    expect((await db.lot.findUniqueOrThrow({ where: { id: lotD } })).commercialStatus).toBe("SOLD");
+    expect((await db.purchase.findMany({ where: { lotId: lotE, status: "ACTIVE" } })).map((x) => x.externalTransactionId)).toEqual(["bidspirit:bill-941:9742"]);
+    // the log says it was a direct purchase, and nothing waits for a person
+    const log = await db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "direct-9741" } } });
+    expect((log.data as { direct: boolean; needsAttention: boolean; summary: string }).direct).toBe(true);
+    expect((log.data as { needsAttention: boolean }).needsAttention).toBe(false);
+    expect((log.data as { summary: string }).summary).toContain("קנייה ישירה");
+    // the order shows the charge as partial until the commission is known
+    expect((await orderLedger(db, p.orderId!)).purchases.find((x) => x.id === p.id)?.incomplete).toBe(true);
+    // looking again records nothing twice
+    expect((await recordDirectPurchases(connection, AUCTION, [{ itemId: "9741", lotNumber: "95", price: 50, buyerId: "4242" }])).recorded).toEqual([]);
+    expect(await db.purchase.count({ where: { lotId: lotD } })).toBe(1);
+
+    // the bill comes later (hammer 50, commission 12.50 at 3.31 shekels): same lot, same buyer, same price - nothing doubled, commission and tax filled in
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: sale({ saleId: "bill-942", billNumber: 942, currency: "ILS", buyerRef: "u-4242", items: [{ itemId: 9741, lotNumber: "95", price: 50 }], amounts: { items: 165.5, buyersPremium: 41.38, tax: 0, shipping: 0, total: 206.88 } }) });
+    const after = await db.purchase.findMany({ where: { lotId: lotD } });
+    expect(after).toHaveLength(1);
+    expect(after[0]!.buyerPremium?.toFixed(2)).toBe("12.50");
+    expect(after[0]!.tax?.toFixed(2)).toBe("0.00");
+    expect((await orderLedger(db, p.orderId!)).purchases.find((x) => x.id === p.id)?.incomplete).toBe(false);
   });
 
   it("ignores what it cannot place: another sale, a lot it never sent, a shop purchase, other events", async () => {
