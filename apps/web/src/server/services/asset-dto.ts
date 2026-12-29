@@ -14,6 +14,8 @@ export interface ProcessedDto {
   height: number | null;
   confidence: number | null;
   warnings: string[];
+  /** where the object was found in the frame (fractions): how much of the frame it fills */
+  bounds: { x: number; y: number; w: number; h: number } | null;
   settings: ProcessingSettings | null;
   edits: ManualEdits | null;
   /** an object photo waiting for "finish item" before it is cut */
@@ -103,7 +105,7 @@ export function toAssetDto(a: AssetRow): AssetDto {
     "VERIFIED",
   );
   const state = (a.imageState ?? "NONE") as ImageState;
-  const result = (a.processingResult ?? null) as { confidence?: number; warnings?: string[]; at?: number } | null;
+  const result = (a.processingResult ?? null) as { confidence?: number; warnings?: string[]; at?: number; bounds?: { x: number; y: number; w: number; h: number } | null } | null;
   const proc = parseProcessing(a.processing);
   // the version marker makes browsers refetch the preview when the processed image changes
   const v = `?v=${state}${result?.at ?? ""}`;
@@ -147,6 +149,7 @@ export function toAssetDto(a: AssetRow): AssetDto {
             height: a.processedHeight ?? null,
             confidence: result?.confidence ?? null,
             warnings: result?.warnings ?? [],
+            bounds: result?.bounds ?? null,
             settings: proc?.settings ?? null,
             edits: proc?.edits ?? null,
             held: !!proc?.held,
