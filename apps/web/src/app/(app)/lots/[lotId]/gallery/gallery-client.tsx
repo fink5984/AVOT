@@ -1,5 +1,6 @@
 "use client";
 
+import { isSoftPhoto } from "@/lib/capture/soft";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -684,7 +685,7 @@ function Tile({
   const toast = useToast();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: a.id, disabled: !sortable });
   const dl = downloadOptions(a);
-  const flags = [a.quality?.blurSuspect && "טשטוש?", a.quality?.overexposed && "חשיפת יתר?", a.quality?.underexposed && "כהה?", a.quality?.lowResolution && "רזולוציה נמוכה", a.quality?.duplicateOfAssetId && "כפילות", a.quality?.corrupt && "פגום"].filter(Boolean) as string[];
+  const flags = [isSoftPhoto(a) && "טשטוש?", a.quality?.overexposed && "חשיפת יתר?", a.quality?.underexposed && "כהה?", a.quality?.lowResolution && "רזולוציה נמוכה", a.quality?.duplicateOfAssetId && "כפילות", a.quality?.corrupt && "פגום"].filter(Boolean) as string[];
 
   return (
     <li

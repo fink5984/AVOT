@@ -1,5 +1,6 @@
 "use client";
 
+import { isSoftPhoto } from "@/lib/capture/soft";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Download, Maximize, Minus, Plus, X } from "lucide-react";
 import { PROCESSED_NOT_READY, startDownload, type DownloadOptions } from "@/lib/asset-versions";
@@ -308,13 +309,13 @@ export function assetViewerDetails(a: {
   uploadStatus: keyof typeof t.serverUpload;
   files: { role: string; extension: string; sizeBytes: number; sha256: string }[];
   notes: string | null;
-  quality: { lowResolution?: boolean; overexposed?: boolean; underexposed?: boolean; blurSuspect?: boolean; corrupt?: boolean; duplicateOfAssetId?: string } | null;
+  quality: { lowResolution?: boolean; overexposed?: boolean; underexposed?: boolean; blurSuspect?: boolean; corrupt?: boolean; duplicateOfAssetId?: string; metrics?: { sharpness?: number } } | null;
 }) {
   const warnings: string[] = [];
   const q = a.quality;
   if (q?.corrupt) warnings.push("לא ניתן היה לפענח את הקובץ — ייתכן שהוא פגום");
   if (q?.lowResolution) warnings.push("רזולוציה נמוכה מהמומלץ");
-  if (q?.blurSuspect) warnings.push("חשד לטשטוש — בדקו ב-1:1");
+  if (isSoftPhoto({ quality: q })) warnings.push("חשד לטשטוש — בדקו ב-1:1");
   if (q?.overexposed) warnings.push("אזורים בהירים שרופים");
   if (q?.underexposed) warnings.push("התמונה כהה מאוד");
   if (q?.duplicateOfAssetId) warnings.push("קובץ זהה כבר קיים במערכת (כפילות)");

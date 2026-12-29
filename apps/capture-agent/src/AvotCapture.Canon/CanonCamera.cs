@@ -32,6 +32,8 @@ public sealed class CanonCamera : ICameraDevice
     private volatile bool _liveView;
     private volatile byte[]? _frame;
     private bool _afOnShutter;
+    /// <summary>The lens has not been focused since the camera was connected / live view started: the first shot focuses first. After a power-up the lens is wherever it was, and a shutter without autofocus shoots exactly that.</summary>
+    private bool _needFocus = true;
     private uint _evfZoom = Eds.EvfZoom_Fit;
     private readonly Dictionary<uint, uint> _props = [];
 
@@ -149,6 +151,7 @@ public sealed class CanonCamera : ICameraDevice
         Check(Eds.EdsSetCameraStateEventHandler(_camera, Eds.StateEvent_All, _onState, IntPtr.Zero), "SetCameraStateEventHandler");
         Check(Eds.EdsOpenSession(_camera), "OpenSession");
         _sessionOpen = true;
+        _needFocus = true;
 
         // transfer every image straight to this PC
         var saveTo = Eds.SaveTo_Host;
@@ -281,6 +284,11 @@ public sealed class CanonCamera : ICameraDevice
     public Task TriggerShutterAsync(CancellationToken ct) => Run(() =>
     {
         if (!_sessionOpen) throw new CameraException("המצלמה אינה מחוברת");
+        // the first shot after connecting focuses once, even when "autofocus on every shot" is off (a failed focus never blocks the shot)
+        if (_needFocus && !_afOnShutter)
+        {
+            try { FocusOnce(); } catch (CameraException) { /* shoot anyway: the web screen warns when the photos come out soft */ }
+        }
         var press = _afOnShutter ? Eds.ShutterButton_Completely : Eds.ShutterButton_Completely_NonAF;
         uint err = 0;
         for (var attempt = 0; attempt < 5; attempt++)
@@ -327,6 +335,12 @@ public sealed class CanonCamera : ICameraDevice
     public Task AutofocusAsync(CancellationToken ct) => Run(() =>
     {
         if (!_sessionOpen) throw new CameraException("המצלמה אינה מחוברת");
+        FocusOnce();
+    });
+
+    /// <summary>One autofocus (live view: the EVF AF; otherwise a half press). Must run on the camera thread.</summary>
+    private void FocusOnce()
+    {
         if (_liveView)
         {
             Check(Eds.EdsSendCommand(_camera, Eds.CameraCommand_DoEvfAf, Eds.EvfAf_ON), "DoEvfAf");
@@ -339,7 +353,8 @@ public sealed class CanonCamera : ICameraDevice
             Thread.Sleep(600);
             Eds.EdsSendCommand(_camera, Eds.CameraCommand_PressShutterButton, Eds.ShutterButton_OFF);
         }
-    });
+        _needFocus = false;
+    }
 
     public byte[]? LatestLiveViewFrame => _liveView ? _frame : null;
 
@@ -348,6 +363,7 @@ public sealed class CanonCamera : ICameraDevice
         if (!_sessionOpen) return;
         SetEvfOutput(enable: true);
         _liveView = true;
+        _needFocus = true;
         RefreshDescriptors();
     });
 

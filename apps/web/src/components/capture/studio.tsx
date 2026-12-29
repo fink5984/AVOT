@@ -40,6 +40,7 @@ import { outbox, sha256Hex, storageHealth, type OutboxEntry, type StorageHealth 
 import { uploader } from "@/lib/capture/uploader";
 import { DEFAULT_PREFS, isTypingTarget, keyLabel, mergePrefs, playShutter, savePrefs, type CapturePrefs } from "@/lib/capture/prefs";
 import { useCaptureProfile } from "@/lib/capture/profile";
+import { isSoftPhoto, softWarning } from "@/lib/capture/soft";
 import type { CameraControl, CameraDriver, CameraInfo, CaptureContext, ConnectionState } from "@/lib/capture/drivers/types";
 import { WebcamDriver } from "@/lib/capture/drivers/webcam";
 import { SimulatorDriver } from "@/lib/capture/drivers/simulator";
@@ -352,6 +353,10 @@ export function CaptureStudio({
           setTimeout(resetZoom, 1200);
         }
         setPrefs({ lastCamera: { kind: c.kind, id: c.id, label: c.label } });
+        // a camera just switched on is out of focus until something focuses it: do it once the live view is up
+        if ((c.kind === "CANON" || c.kind === "DIGICAM") && driver.info().canAutofocus) {
+          setTimeout(() => driverRef.current === driver && void driver.autofocus?.().catch(() => undefined), 1500);
+        }
         const cur = ctxRef.current;
         await driver.setActiveContext?.({
           lotId: cur.lot.id,
@@ -608,6 +613,7 @@ export function CaptureStudio({
         src: a.thumbUrl,
         rotation: a.rotation,
         isPrimary: a.isPrimary,
+        soft: isSoftPhoto(a),
         processing: a.processed && a.processed.state !== "NONE" ? { state: a.processed.state, warnings: a.processed.warnings.map(warningLabel) } : null,
         createdAt: new Date(a.capturedAt).getTime(),
       });
@@ -648,6 +654,19 @@ export function CaptureStudio({
   const stripItems = prefs.filmstripScope === "all" ? allItems : allItems.filter((i) => i.category === category);
   const pendingHere = allItems.filter((i) => i.stage !== "VERIFIED" && i.stage !== "FAILED").length;
   const processingCount = ctx.assets.filter((a) => a.processed?.state === "QUEUED" || a.processed?.state === "PREVIEW_READY").length;
+
+  // is the camera out of focus? The server measures every photo's sharpness a few seconds after the upload; the newest
+  // photos of this book are looked at, and the screen says so while there is still time to focus and shoot again
+  const focusCheck = useMemo(() => {
+    const newest = [...ctx.assets].filter((a) => a.uploadStatus === "VERIFIED").sort((a, b) => +new Date(b.capturedAt) - +new Date(a.capturedAt));
+    return softWarning(newest);
+  }, [ctx.assets]);
+  const unmeasured = ctx.assets.filter((a) => a.uploadStatus === "VERIFIED" && !a.quality && Date.now() - +new Date(a.capturedAt) < 120_000).length;
+  useEffect(() => {
+    if (unmeasured === 0) return;
+    const id = setInterval(refreshAssets, 2500);
+    return () => clearInterval(id);
+  }, [unmeasured, refreshAssets]);
 
   // the full-resolution pass finishes in the background — pick up the final image without a reload
   useEffect(() => {
@@ -1225,6 +1244,16 @@ export function CaptureStudio({
               {!calibrating && ready && liveStatus?.degraded && processing.liveMode !== "full" && (
                 <div className="rounded-full bg-black/60 px-3 py-1 text-[12px] text-studio-muted ring-1 ring-white/10">העיבוד החי איטי במחשב זה — מוצגת מסגרת חיתוך בלבד. העיבוד המלא מתבצע אחרי הצילום.</div>
               )}
+              {focusCheck.warn && (
+                <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-[#7a2a1f]/95 px-3.5 py-1.5 text-[13px] font-medium text-[#ffe1db] ring-1 ring-white/15" data-testid="soft-warning">
+                  התמונות האחרונות לא חדות — מקדו (נגיעה במסך המצלמה או הכפתור ״מיקוד״) וצלמו אותן מחדש
+                  {info?.canAutofocus && (
+                    <button type="button" className="rounded-full bg-black/25 px-2.5 py-0.5 text-[12px] hover:bg-black/40" onClick={() => driverRef.current?.autofocus?.().catch((e) => toast.error(errorMessage(e)))}>
+                      מיקוד עכשיו
+                    </button>
+                  )}
+                </div>
+              )}
               {!calibrating && ready && processing.liveMode !== "full" && lowConfidence && (
                 <div className="rounded-full bg-[#4a3a1a]/90 px-3 py-1 text-[12px] text-[#f2d79e] ring-1 ring-white/10" data-testid="live-low-confidence">
                   זיהוי הספר לא בטוח{liveStatus?.warnings.length ? ` — ${liveStatus.warnings.map(warningLabel).join(", ")}` : ""}. השאירו שוליים ירוקים סביב הספר שלא ייגע בקצוות, או התאימו הארה/רגישות — אחרת הצילום יסומן ״לבדיקה״.
@@ -1238,6 +1267,18 @@ export function CaptureStudio({
                 <div className="pointer-events-auto rounded-full bg-black/60 px-3.5 py-1.5 text-[13.5px] font-medium ring-1 ring-white/10 backdrop-blur-md">
                   {t.category[category]} · <span className="num">{counts[category]}</span>
                 </div>
+                {info?.canAutofocus && (
+                  <button
+                    type="button"
+                    className="pointer-events-auto ms-2 flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1.5 text-[13px] font-medium ring-1 ring-white/10 backdrop-blur-md hover:bg-black/80"
+                    onClick={() => driverRef.current?.autofocus?.().catch((e) => toast.error(errorMessage(e)))}
+                    title="מיקוד אוטומטי של המצלמה"
+                    data-testid="focus-now"
+                  >
+                    <Focus className="size-3.5" />
+                    מיקוד
+                  </button>
+                )}
               </div>
               <button
                 type="button"

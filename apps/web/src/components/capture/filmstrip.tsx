@@ -16,6 +16,8 @@ export interface StripItem {
   src: string | null;
   rotation: number;
   isPrimary: boolean;
+  /** the sharpness measured on the server says the photo is out of focus */
+  soft?: boolean;
   error?: string | null;
   /** green-screen processing of this photo (null = not processed) */
   processing?: { state: "QUEUED" | "PREVIEW_READY" | "DONE" | "NEEDS_REVIEW" | "FAILED"; warnings: string[] } | null;
@@ -120,6 +122,12 @@ export function Filmstrip({
             <div className="flex h-7 shrink-0 items-center gap-1 px-2 text-[11.5px]">
               <span className="num font-semibold text-studio-text">{it.seq ?? "—"}</span>
               {showCategory && <span className="truncate text-studio-muted">{t.categoryShort[it.category]}</span>}
+              {it.soft && it.stage === "VERIFIED" && (
+                <span className="flex items-center gap-1 rounded-full bg-[#4a1d1a] px-1.5 py-0.5 text-[10.5px] text-[#f6c3bb]" title="התמונה נראית לא חדה (מדד החדות נמוך) — בדקו בהגדלה וצלמו מחדש" data-testid="soft-chip">
+                  <AlertTriangle className="size-2.5" />
+                  לא חד
+                </span>
+              )}
               {it.processing && it.stage === "VERIFIED" && <ProcessingChip state={it.processing.state} warnings={it.processing.warnings} />}
               <span
                 className={cn("ms-auto flex items-center gap-1 rounded-full px-1.5 py-0.5", STAGE_TONE[it.stage])}
