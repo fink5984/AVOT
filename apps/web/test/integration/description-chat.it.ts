@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { storage } from "@/server/storage";
 import { setWebSearchOverride } from "../../src/server/ai/research-providers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/server/db";
@@ -124,6 +127,44 @@ describe.skipIf(!hasDb)("description chat (real database, fake provider)", () =>
     expect(chat.turns).toHaveLength(3);
     expect(chat.turns.at(-1)!.closed?.how).toBe("discarded");
     expect((await item(id)).catalogDescription).toBe(OLD);
+  });
+
+  it("sends the photos of the book with every message, and says so when there are none", async () => {
+    const id = await book();
+    // the stand-in photo of the helper has no file behind it: nothing can be sent, and the model is told
+    fake.answers = [answer("x", { changed: false })];
+    await sendChatMessage(ctx.admin, id, { message: "מה כתוב בחתימה?" });
+    expect(fake.requests[0]!.images).toHaveLength(0);
+    expect(fake.requests[0]!.userText).toContain("לא צורפו תמונות");
+
+    const key = `orgs/${ctx.org.id}/it-chat/${id}/1.jpg`;
+    const jpg = await sharp({ create: { width: 1200, height: 900, channels: 3, background: { r: 200, g: 180, b: 150 } } }).jpeg().toBuffer();
+    await storage().putBuffer(key, jpg, "image/jpeg");
+    await db.photoAsset.create({
+      data: {
+        organizationId: ctx.org.id,
+        inventoryItemId: id,
+        category: "TITLE_PAGE",
+        captureId: randomUUID(),
+        source: "SIMULATOR",
+        sequence: 90,
+        sortOrder: 90,
+        capturedAt: new Date(),
+        files: { create: [{ role: "PRIMARY", originalFilename: "a.jpg", mimeType: "image/jpeg", extension: "jpg", sizeBytes: jpg.length, sha256: "0".repeat(64), storageKey: key, uploadStatus: "VERIFIED" }] },
+      },
+    });
+    fake.requests = [];
+    fake.answers = [answer("x", { changed: false })];
+    const chat = await sendChatMessage(ctx.admin, id, { message: "מה כתוב בחתימה?" });
+    const req = fake.requests[0]!;
+    expect(req.images.length).toBeGreaterThan(0);
+    expect(req.images[0]!.data.length).toBeGreaterThan(100);
+    expect(req.userText).toContain("# תמונות הספר (מצורפות להודעה");
+    expect(req.userText).toContain(req.images[0]!.id);
+    expect(req.instructions).not.toContain("אין לך את התמונות");
+    const run = await db.inventoryAnalysis.findFirstOrThrow({ where: { inventoryItemId: id, kind: "catalog_chat", status: "COMPLETED" }, orderBy: { createdAt: "desc" } });
+    expect(run.imageCount).toBe(1);
+    expect(chat.turns.at(-1)!.error).toBeNull();
   });
 
   it("searches the web when the editor asks, writes from the findings and keeps the sources", async () => {

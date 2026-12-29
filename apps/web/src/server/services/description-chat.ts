@@ -19,7 +19,9 @@ import { CODE_RULES } from "../ai/catalog-prompt";
 import { HEBREW_ONLY, redactPersonal } from "../ai/prompt-builder";
 import { InvalidAnswerError } from "../ai/schema";
 import { providerForRun } from "../ai/providers";
-import { budgetsFor, capabilitiesFor } from "../ai/capabilities";
+import { budgetsFor, capabilitiesFor, imageTokens } from "../ai/capabilities";
+import { batchImages, prepareImages } from "../ai/images";
+import { estimateTokens } from "../ai/style-examples";
 import { ProviderError, type ProviderRequest } from "../ai/providers/types";
 import { addBoldPhrases, carryFormat, ITEM_FORMAT_FIELDS, readTextFormat } from "@/lib/rich-text";
 import { AiRunFailed, omitPrice, REWRITE_KIND, RunContext } from "./ai-analysis";
@@ -39,7 +41,7 @@ import { assertBookCatalogEditable } from "./catalog-ownership";
  */
 
 export const CHAT_KIND = "catalog_chat";
-const PROMPT_VERSION = "chat-4";
+const PROMPT_VERSION = "chat-5";
 /** subjects one message may look up, and the web searches asked for all of them together (each one is billed) */
 const MAX_TOPICS = 3;
 const MAX_SEARCHES = 5;
@@ -95,7 +97,10 @@ const CHAT_PROMPT = `אתה עורך קטלוגים בכיר בבית מכירו
 
 # אמינות
 - עובדות מגיעות רק מהנוסח הנוכחי, מפרטי הספר, מדברי העורך ומממצאי חיפוש ברשת כשניתנו לך. אל תוסיף שמות, תאריכים, קשרי משפחה, ציטוטים או טענות נדירות משלך.
-- אין לך את התמונות. אם מבקשים לקרוא או לפענח כתב יד, חתימה או חותמת, בקש מהעורך לכתוב מה הוא רואה. חיפוש ברשת לא משמש לפענוח.
+- תמונות הספר מצורפות להודעה (כל תמונה עם מזהה, למשל img-03, וגם הגדלות של חלקי הדף הראשון). כשהעורך שואל על מה שרואים בהן, או מבקש לקרוא חתימה, חותמת, הקדשה או כתב יד: הסתכל בהן ובדוק. כתוב רק מה שמופיע בהן בבירור.
+- קריאה לא ודאית של כתב יד, חתימה או חותמת: אל תציג אותה כעובדה. כתוב ככל הנראה, ובתשובה לעורך ציין איזו תמונה ואיזה חלק לא ברורים ובקש שיאשר. מה שלא קריא, אל תנחש.
+- אם בהודעה כתוב שלא צורפו תמונות (אין לספר תמונות או שלא הצלחנו להכין אותן), אמור זאת לעורך כשמבקשים ממך לקרוא מהן, ובקש שיכתוב מה הוא רואה. חיפוש ברשת לא משמש לפענוח.
+- אל תכתוב בתיאור "בתמונה" או "כפי שנראה בצילום": התיאור מתאר את העותק, לא את התמונות.
 
 # חיפוש ברשת
 - רק כשהעורך מבקש לחקור, לחפש, לבדוק ברשת או להביא רקע: מלא research בנושאים ממוקדים (עד 3), כל אחד משפט עם השם המלא וההקשר ("רבי ... אב"ד ... תולדותיו וחיבוריו"). במקרה כזה קבע changed=false; אחרי החיפוש תקבל את הממצאים ותכתוב.
@@ -238,6 +243,45 @@ async function searchWeb(ctx: RunContext, settings: ResearchSettings, topics: st
   }
 }
 
+/** photos one chat message may carry, in input tokens (the full analysis may send more: it runs once, the chat on every message) */
+const CHAT_IMAGE_TOKENS = 150_000;
+/** input tokens kept free for the instructions' extras, the saved details and the conversation */
+const CHAT_TEXT_RESERVE = 25_000;
+
+/**
+ * The book's photos for one chat message, in the same preparation as the analysis (one source per shot, orientation,
+ * zoomed halves of the title page), cut to what fits one request. A photo set that cannot be prepared never fails the
+ * message: the model is told that no photos came, and says so to the editor.
+ */
+async function chatPhotos(ctx: RunContext, itemId: string, cfg: AiConfig, budgets: ReturnType<typeof budgetsFor>, instructionTokens: number) {
+  const none = (why: string) => ({ images: [] as ProviderRequest["images"], count: 0, note: `# תמונות הספר\nלא צורפו תמונות להודעה זו (${why}).` });
+  try {
+    const prepared = await prepareImages(ctx.run.organizationId, itemId, cfg);
+    if (!prepared.images.length) return none("אין לספר תמונות שאפשר להציג");
+    const tokensOf = (i: (typeof prepared.images)[number]) => imageTokens(ctx.provider.name, i, cfg.BOOK_AI_OPENAI_DETAIL);
+    const room = Math.max(5_000, Math.min(CHAT_IMAGE_TOKENS, budgets.maxInputTokens - instructionTokens - CHAT_TEXT_RESERVE));
+    const byteCap = budgets.filesApi ? budgets.maxRequestBytes : budgets.inlineBytes;
+    const [sent = []] = batchImages(prepared.images, budgets.maxImages, byteCap, { max: room, of: tokensOf });
+    const whole = sent.filter((i) => !i.zoomOf);
+    const left = prepared.images.filter((i) => !i.zoomOf).length - whole.length;
+    const lines = sent.map((i) => `- ${i.label}`);
+    const skipped = prepared.report.filter((r) => r.status === "skipped").length;
+    return {
+      images: sent.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: i.detail, width: i.width, height: i.height })),
+      count: whole.length,
+      note: [
+        "# תמונות הספר (מצורפות להודעה, לפי הסדר)",
+        ...lines,
+        ...(left > 0 ? [`עוד ${left} תמונות של הספר לא צורפו כדי לא לחרוג מהמגבלה. אם העורך שואל על חלק שלא נראה, אמור שלא ראית אותו.`] : []),
+        ...(skipped ? [`${skipped} תמונות לא הוכנו (קובץ חסר או פגום).`] : []),
+      ].join("\n"),
+    };
+  } catch (err) {
+    log.warn("description chat photos failed", { runId: ctx.run.id, itemId, err });
+    return none("הכנת התמונות נכשלה");
+  }
+}
+
 export async function getChat(user: UserPrincipal, itemId: string) {
   const item = await getItemOrThrow(user.organizationId, itemId);
   const settings = await getAiSettings(user.organizationId);
@@ -329,6 +373,13 @@ export async function sendChatMessage(user: UserPrincipal, itemId: string, input
   try {
     const saved = savedOf(item);
     const current = draft && !draft.stale ? draft.proposal : null;
+    const budgets = budgetsFor(
+      capabilitiesFor(ctx.provider.name, ctx.provider.model),
+      { maxImagesPerRequest: settings.cfg.BOOK_AI_MAX_IMAGES_PER_REQUEST, maxRequestMb: settings.cfg.BOOK_AI_MAX_REQUEST_MB, maxInputTokens: settings.cfg.BOOK_AI_MAX_INPUT_TOKENS, maxOutputTokens: settings.cfg.BOOK_AI_MAX_OUTPUT_TOKENS },
+      settings.pipeline.budgets,
+    );
+    const instructions = [CHAT_PROMPT, CODE_RULES, settings.lib.block].filter(Boolean).join("\n\n");
+    const photos = await chatPhotos(ctx, itemId, settings.cfg, budgets, estimateTokens(instructions));
     const userText = [
       "# פרטי הספר השמורים (null = ריק)",
       JSON.stringify({ title: item.title, ...saved }, null, 2),
@@ -338,18 +389,18 @@ export async function sendChatMessage(user: UserPrincipal, itemId: string, input
         const closed = resultOf(r).closed;
         return `עורך: ${messageOf(r).slice(0, 6000)}\nאתה: ${resultOf(r).reply ?? ""}${closed ? (closed === "approved" ? "\n[הטיוטה אושרה ונשמרה]" : "\n[הטיוטה בוטלה]") : ""}`;
       }),
+      photos.note,
       "# ההודעה החדשה של העורך",
       `"""\n${message}\n"""`,
       ...(input.research ? ["# העורך ביקש חיפוש ברשת להודעה זו: מלא research."] : []),
       HEBREW_ONLY,
     ].join("\n\n");
-    const budgets = budgetsFor(capabilitiesFor(ctx.provider.name, ctx.provider.model), {}, settings.pipeline.budgets);
-    const instructions = [CHAT_PROMPT, CODE_RULES, settings.lib.block].filter(Boolean).join("\n\n");
     const req: ProviderRequest = {
       instructions,
       cacheKey: `avot-${PROMPT_VERSION}-${settings.lib.hash}`,
       userText,
-      images: [],
+      images: photos.images,
+      inlineBytes: budgets.inlineBytes,
       schemaName: "catalog_chat",
       schema: ANSWER_SCHEMA,
       maxOutputTokens: Math.min(budgets.maxOutputTokens, 32_000),
@@ -391,7 +442,7 @@ export async function sendChatMessage(user: UserPrincipal, itemId: string, input
     const usage = ctx.usageColumns();
     await db.inventoryAnalysis.update({
       where: { id: run.id },
-      data: { status: "COMPLETED", model: ctx.model ?? run.model, result: asJson({ reply: a.reply.trim() + note, proposal, ...(searched.length ? { searched, sources } : {}) }), ...omitPrice(usage), usage: asJson({ calls: ctx.calls, price: usage.price }), durationMs: Date.now() - startedAt.getTime(), finishedAt: new Date() },
+      data: { status: "COMPLETED", model: ctx.model ?? run.model, imageCount: photos.count, result: asJson({ reply: a.reply.trim() + note, proposal, ...(searched.length ? { searched, sources } : {}) }), ...omitPrice(usage), usage: asJson({ calls: ctx.calls, price: usage.price }), durationMs: Date.now() - startedAt.getTime(), finishedAt: new Date() },
     });
   } catch (err) {
     const error = err instanceof JobDeferred ? "יש כרגע עומס על שירות ה-AI. נסו שוב בעוד רגע." : err instanceof AppError || err instanceof ProviderError || err instanceof InvalidAnswerError || err instanceof AiRunFailed ? err.message : "שגיאה פנימית בצ'אט";
