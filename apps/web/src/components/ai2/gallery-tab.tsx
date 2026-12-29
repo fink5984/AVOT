@@ -179,7 +179,8 @@ function PictureCard({ id, p, sortable, order, selected, isMain, canEdit, onTogg
       <div className={cn("relative overflow-hidden rounded-lg bg-stone ring-1", selected ? "ring-2 ring-ink" : "ring-rule group-hover:ring-rule-strong")}>
         <div className={cn("relative block aspect-[4/3] w-full overflow-hidden", sortable && "cursor-grab")} {...(sortable ? { ...s.attributes, ...s.listeners } : {})}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={p.thumbUrl} alt={label} className="size-full object-contain" loading="lazy" draggable={false} />
+          {/* the thumbnail file is not turned: the photo's view rotation is applied here, as in the source photos */}
+          <img src={p.thumbUrl} alt={label} className="size-full object-contain" style={p.rotation ? { transform: `rotate(${p.rotation}deg)${p.rotation % 180 ? " scale(0.75)" : ""}` } : undefined} loading="lazy" draggable={false} />
         </div>
         {selected && order >= 0 && <span className="num absolute right-1.5 top-1.5 rounded bg-ink px-1.5 text-[11px] font-semibold leading-5 text-paper">{order + 1}</span>}
         {canEdit && (

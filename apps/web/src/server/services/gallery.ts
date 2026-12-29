@@ -110,6 +110,8 @@ export async function getItemGallery(organizationId: string, itemId: string) {
       assetId: a.id,
       cropId: null as string | null,
       category: a.category as string,
+      /** the view rotation of the photo: the thumbnail file itself is not turned */
+      rotation: a.rotation,
       thumbUrl: `/api/assets/${a.id}/thumb?v=${a.updatedAt.getTime()}`,
       previewUrl: `/api/assets/${a.id}/preview?v=${a.updatedAt.getTime()}`,
       fullUrl: a.processedKey ? `/api/assets/${a.id}/processed` : `/api/assets/${a.id}/original`,
@@ -122,6 +124,7 @@ export async function getItemGallery(organizationId: string, itemId: string) {
       assetId: null as string | null,
       cropId: c.id,
       category: "CROP",
+      rotation: 0,
       thumbUrl: c.thumbUrl,
       previewUrl: c.url,
       fullUrl: c.url,
