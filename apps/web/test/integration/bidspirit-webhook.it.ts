@@ -209,18 +209,19 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect(shekelsOf("חשבון 7")).toBeNull();
     // payments settle an order's purchases in lot order (this buyer has other unpaid bills in the same order), so the order's paid total is what is checked
     expect(ledger.paid).toBe("188.46");
-    // the same notice again (new delivery id), then back to unpaid, then a refund: nothing more is written, nothing voided
+    // the same notice again (new delivery id), then back to unpaid (nothing voided), then a refund (the bill's payment is voided: the money is not there)
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: paidSale });
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-88", status: "PENDING_PAYMENT", items }) });
     await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: sale({ saleId: "bill-88", status: "REFUNDED", items }) });
     const after = await db.payment.findMany({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-88:" } } });
     expect(after).toHaveLength(1);
-    expect(after[0]!.status).toBe("RECORDED");
+    expect(after[0]!.status).toBe("VOIDED");
+    expect(after[0]!.voidedById).toBeNull();
     const logs = await db.saleEvent.findMany({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-88" } }, orderBy: { createdAt: "asc" } });
     const texts = logs.map((l) => (l.data as { summary: string }).summary);
     expect(texts.some((t) => t.includes("נרשם תשלום"))).toBe(true);
     expect(texts.some((t) => t.includes("חזר למצב ממתין לתשלום"))).toBe(true);
-    expect(texts.some((t) => t.includes("התשלום שנרשם לא בוטל") && t.includes("הוחזר"))).toBe(true);
+    expect(texts.some((t) => t.includes("בוטל אוטומטית") && t.includes("הוחזר"))).toBe(true);
     expect(lotP2).toBeTruthy();
   });
 
@@ -397,6 +398,65 @@ describe.skipIf(!hasDb)("Bidspirit webhook: a bill becomes sold lots with a buye
     expect((await db.lot.findUniqueOrThrow({ where: { id: lot1 } })).commercialStatus).toBe("SOLD");
     const flagged = await db.saleEvent.findMany({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["needsAttention"], equals: true } } });
     expect(flagged.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a bill refunded and replaced by a paid one: the refunded bill's payment is voided, the new bill's is the one that counts, and the refund stops waiting for a person", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lot = await lotWithExternal(org, catalogId, link.id, "ספר שהוחזר והוחלף", "9701", "71");
+    const items = [{ itemId: 9701, lotNumber: "71", price: 100 }];
+    const bill = (saleId: string, status: string) => sale({ saleId, billNumber: Number(saleId.replace(/\D/g, "")), status, buyerRef: "u-4242", items });
+    // the buyer's order holds all of the buyer's bills: what counts is how much this lot's payment moves the total
+    const paidOf = async (orderId: string) => Number((await orderLedger(db, orderId)).paid);
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: bill("bill-901", "PENDING_PAYMENT") });
+    const purchase = await db.purchase.findFirstOrThrow({ where: { lotId: lot, status: "ACTIVE" } });
+    const base = await paidOf(purchase.orderId!);
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: bill("bill-901", "PAID") });
+    expect(await paidOf(purchase.orderId!)).toBe(base + 100);
+
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: bill("bill-901", "REFUNDED") });
+    expect(await paidOf(purchase.orderId!)).toBe(base);
+    expect((await db.purchase.findUniqueOrThrow({ where: { id: purchase.id } })).status).toBe("ACTIVE"); // the lot is still sold
+    const refund = () => db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-901" }, AND: { data: { path: ["status"], equals: "REFUNDED" } } } });
+    // no live bill carries the lot yet: a person is asked
+    expect(((await refund()).data as { needsAttention: boolean }).needsAttention).toBe(true);
+    expect(await db.saleEvent.count({ where: { organizationId: org.org.id, kind: "PAYMENT_VOIDED", data: { path: ["saleId"], equals: "bill-901" } } })).toBe(1);
+
+    // the replacement is paid: one payment counts, and the refund is settled
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: bill("bill-902", "PAID") });
+    expect(await paidOf(purchase.orderId!)).toBe(base + 100);
+    expect(await db.payment.count({ where: { organizationId: org.org.id, status: "RECORDED", OR: [{ externalId: { startsWith: "bidspirit:bill-901:" } }, { externalId: { startsWith: "bidspirit:bill-902:" } }] } })).toBe(1);
+    const settled = (await refund()).data as { needsAttention: boolean; resolvedBy?: string; summary: string };
+    expect(settled.needsAttention).toBe(false);
+    expect(settled.resolvedBy).toBe("bill-902");
+    expect(settled.summary).toContain("אין מה לטפל");
+  });
+
+  it("a bill cancelled before it was paid and replaced: nothing to void, nothing waits for a person once the replacement arrives; and a refunded bill paid again gets its payment back", async () => {
+    const link = await db.externalSale.findFirstOrThrow({ where: { organizationId: org.org.id, externalId: AUCTION } });
+    const lot = await lotWithExternal(org, catalogId, link.id, "ספר שחשבונו הוחלף", "9702", "72");
+    const items = [{ itemId: 9702, lotNumber: "72", price: 70 }];
+    const bill = (saleId: string, status: string) => sale({ saleId, billNumber: Number(saleId.replace(/\D/g, "")), status, buyerRef: "u-4242", items });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: bill("bill-911", "PENDING_PAYMENT") });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: bill("bill-911", "CANCELLED") });
+    const cancelled = () => db.saleEvent.findFirstOrThrow({ where: { organizationId: org.org.id, kind: EVENT_KIND, data: { path: ["saleId"], equals: "bill-911" }, AND: { data: { path: ["status"], equals: "CANCELLED" } } } });
+    expect(((await cancelled()).data as { needsAttention: boolean }).needsAttention).toBe(true);
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: bill("bill-912", "PENDING_PAYMENT") });
+    expect(((await cancelled()).data as { needsAttention: boolean }).needsAttention).toBe(false);
+    expect((await db.purchase.findFirstOrThrow({ where: { lotId: lot, status: "ACTIVE" } })).hammerPrice?.toFixed(2)).toBe("70.00");
+
+    // a bill refunded and then paid again: the payment is back, not doubled
+    const lotC = await lotWithExternal(org, catalogId, link.id, "ספר שהוחזר ושולם שוב", "9703", "73");
+    const itemsC = [{ itemId: 9703, lotNumber: "73", price: 60 }];
+    const billC = (status: string) => sale({ saleId: "bill-921", billNumber: 921, status, buyerRef: "u-4242", items: itemsC });
+    await deliver(org.house.id, { notificationType: "SALE_CREATED", sale: billC("PENDING_PAYMENT") });
+    const orderId = (await db.purchase.findFirstOrThrow({ where: { lotId: lotC, status: "ACTIVE" } })).orderId!;
+    const baseC = Number((await orderLedger(db, orderId)).paid);
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PENDING_PAYMENT", sale: billC("PAID") });
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "PAID", sale: billC("REFUNDED") });
+    expect(Number((await orderLedger(db, orderId)).paid)).toBe(baseC);
+    await deliver(org.house.id, { notificationType: "SALE_STATUS_CHANGED", previousStatus: "REFUNDED", sale: billC("PAID") });
+    expect(Number((await orderLedger(db, orderId)).paid)).toBe(baseC + 60);
+    expect(await db.payment.count({ where: { organizationId: org.org.id, externalId: { startsWith: "bidspirit:bill-921:" } } })).toBe(1);
   });
 
   it("ignores what it cannot place: another sale, a lot it never sent, a shop purchase, other events", async () => {

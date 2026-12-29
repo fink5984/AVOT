@@ -20,8 +20,9 @@ import { requestBillsCheck } from "./bills-check";
  *   - a lot that this catalog sent to Bidspirit (its Bidspirit id is known) becomes SOLD with the price;
  *   - the buyer is the customer with that Bidspirit user id ("u-1234" -> 1234), opened (marked "needs details") when
  *     the person is not in the customer list yet - a later one-time pull of the users fills in the rest;
- *   - nothing is ever undone or overwritten by a delivery: a cancelled or refunded bill, or a different buyer or price
- *     than what is recorded, is written to the log for a person to decide.
+ *   - a recorded deal is never overwritten by a delivery: a different buyer or price than what is recorded is written to
+ *     the log for a person to decide. A cancelled or refunded bill voids only the payment THIS import wrote for it (the
+ *     money is not there any more); the purchases stay, and the log asks for a person only when a lot is left with no live bill.
  * Every delivery that concerns a sale leaves one entry in the sale log (kind BIDSPIRIT_SALE), so what arrived and what
  * was done with it can be seen afterwards. Deliveries about anything else are acknowledged and not stored (our own
  * writes to the sale make Bidspirit send "lots updated" all the time).
@@ -245,7 +246,8 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = { CARD: "כרטיס אשר�
  * A bill that Bidspirit reports PAID is paid in full: one payment is written on the buyer's order for what AVOT charges
  * for the bill's lots (hammer, and commission/tax where known) - never the bill's own amounts, which are in shekels at
  * the bill's rate. It is written once per bill and order (the external id is the bill), so a repeated or later notice
- * adds nothing. A bill that goes back to unpaid, is cancelled or refunded never voids a payment by itself.
+ * adds nothing. A bill that goes back to unpaid never voids a payment by itself; one that is cancelled or refunded voids the
+ * payment this import wrote for it (voidBillPayments), and the same bill paid again brings that payment back.
  */
 /** "bill 10432 · paid ₪1017.83 (about $307.5)": what the buyer actually paid, in the currency it was paid in */
 function billReference(sale: z.infer<typeof saleSchema>, money: BillMoney | null): string {
@@ -262,7 +264,13 @@ async function recordBillPaid(tx: Tx, orgId: string, sale: z.infer<typeof saleSc
   const externalId = `bidspirit:${sale.saleId}:${orderId}`;
   // what AVOT charges for these lots: hammer, and the commission and tax taken from the bill
   const amount = addMoney(...purchases.filter((p) => p.orderId === orderId).map((p) => addMoney(p.hammerPrice?.toFixed(2), p.buyerPremium?.toFixed(2), p.tax?.toFixed(2))));
-  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true, reference: true } });
+  const existing = await tx.payment.findFirst({ where: { organizationId: orgId, externalId }, select: { id: true, amount: true, source: true, status: true, reference: true, voidedById: true } });
+  // voided by the cancel / refund of this very bill (no person did it): the bill is paid again, so the payment stands again
+  if (existing && existing.status === "VOIDED" && existing.source === "IMPORT" && !existing.voidedById && cmpMoney(amount, "0.00") > 0) {
+    await tx.payment.update({ where: { id: existing.id }, data: { status: "RECORDED", amount, reference: billReference(sale, money), voidedAt: null, voidReason: null } });
+    await tx.saleEvent.create({ data: { organizationId: orgId, customerId, catalogId, kind: "PAYMENT", data: asJson({ paymentId: existing.id, amount, source: "bidspirit", saleId: sale.saleId, restored: true }) } });
+    return { amount, created: true };
+  }
   if (existing) {
     // written by this import before the commission and tax were known: brought up to the charge now (never a payment a person wrote or voided)
     const ref = billReference(sale, money);
@@ -296,12 +304,24 @@ async function applySale(orgId: string, environment: string, connectionId: strin
   if (!link) return noted(await note(null, null, { summary: `המכירה ${sale.auction ? String(sale.auction.id) : "?"} אינה מקושרת לקטלוג כאן` }));
 
   if (sale.status === "CANCELLED" || sale.status === "REFUNDED") {
-    // never undone by itself: the lots keep what was recorded until a person decides
+    // the purchases stay (the lot is still sold until a person says otherwise); the money this import wrote for the bill is not there any more
+    const word = sale.status === "CANCELLED" ? "בוטל" : "הוחזר";
     const recorded = await db.purchase.findMany({ where: { organizationId: orgId, externalTransactionId: { startsWith: `bidspirit:${sale.saleId}:` } }, select: { id: true, lotId: true, status: true } });
     const lots = recorded.map((p) => ({ purchaseId: p.id, lotId: p.lotId, purchaseStatus: p.status }));
-    const paid = await db.payment.count({ where: { organizationId: orgId, status: "RECORDED", externalId: { startsWith: `bidspirit:${sale.saleId}:` } } });
-    const tail = paid ? " התשלום שנרשם לא בוטל." : "";
-    return noted(await note(link.catalogId, null, { summary: (sale.status === "CANCELLED" ? "החשבון בוטל בביטספיריט. הרכישות שנרשמו לא שונו" : "החשבון הוחזר בביטספיריט. הרכישות שנרשמו לא שונו") + `.${tail} יש לטפל ידנית`, needsAttention: true, lots }));
+    const voided = await voidBillPayments(orgId, link.catalogId, sale, `החשבון ${sale.billNumber ?? sale.saleId} ${word} בביטספיריט`);
+    const kept = await db.payment.count({ where: { organizationId: orgId, status: "RECORDED", externalId: { startsWith: `bidspirit:${sale.saleId}:` } } });
+    // a lot that another live bill already carries (the bill was replaced) needs nothing; a lot with no live bill left waits for a person
+    const covered = await lotsOfLiveBills(orgId, link.catalogId, recorded.flatMap((p) => (p.lotId ? [p.lotId] : [])), sale.saleId);
+    const alone = recorded.filter((p) => p.status === "ACTIVE" && p.lotId && !covered.has(p.lotId));
+    const needsAttention = alone.length > 0 || kept > 0;
+    const parts = [`החשבון ${word} בביטספיריט.`];
+    if (voided.length) parts.push(`התשלום שנרשם (${voided.map((v) => v.amount).join(", ")}) בוטל אוטומטית.`);
+    if (kept) parts.push("נשאר תשלום שנרשם ידנית.");
+    if (!recorded.length) parts.push("לא נרשמה ממנו שום רכישה.");
+    else if (alone.length) parts.push("הרכישות נשארו ללא חשבון פעיל, ולא שונו.");
+    else parts.push("הלוטים כבר בחשבון אחר.");
+    if (needsAttention) parts.push("יש לטפל ידנית");
+    return noted(await note(link.catalogId, null, { summary: parts.join(" "), needsAttention, lots, ...(voided.length ? { voidedPayments: voided } : {}), ...(kept ? { paymentKept: true } : {}) }));
   }
   const buyerId = buyerIdOf(sale.buyerRef);
   if (!buyerId) return noted(await note(link.catalogId, null, { summary: "בחשבון אין מזהה קונה: לא נקלט", needsAttention: true }));
@@ -393,7 +413,76 @@ async function applySale(orgId: string, environment: string, connectionId: strin
     newCustomer: out.created,
     lots: out.results,
   });
+  await settleReplacedBills(orgId, link.catalogId, sale.saleId, out.results.flatMap((r) => (r.lotId && (r.outcome === "SOLD" || r.outcome === "UNCHANGED") ? [r.lotId] : [])));
   return { openedBuyer: out.created };
+}
+
+/** The payments this import wrote for a bill that is cancelled or refunded: voided (what a person wrote by hand is left). */
+async function voidBillPayments(orgId: string, catalogId: string, sale: z.infer<typeof saleSchema>, reason: string): Promise<{ paymentId: string; amount: string }[]> {
+  const pays = await db.payment.findMany({ where: { organizationId: orgId, status: "RECORDED", source: "IMPORT", externalId: { startsWith: `bidspirit:${sale.saleId}:` } }, include: { order: { select: { customerId: true } } } });
+  const out: { paymentId: string; amount: string }[] = [];
+  for (const p of pays) {
+    const done = await db.$transaction(async (tx) => {
+      const r = await tx.payment.updateMany({ where: { id: p.id, status: "RECORDED" }, data: { status: "VOIDED", voidedAt: new Date(), voidReason: reason } });
+      if (!r.count) return false;
+      await tx.saleEvent.create({ data: { organizationId: orgId, customerId: p.order.customerId, catalogId, kind: "PAYMENT_VOIDED", data: asJson({ paymentId: p.id, amount: p.amount.toFixed(2), reason, source: "bidspirit-webhook", saleId: sale.saleId }) } });
+      return true;
+    });
+    if (done) out.push({ paymentId: p.id, amount: p.amount.toFixed(2) });
+  }
+  return out;
+}
+
+/**
+ * Of these lots, the ones that another bill (not `exceptSaleId`) still carries: its latest notice is not a cancel / refund and
+ * it listed the lot as sold. A cancelled bill that was replaced leaves nothing for a person to do.
+ */
+async function lotsOfLiveBills(orgId: string, catalogId: string, lotIds: string[], exceptSaleId: string): Promise<Set<string>> {
+  const covered = new Set<string>();
+  const liveCache = new Map<string, boolean>();
+  const isLive = async (saleId: string) => {
+    if (!liveCache.has(saleId)) {
+      const last = await db.saleEvent.findFirst({ where: { organizationId: orgId, kind: EVENT_KIND, data: { path: ["saleId"], equals: saleId } }, orderBy: { createdAt: "desc" }, select: { data: true } });
+      const st = (last?.data as { status?: string } | null)?.status;
+      liveCache.set(saleId, st !== "CANCELLED" && st !== "REFUNDED");
+    }
+    return liveCache.get(saleId)!;
+  };
+  for (const lotId of lotIds) {
+    const events = await db.saleEvent.findMany({ where: { organizationId: orgId, catalogId, kind: EVENT_KIND, data: { path: ["lots"], array_contains: [{ lotId }] } }, select: { data: true } });
+    for (const e of events) {
+      const d = e.data as { saleId?: string; lots?: { lotId?: string; outcome?: string }[] };
+      if (!d.saleId || d.saleId === exceptSaleId) continue;
+      if (!d.lots?.some((l) => l.lotId === lotId && (l.outcome === "SOLD" || l.outcome === "UNCHANGED"))) continue;
+      if (await isLive(d.saleId)) {
+        covered.add(lotId);
+        break;
+      }
+    }
+  }
+  return covered;
+}
+
+/**
+ * A bill was applied: an earlier cancelled / refunded bill that was waiting for a person only because its lots had no live
+ * bill is settled when every lot of it is in a live bill now (this one, usually: the replacement). Written on that notice.
+ */
+async function settleReplacedBills(orgId: string, catalogId: string, newSaleId: string, lotIds: string[]) {
+  if (!lotIds.length) return;
+  try {
+    const waiting = await db.saleEvent.findMany({ where: { organizationId: orgId, catalogId, kind: EVENT_KIND, createdAt: { gte: new Date(Date.now() - 90 * 86_400_000) }, data: { path: ["needsAttention"], equals: true } }, select: { id: true, data: true } });
+    for (const e of waiting) {
+      const d = e.data as { saleId?: string; status?: string; summary?: string; paymentKept?: boolean; lots?: { lotId?: string | null; purchaseStatus?: string }[] };
+      if ((d.status !== "CANCELLED" && d.status !== "REFUNDED") || !d.saleId || d.saleId === newSaleId || d.paymentKept || !d.lots?.length) continue;
+      const mine = d.lots.flatMap((l) => (l.lotId && l.purchaseStatus === "ACTIVE" ? [l.lotId] : []));
+      if (!mine.length || !mine.some((id) => lotIds.includes(id))) continue;
+      const covered = await lotsOfLiveBills(orgId, catalogId, mine, d.saleId);
+      if (mine.some((id) => !covered.has(id))) continue;
+      await db.saleEvent.update({ where: { id: e.id }, data: { data: asJson({ ...d, needsAttention: false, resolvedBy: newSaleId, resolvedAt: new Date().toISOString(), summary: `${(d.summary ?? "").replace(/ ?יש לטפל ידנית$/, "").replace("הרכישות נשארו ללא חשבון פעיל, ולא שונו.", "").trim()} הוחלף בחשבון ${newSaleId}: אין מה לטפל.` }) } });
+    }
+  } catch (err) {
+    log.error("bidspirit webhook: replaced bills not settled", { err });
+  }
 }
 
 /**
@@ -422,7 +511,8 @@ async function dropLotsLeftOutOfNewBill(orgId: string, catalogId: string, custom
     }
     if (!cancelledBills.get(oldSale)) continue;
     const lotNumber = c.lot?.lotNumber === undefined || c.lot?.lotNumber === null ? null : String(c.lot.lotNumber);
-    const paid = await db.payment.count({ where: { organizationId: orgId, status: "RECORDED", externalId: { startsWith: `bidspirit:${oldSale}:` } } });
+    // any payment this import wrote for the old bill, voided by its cancellation or not: the lot is then a person's decision
+    const paid = await db.payment.count({ where: { organizationId: orgId, source: "IMPORT", externalId: { startsWith: `bidspirit:${oldSale}:` } } });
     if (paid) {
       out.push({ purchaseId: c.id, lotNumber, saleId: oldSale, cancelled: false, message: "נרשם תשלום על החשבון שבוטל" });
       continue;
