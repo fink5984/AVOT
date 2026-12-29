@@ -8,15 +8,24 @@
 export const SOFT_SHARPNESS = 120;
 export const VERY_SOFT_SHARPNESS = 60;
 
-type WithQuality = { quality?: { blurSuspect?: boolean; metrics?: { sharpness?: number } } | null };
+type WithQuality = { quality?: { blurSuspect?: boolean; metrics?: { sharpness?: number } } | null; processed?: { warnings?: string[] } | null };
 
-/** null = not measured yet */
+/**
+ * The number is the sharpness of the WHOLE frame: a small object (a bookmark, a booklet) on a large green frame leaves
+ * most of the frame flat, so the number comes out low even when the object is sharp. For a photo of a small object
+ * (the detection says "too small": under 8% of the frame) the number says nothing, and it is treated as not measured.
+ */
+const diluted = (a: WithQuality) => !!a.processed?.warnings?.includes("TOO_SMALL");
+
+/** null = not measured yet, or not meaningful for this photo */
 export function sharpnessOf(a: WithQuality): number | null {
+  if (diluted(a)) return null;
   const v = a.quality?.metrics?.sharpness;
   return typeof v === "number" ? v : null;
 }
 
 export function isSoftPhoto(a: WithQuality): boolean {
+  if (diluted(a)) return false;
   const v = sharpnessOf(a);
   return v !== null ? v < SOFT_SHARPNESS : !!a.quality?.blurSuspect;
 }

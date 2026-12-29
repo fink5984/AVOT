@@ -24,6 +24,14 @@ describe("soft (out of focus) photos", () => {
     const w = softWarning([p(null), p(40), p(80)]);
     expect(w).toMatchObject({ warn: true, measured: 2, waiting: true });
   });
+  it("a small object on a big frame says nothing about focus: never soft, never counted", () => {
+    const small = { quality: { metrics: { sharpness: 45 } }, processed: { warnings: ["TOO_SMALL"] } };
+    expect(isSoftPhoto(small)).toBe(false);
+    expect(softWarning([small, small, small]).warn).toBe(false);
+    expect(softWarning([small, small, small]).measured).toBe(0);
+    // a big object in the same state is still judged
+    expect(isSoftPhoto({ quality: { metrics: { sharpness: 45 } }, processed: { warnings: ["TOUCHES_FRAME"] } })).toBe(true);
+  });
   it("the healthy day and the soft session of the real data tell apart", () => {
     // per-item medians measured on the live data: healthy 220-500, the unfocused session 32-100
     for (const m of [220, 290, 420, 500]) expect(isSoftPhoto(p(m))).toBe(false);

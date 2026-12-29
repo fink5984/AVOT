@@ -680,8 +680,12 @@ export function* segmentSteps(img: RgbImage, opts: SegmentOptions): Generator<vo
   if (model.coverage < 0.15) penalty(0.8, "BG_NOT_FOUND");
   else if (model.coverage < 0.35) penalty(0.45, "BG_NOT_FOUND");
   else if (model.coverage < 0.55) confidence -= 0.15;
-  if (areaFraction < 0.03) penalty(0.7, "TOO_SMALL");
-  else if (areaFraction < 0.08) penalty(0.3, "TOO_SMALL");
+  // a small object (a bookmark, a booklet) on a large green frame is a real shot, not noise: it is only doubted - and
+  // sent to review - when it is a speck (under 0.8% of the frame, where dust and shadows live); from there it loses a
+  // little confidence until it fills 8%. (Before, anything under 3% was refused outright, which sent every small item to review uncut.)
+  if (areaFraction < 0.008) penalty(0.7, "TOO_SMALL");
+  else if (areaFraction < 0.03) penalty(0.3, "TOO_SMALL");
+  else if (areaFraction < 0.08) penalty(0.15, "TOO_SMALL");
   if (areaFraction > 0.97) penalty(0.7, "NO_BACKGROUND");
   else if (areaFraction > 0.92) penalty(0.25, "NO_BACKGROUND");
 
