@@ -92,7 +92,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
         }
         actions={
           <>
-            {can(user.role, "ai.settings") && <AiLabButton itemId={item.id} />}
+            {can(user.role, "ai.apply") && <AiLabButton itemId={item.id} />}
             <InventoryItemActions
               context="page"
               subject={{

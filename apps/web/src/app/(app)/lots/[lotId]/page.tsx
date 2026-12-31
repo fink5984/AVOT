@@ -187,7 +187,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
             </div>
             )}
             {/* the same AI button as the book page / the catalog table: disabled, with the reason, until photography is complete */}
-            {can(user.role, "ai.settings") && <AiLabButton itemId={lot.inventoryItemId} />}
+            {can(user.role, "ai.apply") && <AiLabButton itemId={lot.inventoryItemId} />}
             {can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && (
               <AiAnalyzeButton
                 itemId={lot.inventoryItemId}

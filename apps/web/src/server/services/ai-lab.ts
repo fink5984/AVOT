@@ -13,7 +13,7 @@ import { prepareImages } from "../ai/images";
 import { buildAnalysisText, buildInstructions } from "../ai/prompt-builder";
 import { ANALYSIS_JSON_SCHEMA } from "../ai/schema";
 import { LAB_PAGE_EDGE, readWithCloserLook } from "../ai/lab-run";
-import { rewriteCheapRoute, runCheapRoute, type CheapImage, type CheapMaterials, type CheapPart, type CheapQuestion, type CheapSettings } from "../ai/lab-cheap";
+import { finishCheapRoute, prepareCheapRoute, type CheapImage, type CheapMaterials, type CheapPart, type CheapQuestion, type CheapSettings } from "../ai/lab-cheap";
 import { LAB_SEARCH_PRICE_USD, researchAnswer, type LabResearch } from "../ai/lab-research";
 import { storage } from "../storage";
 import { ensureParagraphs, stripImageIds, stripMeasurements } from "../ai/mapper";
@@ -58,9 +58,11 @@ const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const CHEAP = "cheap";
 
 export const labSchema = z.object({
-  action: z.enum(["state", "run", "cheap", "rewrite"]),
-  /** "rewrite": what a person read, by the question's place in the list */
-  answers: z.array(z.object({ index: z.number().int().min(0).max(9), text: z.string().trim().max(300) })).max(10).optional(),
+  action: z.enum(["state", "run", "cheap", "finish"]),
+  /** "finish": what a person read, by the question's place in the list; unreadable = looked and could not read */
+  answers: z.array(z.object({ index: z.number().int().min(0).max(9), text: z.string().trim().max(300), unreadable: z.boolean().optional() })).max(10).optional(),
+  /** "finish": what the person says is the most interesting thing about the copy */
+  focus: z.string().trim().max(300).optional(),
   password: z.string().max(100),
   /** null / omitted = the regular instructions only */
   addendum: z.string().max(8000).nullish(),
@@ -231,8 +233,8 @@ interface CheapResult {
   boldPhrases: string[];
   materials: CheapMaterials;
   questions: CheapQuestion[];
+  angles: string[];
   parts: CheapPart[];
-  confirmed: { point: string; text: string }[];
 }
 
 const runningCheap = new Map<string, number>();
@@ -245,8 +247,11 @@ function cheapState(row: { result: unknown; error: string | null; costUsd: unkno
     headline: out?.headline ?? null,
     description: out?.description ?? null,
     boldPhrases: out?.boldPhrases ?? [],
-    questions: out?.questions ?? [],
-    confirmed: out?.confirmed ?? [],
+    // the questions wait until the text was written from the answers
+    waiting: !!out && !out.description,
+    questions: out && !out.description ? out.questions : [],
+    angles: out && !out.description ? (out.angles ?? []) : [],
+    confirmed: out?.materials.confirmed ?? [],
     parts: out?.parts ?? [],
     costUsd: row?.costUsd == null ? null : Number(row.costUsd),
     seconds: row?.durationMs ? Math.round(row.durationMs / 1000) : null,
@@ -274,14 +279,14 @@ const tidyText = <T extends { headline: string; description: string }>(t: T): T 
 });
 
 /** starts the work and returns at once; the outcome (or the error) becomes one "ai_lab" row */
-function startCheap(user: UserPrincipal, itemId: string, imageCount: number, job: () => Promise<CheapResult>, spentBefore: number) {
+function startCheap(user: UserPrincipal, itemId: string, imageCount: number, job: () => Promise<CheapResult>) {
   const started = Date.now();
   runningCheap.set(itemId, started);
   const row = { organizationId: user.organizationId, inventoryItemId: itemId, kind: LAB_KIND, provider: CHEAP, model: CHEAP, requestKey: randomUUID(), imageCount, requestCount: 4, input: asJson({}), startedAt: new Date(started) };
   void (async () => {
     try {
       const result = await job();
-      const costUsd = spentBefore + result.parts.reduce((n, p) => n + p.usd, 0);
+      const costUsd = result.parts.reduce((n, p) => n + p.usd, 0);
       await db.inventoryAnalysis.create({ data: { ...row, status: "COMPLETED", result: asJson(result), costUsd, costEstimated: false, durationMs: Date.now() - started, finishedAt: new Date() } });
     } catch (err) {
       log.warn("ai lab cheap route failed", { itemId, err });
@@ -319,34 +324,31 @@ export async function runCheap(user: UserPrincipal, itemId: string) {
     item.id,
     prepared.images.filter((i) => !i.zoomOf).length,
     async () => {
-      const out = await runCheapRoute(cheap, buildAnalysisText(context, [], { skipped: [] }), buildAnalysisText(context, prepared.images, { skipped: [] }), images, (k) => store.getBuffer(k));
-      return { ...tidyText(out), confirmed: [] };
+      const found = await prepareCheapRoute(cheap, buildAnalysisText(context, [], { skipped: [] }), buildAnalysisText(context, prepared.images, { skipped: [] }), images, (k) => store.getBuffer(k));
+      if (found.questions.length || found.angles.length) return { ...found, headline: "", description: "", boldPhrases: [] };
+      // nothing to ask: written right away
+      const out = await finishCheapRoute(cheap, found.materials, { confirmed: [], unread: [] }, []);
+      return { ...tidyText(out), questions: [], angles: [], parts: [...found.parts, ...out.parts] };
     },
-    0,
   );
 }
 
-export async function rewriteCheap(user: UserPrincipal, itemId: string, answers: { index: number; text: string }[]) {
+/** the second half: the person's answers are researched and the text is written; the book itself is not touched */
+export async function finishCheap(user: UserPrincipal, itemId: string, answers: { index: number; text: string; unreadable?: boolean }[], focus: string | undefined) {
   await ownItem(user, itemId);
   if (runningCheap.has(itemId)) return;
   assertCheapKeys();
   const last = await db.inventoryAnalysis.findFirst({ where: { organizationId: user.organizationId, inventoryItemId: itemId, kind: LAB_KIND, provider: CHEAP, status: "COMPLETED" }, orderBy: { createdAt: "desc" } });
   const before = (last?.result ?? null) as CheapResult | null;
-  if (!last || !before) throw new AppError("CONFLICT", "צריך קודם להריץ את המסלול החסכוני");
-  const given = answers.flatMap((a) => (a.text && before.questions[a.index] ? [{ point: before.questions[a.index]!.point, text: a.text }] : []));
-  if (!given.length) throw new AppError("CONFLICT", "לא הוקלדה אף תשובה");
+  if (!last || !before) throw new AppError("CONFLICT", "צריך קודם להריץ את הניתוח");
+  const asked = answers.flatMap((a) => (before.questions[a.index] ? [{ ...a, point: before.questions[a.index]!.point }] : []));
+  const confirmed = asked.filter((a) => a.text && !a.unreadable).map((a) => ({ point: a.point, text: a.text }));
+  const unread = asked.filter((a) => a.unreadable).map((a) => a.point);
   rateLimit(`ai-lab-run:${user.organizationId}`, 30, 60 * 60 * 1000);
   const cheap = await cheapSettings(user.organizationId);
-  // an answer given now replaces an earlier one to the same question
-  const confirmed = [...before.confirmed.filter((c) => !given.some((g) => g.point === c.point)), ...given];
-  startCheap(
-    user,
-    itemId,
-    last.imageCount ?? 0,
-    async () => {
-      const out = await rewriteCheapRoute(cheap, before.materials, confirmed);
-      return { ...tidyText(out), questions: before.questions, parts: [...before.parts, ...out.parts], confirmed };
-    },
-    0,
-  );
+  const cuts = before.questions.flatMap((q, i) => (q.image ? [{ crop: i + 1, image: Buffer.from(q.image, "base64") }] : []));
+  startCheap(user, itemId, last.imageCount ?? 0, async () => {
+    const out = await finishCheapRoute(cheap, before.materials, { confirmed, unread, focus: focus || undefined }, cuts);
+    return { ...tidyText(out), questions: before.questions, angles: before.angles, parts: [...before.parts, ...out.parts] };
+  });
 }

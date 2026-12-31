@@ -15,8 +15,8 @@ import type { ProviderImage, ProviderRequest, ProviderResponse } from "./provide
  * The experiment's economical route. Gemini reads all the pages once and boxes the handwriting; the flyleaves and title
  * pages are searched again piece by piece for owners' names (lab-scan.ts); only the cut-outs and those pieces go to
  * Claude, which also researches the book and the names on the web; the model the system writes with today writes from what was found. What the
- * engines could not read for sure is handed to a person with its cut-out: the typed answer is checked on the web and the
- * text is written again from the same findings, without sending a single photo a second time.
+ * engines could not read for sure is handed to a person with its cut-out: the route stops there: the person's answers are
+ * researched on the web and only then is the text written, without sending a single photo a second time.
  */
 
 // handwriting is read by the expert model; research and editing go to the half-price one
@@ -40,8 +40,10 @@ const READ_SCHEMA = object({
 const EXPERT_SCHEMA = object({
   places: list(object({ crop: num, type: str, text: str, sure: { type: "boolean" } })),
   ideas: str,
-  checklist: list(object({ point: str, guess: str, crop: num })),
+  checklist: list(object({ point: str, options: list(str), crop: num, box: list(num) })),
 });
+const ASK_SCHEMA = object({ keep: list(num), angles: list(str) });
+const askZ = z.object({ keep: z.array(z.number()).default([]), angles: z.array(z.string()).default([]) });
 const REVIEW_SCHEMA = object({ headline: str, notes: list(str) });
 const WRITE_SCHEMA = object({ headline: str, description: str, boldPhrases: list(str) });
 
@@ -51,7 +53,7 @@ const readZ = z.object({ books: z.array(bookZ).default([]), places: z.array(plac
 const expertZ = z.object({
   places: z.array(z.object({ crop: z.number(), type: z.string(), text: z.string(), sure: z.boolean() })).default([]),
   ideas: z.string().default(""),
-  checklist: z.array(z.object({ point: z.string(), guess: z.string().default(""), crop: z.number() })).default([]),
+  checklist: z.array(z.object({ point: z.string(), options: z.array(z.string()).default([]), crop: z.number(), box: z.array(z.number()).default([]) })).default([]),
 });
 const reviewZ = z.object({ headline: z.string(), notes: z.array(z.string()).default([]) });
 const writeZ = z.object({ headline: z.string(), description: z.string(), boldPhrases: z.array(z.string()).default([]) });
@@ -66,10 +68,21 @@ export interface CheapMaterials {
   condition: string;
   /** what the chief editor asked to correct in the draft */
   notes?: string[];
+  /** what a person read in the photos and confirmed */
+  confirmed?: Answer[];
+  /** questions a person looked at and could not read: the guess behind them must not be written */
+  unread?: string[];
+  /** what a person said is the most interesting thing about this copy */
+  focus?: string;
+}
+export interface Answer {
+  point: string;
+  text: string;
 }
 export interface CheapQuestion {
   point: string;
-  guess: string;
+  /** the engine's possible readings, best first */
+  options: string[];
   /** JPEG, base64: the cut-out the question is about */
   image: string | null;
 }
@@ -119,10 +132,12 @@ const request = (name: string, schema: unknown, instructions: string, userText: 
 });
 
 const SEARCHES = 5;
+/** only about what the person has just confirmed */
+const FOLLOW_UP_SEARCHES = 3;
 
-async function search(s: CheapSettings, userText: string) {
+async function search(s: CheapSettings, userText: string, maxSearches = SEARCHES) {
   try {
-    const found = await new ClaudeProvider(HELPER, s.anthropicKey).search({ instructions: "אתה חוקר ביבליוגרפיה ויודאיקה. אתה מדווח רק מה שמצאת במקורות.", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, maxSearches: SEARCHES, maxOutputTokens: 24_000, timeoutMs: 10 * 60 * 1000 });
+    const found = await new ClaudeProvider(HELPER, s.anthropicKey).search({ instructions: "אתה חוקר ביבליוגרפיה ויודאיקה. אתה מדווח רק מה שמצאת במקורות.", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, maxSearches, maxOutputTokens: 24_000, timeoutMs: 10 * 60 * 1000 });
     const usd = usdOf(HELPER, found.usage) + found.searches * LAB_SEARCH_PRICE_USD.claude;
     // an answer without a single search is from memory: not used
     return { text: found.searches ? found.text : "", usd };
@@ -135,7 +150,14 @@ async function search(s: CheapSettings, userText: string) {
 /** the structured answer closes a string at an unescaped quote mark: the text then ends in the middle of a sentence */
 const looksCut = (t: CheapText) => t.description.length < 300 || !/[.!?:"'׳״”)]\s*$/.test(t.description);
 
-export async function writeCheapText(s: CheapSettings, m: CheapMaterials, confirmed: { point: string; text: string }[]) {
+const humanWord = (m: CheapMaterials) =>
+  [
+    m.focus ? `\n\n## העורך קבע מה הכי מעניין בעותק הזה\n${m.focus}\nהכותרת והפתיחה נפתחות בזה.` : "",
+    m.unread?.length ? `\n\n## אדם בדק בצילום ולא הצליח לקרוא\n${m.unread.map((u) => `- ${u}`).join("\n")}\nאל תכתוב שם, מילה או קשר שנשענים על ניחוש בעניינים האלה.` : "",
+  ].join("");
+
+export async function writeCheapText(s: CheapSettings, m: CheapMaterials) {
+  const confirmed = m.confirmed ?? [];
   const checked = confirmed.length
     ? `\n\n## אדם בדק בצילום ואישר\n${confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n")}\nאלה עובדות ודאיות. הן גוברות על כל קריאה אחרת למטה (גם על שם שסומן בספק), נכתבות בלי הסתייגות, ואם הן משנות את עיקר הפריט - הכותרת והפתיחה נפתחות בהן.`
     : "";
@@ -174,7 +196,7 @@ ${m.ideas}
 ${m.web}
 
 ## תיאור המצב
-${m.condition}${m.notes?.length ? `\n\n## הערות העורך הראשי - לתקן לפיהן\n${m.notes.map((n) => `- ${n}`).join("\n")}` : ""}`;
+${m.condition}${m.notes?.length ? `\n\n## הערות העורך הראשי - לתקן לפיהן\n${m.notes.map((n) => `- ${n}`).join("\n")}` : ""}${humanWord(m)}`;
   const writer = new GeminiProvider(s.writerModel, s.geminiKey, s.geminiUrl, "high");
   let usd = 0;
   let text: CheapText = { headline: "", description: "", boldPhrases: [] };
@@ -189,7 +211,7 @@ ${m.condition}${m.notes?.length ? `\n\n## הערות העורך הראשי - ל�
   return { text: { headline: quotes(text.headline), description: quotes(text.description), boldPhrases: text.boldPhrases.map(quotes) }, usd };
 }
 
-type Cut = { crop: number; image: Buffer };
+export type Cut = { crop: number; image: Buffer };
 const asImage = async (c: Cut): Promise<ProviderImage> => {
   const m = await sharp(c.image).metadata();
   return { id: `cut-${c.crop}`, label: `קטע ${c.crop}`, data: c.image, mime: "image/jpeg", detail: "high", width: m.width ?? 0, height: m.height ?? 0 };
@@ -202,7 +224,7 @@ async function reviewText(s: CheapSettings, m: CheapMaterials, draft: CheapText,
         "cheap_review",
         REVIEW_SCHEMA,
         `אתה העורך הראשי של קטלוג מכירות ספרים. כך נכתבים הקטלוגים שלנו:\n${s.writerInstructions}`,
-        `לפניך טיוטה, כל הממצאים, וקטעי הצילום של רישומי הבעלות.\n- headline: כותרת אחת. היא נפתחת במה שמייחד את העותק או המהדורה הזאת לעומת עותקים אחרים של אותו ספר, מה שיגרום לאספן לעצור: רישום, בעלים, חתימה, כתב יד, מהדורה ראשונה, מסורת מיוחדת. לא בהכרח שם המחבר. עד 12 מילים, ואחריה שם הספר. בלי לטעון יותר ממה שידוע.\n- notes: הכתבה היא טקסט מכירה לקונה ולא דוח מחקר. תיקון של טענה שאינה מבוססת הוא מחיקה שלה או "ככל הנראה" אחד, ולעולם לא הוספת הסבר, הסתייגות או אמירה על מה שלא נמצא, לא אומת או לא צולם. הערה על משפט כזה בטיוטה: למחוק אותו. רק תיקונים ממשיים לגוף הכתבה: טענה בלי בסיס בממצאים; השערה או מידע מפורום שנכתבו כעובדה; ממצא חשוב שהושמט; שם או מקום ברישום שלפי הצילום והחקירה צריך להיקרא אחרת (כתוב מה); משפט מילוי או פרט שאינו מלמד את הקונה. אם אין - רשימה ריקה.\n\n## הטיוטה\n${draft.headline}\n${draft.description}\n\n## הממצאים\n${JSON.stringify({ books: m.books, places: m.places, ideas: m.ideas, condition: m.condition })}\n\n## מהרשת\n${m.web}`,
+        `לפניך טיוטה, כל הממצאים, וקטעי הצילום של רישומי הבעלות.\n- headline: כותרת אחת. היא נפתחת במה שמייחד את העותק או המהדורה הזאת לעומת עותקים אחרים של אותו ספר, מה שיגרום לאספן לעצור: רישום, בעלים, חתימה, כתב יד, מהדורה ראשונה, מסורת מיוחדת. לא בהכרח שם המחבר. עד 12 מילים, ואחריה שם הספר. בלי לטעון יותר ממה שידוע.\n- notes: הכתבה היא טקסט מכירה לקונה ולא דוח מחקר. תיקון של טענה שאינה מבוססת הוא מחיקה שלה או "ככל הנראה" אחד, ולעולם לא הוספת הסבר, הסתייגות או אמירה על מה שלא נמצא, לא אומת או לא צולם. הערה על משפט כזה בטיוטה: למחוק אותו. רק תיקונים ממשיים לגוף הכתבה: טענה בלי בסיס בממצאים; השערה או מידע מפורום שנכתבו כעובדה; ממצא חשוב שהושמט; שם או מקום ברישום שלפי הצילום והחקירה צריך להיקרא אחרת (כתוב מה); משפט מילוי או פרט שאינו מלמד את הקונה. אם אין - רשימה ריקה.\n\n## הטיוטה\n${draft.headline}\n${draft.description}\n\n## הממצאים\n${JSON.stringify({ books: m.books, places: m.places, ideas: m.ideas, condition: m.condition })}${m.confirmed?.length ? `\n\n## אדם בדק בצילום ואישר (עובדות ודאיות)\n${m.confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n")}` : ""}${humanWord(m)}\n\n## מהרשת\n${m.web}`,
         await Promise.all(cuts.map(asImage)),
       ),
     );
@@ -216,14 +238,14 @@ async function reviewText(s: CheapSettings, m: CheapMaterials, draft: CheapText,
 
 /** draft, the chief editor's headline and remarks, and a second writing when there are remarks */
 export async function editedText(s: CheapSettings, materials: CheapMaterials, cuts: Cut[]) {
-  const draft = await writeCheapText(s, materials, []);
+  const draft = await writeCheapText(s, materials);
   const parts: CheapPart[] = [{ step: "כתיבה", usd: draft.usd }];
   const review = await reviewText(s, materials, draft.text, cuts);
   parts.push({ step: "קלוד עורך ראשי: כותרת והערות", usd: review.usd });
   let text = draft.text;
   const next = { ...materials, notes: review.notes };
   if (review.notes.length) {
-    const again = await writeCheapText(s, next, []);
+    const again = await writeCheapText(s, next);
     parts.push({ step: "כתיבה לפי ההערות", usd: again.usd });
     text = again.text;
   }
@@ -231,7 +253,8 @@ export async function editedText(s: CheapSettings, materials: CheapMaterials, cu
   return { text, materials: next, parts };
 }
 
-export async function runCheapRoute(s: CheapSettings, context: string, imageList: string, images: CheapImage[], load: (key: string) => Promise<Buffer>) {
+/** everything up to the writing: reading, the handwriting, research, and what to ask the person */
+export async function prepareCheapRoute(s: CheapSettings, context: string, imageList: string, images: CheapImage[], load: (key: string) => Promise<Buffer>) {
   const parts: CheapPart[] = [];
 
   const readRes = await new GeminiProvider(s.readerModel, s.geminiKey, s.geminiUrl, "medium").generate(
@@ -301,7 +324,7 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
         "cheap_expert",
         EXPERT_SCHEMA,
         "אתה מומחה בקריאת כתב יד עברי, חתימות, חותמות ורישומי בעלות.",
-        `הספרים בכרך: ${read.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\n\nאלה קטעים מהצילום המקורי. רישומי בעלות הם החשובים ביותר: קרא אותם אות באות, כולל כתב דהוי ודק, שם אחרי שם.\n- places: לכל קטע, תמלל (מילה מסופקת [?]), ואמור מה הוא (בעלות, חתימה, חותמת, הקדשה, הגהה, רישום סתמי). sure=true רק כשכל השמות נקראו בבירור.\n- ideas: מה מעניין כאן לקונה ולמה (קשרי משפחה, אדם ידוע, רישום היסטורי). רק ממה שקראת; השערה סמן כהשערה.\n- checklist: עד 4 שאלות קצרות לאדם, רק על מה שמשפיע על ערך הפריט ובכללן כל שם שקראת בספק ושאם יאומת יעלה את הערך. guess = הקריאה הטובה ביותר שלך, בקצרה.\nשאל ב-checklist גם על ייחוס שאינו מוכח ושאם יאומת יעלה את הערך (למשל מי כתב רישום).\n\nקריאה ראשונית של אחר (אולי שגויה):\n${firstReadings.join("\n")}${scanned.length ? `\n\nקריאת רישומי הבעלות מרבעי הדפים (קרובים יותר מהקטעים האחרים, אבל ודא בעצמך בתמונה):\n${scanned.join("\n")}` : ""}`,
+        `הספרים בכרך: ${read.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\n\nאלה קטעים מהצילום המקורי. רישומי בעלות הם החשובים ביותר: קרא אותם אות באות, כולל כתב דהוי ודק, שם אחרי שם.\n- places: לכל קטע, תמלל (מילה מסופקת [?]), ואמור מה הוא (בעלות, חתימה, חותמת, הקדשה, הגהה, רישום סתמי). sure=true רק כשכל השמות נקראו בבירור.\n- ideas: מה מעניין כאן לקונה ולמה (קשרי משפחה, אדם ידוע, רישום היסטורי). רק ממה שקראת; השערה סמן כהשערה.\n- checklist: שאלות לאדם שמסתכל באותו צילום. ברירת המחדל היא אפס. שואלים רק כשבלי התשובה הכתבה תחמיץ או תשבש דבר שמשנה את ערך הפריט (בעלים, חתימה, הקדשה, רישום היסטורי שלא נקראו בבירור). שאלה אחת כשיש ספק אחד; לעולם לא כדי למלא, ועד 4. רק מה שאפשר לענות עליו מתוך הכתוב (שם, מילה, מקום, שנה) - לא שאלות על זהות, קרבה או ידע שאינו כתוב בקטע. options = עד 3 קריאות אפשריות, הטובה ראשונה, כל אחת הטקסט עצמו בלבד בלי הסבר; אם אין לך קריאה - ריק. crop = מספר הקטע; box = [שמאל, עליון, ימין, תחתון] בתוך אותו קטע, בסולם 0..1000, סביב השורה שעליה השאלה בלבד.\n\n\nקריאה ראשונית של אחר (אולי שגויה):\n${firstReadings.join("\n")}${scanned.length ? `\n\nקריאת רישומי הבעלות מרבעי הדפים (קרובים יותר מהקטעים האחרים, אבל ודא בעצמך בתמונה):\n${scanned.join("\n")}` : ""}`,
         cuts,
       ),
     );
@@ -309,30 +332,75 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
     parts.push({ step: "קלוד קורא את קטעי כתב היד", usd: usdOf(s.expertModel, res.usage) });
   }
 
-  const owners = expert.places.filter((p) => /בעלות|חתימ|חותמ|הקדש/.test(p.type) && shown[p.crop - 1]);
-
   const web = await search(s, `לפניך ספר עברי ישן שעומד למכירה: החיבורים שבו והרישומים שבעותק. חקור ברשת את שני הדברים, בעד ${SEARCHES} חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות, עם המקור.\n1. כל חיבור: מי המחבר (ובמיוחד כשאין שער או שפרט חסר), איזו מהדורה זו, מי הוציא אותה לאור, האם היא הראשונה, ומה מייחד אותה או את מחברה בעיני אספנים.\n2. האנשים וההפניות שברישומים. רישום שחסר בו פרט מזהה - נסה להשלים אותו לפי מה שכן נקרא (שם, תואר, מקום, קרוב משפחה), ובדוק אם יש קשר בין האנשים, וביניהם לבין החיבור.\n3. כל מי שתרם למהדורה (מלקט, מפרש, מגיה, מוציא לאור): מי היה, בקצרה.\nליד כל ממצא ציין אם המקור הוא קטלוג, ספרייה או מחקר, או פורום ותוכן משתמשים.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
   parts.push({ step: "קלוד חוקר ברשת", usd: web.usd });
 
   const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: [read.missing, read.condition].filter(Boolean).join(" ") };
-  const edited = await editedText(s, materials, [...new Set(owners.map((p) => p.crop))].slice(0, 6).map((crop) => ({ crop, image: shown[crop - 1]! })));
-  parts.push(...edited.parts);
 
+  const drafted = expert.checklist.slice(0, 4);
+  const ask = await worthAsking(s, materials, drafted.map((q, i) => `${i + 1}. ${q.point} (${q.options.join(" / ")})`));
+  parts.push({ step: "מה באמת צריך לשאול", usd: ask.usd });
   const questions: CheapQuestion[] = await Promise.all(
-    expert.checklist.slice(0, 5).map(async (q) => {
-      const cut = shown[q.crop - 1];
-      const image = cut ? (await sharp(cut).resize({ width: 1100, height: 1100, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString("base64") : null;
-      return { point: q.point, guess: q.guess, image };
-    }),
+    drafted
+      .filter((_, i) => ask.keep.includes(i + 1))
+      .map(async (q) => {
+        const cut = shown[q.crop - 1];
+        const image = cut ? (await sharp(await around(cut, q.box)).resize({ width: 1800, height: 1800, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString("base64") : null;
+        return { point: q.point, options: q.options.filter(Boolean).slice(0, 3), image };
+      }),
   );
-  return { ...edited.text, materials: edited.materials, questions, parts };
+  return { materials, questions, angles: ask.angles, parts };
 }
 
-/** a person read what the engines could not: check it on the web and write again from the same findings */
-export async function rewriteCheapRoute(s: CheapSettings, materials: CheapMaterials, confirmed: { point: string; text: string }[]) {
-  const web = await search(s, `אדם קרא בצילום של ספר עברי את הפרטים הבאים. חפש ברשת את האנשים והמקומות, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות.\n\nהפרטים: ${confirmed.map((c) => c.text).join("; ")}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}`);
-  // the editor's notes were about the reading before the person checked it
-  const next: CheapMaterials = { ...materials, notes: [], web: web.text ? `${materials.web}\n\n${web.text}` : materials.web };
-  const written = await writeCheapText(s, next, confirmed);
-  return { ...written.text, materials: next, parts: [{ step: "בדיקת השם שאושר ברשת", usd: web.usd }, { step: "כתיבה מחדש", usd: written.usd }] };
+/** the line the question is about, with room around it for the neighbouring words; the whole cut-out when the box is unusable */
+async function around(cut: Buffer, box: number[]) {
+  const [x0, y0, x1, y1] = box.map((v) => v / 1000);
+  if (box.length !== 4 || !(x1! > x0!) || !(y1! > y0!)) return cut;
+  const { width = 0, height = 0 } = await sharp(cut).metadata();
+  const padX = Math.max(0.08, (x1! - x0!) * 0.2);
+  const padY = Math.max(0.05, (y1! - y0!) * 0.8);
+  const left = Math.round(Math.max(0, x0! - padX) * width);
+  const top = Math.round(Math.max(0, y0! - padY) * height);
+  const w = Math.round(Math.min(1, x1! + padX) * width) - left;
+  const h = Math.round(Math.min(1, y1! + padY) * height) - top;
+  return w > 40 && h > 20 ? sharp(cut).extract({ left, top, width: w, height: h }).toBuffer() : cut;
+}
+
+/** after the research: which of the drafted questions still matter, and whether "what is most interesting" is a real choice */
+async function worthAsking(s: CheapSettings, m: CheapMaterials, questions: string[]) {
+  try {
+    const res = await new ClaudeProvider(HELPER, s.anthropicKey, "medium").generate(
+      request(
+        "cheap_ask",
+        ASK_SCHEMA,
+        "אתה העורך הראשי של קטלוג מכירות ספרים. זמנו של העורך יקר: שואלים אותו רק מה שהכרחי.",
+        `לפניך הממצאים והשאלות שהוצעו לעורך.\n- keep: מספרי השאלות שבאמת צריך לשאול. להשאיר רק שאלה שהתשובה עליה משנה את הכתבה במהותה, שאפשר לענות עליה מתוך הכתוב בצילום, ושהחקירה לא פתרה. שאלה תיאורטית, שאלת ידע או פרט שולי - להשמיט. אפשר שלא נשאר דבר.\n- angles: בדרך כלל ריק. רק כשיש באמת שתיים-שלוש אפשרויות שקולות למה הכי מעניין בעותק לאספן, ואי אפשר להכריע ביניהן - כתוב אותן, כל אחת משפט עד 12 מילים; כשיש דבר אחד בולט - ריק.\n\n## השאלות\n${questions.join("\n") || "(אין)"}\n\n## הממצאים\n${JSON.stringify({ books: m.books, places: m.places, ideas: m.ideas })}\n\n## מהרשת\n${m.web}`,
+      ),
+    );
+    const answer = parseAnswer(res.text, askZ);
+    return { keep: answer.keep, angles: answer.angles.length > 1 ? answer.angles.slice(0, 3) : [], usd: usdOf(HELPER, res.usage) };
+  } catch (err) {
+    log.warn("cheap route question filter failed", { err });
+    return { keep: questions.map((_, i) => i + 1), angles: [] as string[], usd: 0 };
+  }
+}
+
+/** after the person answered (or skipped): research what was confirmed, then write and edit, once */
+export async function finishCheapRoute(s: CheapSettings, materials: CheapMaterials, human: { confirmed: Answer[]; unread: string[]; focus?: string }, cuts: Cut[]) {
+  const parts: CheapPart[] = [];
+  let web = materials.web;
+  if (human.confirmed.length) {
+    const found = await search(s, `אדם קרא בצילום של ספר עברי את הפרטים הבאים, והם ודאיים. חקור ברשת כל אדם ומקום שבהם: מי היה, תולדותיו, מה מייחד אותו, ומה הקשר בינו לבין הספר ושאר האנשים שברישומים. כתוב רק מה שמצאת ומתאים בוודאות, עם המקור.\n\nהפרטים:\n${human.confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n")}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\nהרישומים: ${JSON.stringify(materials.places)}`, FOLLOW_UP_SEARCHES);
+    parts.push({ step: "חקירה על מה שאישרת", usd: found.usd });
+    if (found.text) web = `${web}\n\n## חקירה על מה שאדם אישר\n${found.text}`;
+  }
+  const edited = await editedText(s, { ...materials, ...human, web, notes: [] }, cuts);
+  return { ...edited.text, materials: edited.materials, parts: [...parts, ...edited.parts] };
+}
+
+/** the whole route with nobody answering */
+export async function runCheapRoute(s: CheapSettings, context: string, imageList: string, images: CheapImage[], load: (key: string) => Promise<Buffer>) {
+  const found = await prepareCheapRoute(s, context, imageList, images, load);
+  const written = await finishCheapRoute(s, found.materials, { confirmed: [], unread: [] }, found.questions.flatMap((q, i) => (q.image ? [{ crop: i + 1, image: Buffer.from(q.image, "base64") }] : [])));
+  return { ...written, questions: found.questions, parts: [...found.parts, ...written.parts] };
 }
