@@ -7,13 +7,15 @@ import { parseAnswer } from "./schema";
 import { cropOf } from "./lab-run";
 import { LAB_SEARCH_PRICE_USD } from "./lab-research";
 import { webSearch } from "./research-providers";
+import { scanForOwners } from "./lab-scan";
 import { ClaudeProvider } from "./providers/claude";
 import { GeminiProvider } from "./providers/gemini";
 import type { ProviderImage, ProviderRequest, ProviderResponse } from "./providers/types";
 
 /*
- * The experiment's economical route. Gemini reads all the pages once and boxes the handwriting; only those cut-outs go
- * to Claude; Gemini checks names on the web; the model the system writes with today writes from what was found. What the
+ * The experiment's economical route. Gemini reads all the pages once and boxes the handwriting; the flyleaves and title
+ * pages are searched again piece by piece for owners' names (lab-scan.ts); only the cut-outs and those pieces go to
+ * Claude; Gemini checks names on the web; the model the system writes with today writes from what was found. What the
  * engines could not read for sure is handed to a person with its cut-out: the typed answer is checked on the web and the
  * text is written again from the same findings, without sending a single photo a second time.
  */
@@ -31,6 +33,7 @@ const READ_SCHEMA = object({
   books: list(object({ title: str, author: str, place: str, year: str, printer: str, note: str })),
   places: list(object({ imageId: str, kind: { type: "string", enum: ["ownership", "gloss", "other"] }, x: num, y: num, w: num, h: num, reading: str })),
   condition: str,
+  flyleaves: list(str),
 });
 const EXPERT_SCHEMA = object({
   places: list(object({ crop: num, type: str, text: str, sure: { type: "boolean" } })),
@@ -41,7 +44,7 @@ const WRITE_SCHEMA = object({ headline: str, description: str, boldPhrases: list
 
 const bookZ = z.object({ title: z.string(), author: z.string(), place: z.string(), year: z.string(), printer: z.string(), note: z.string() });
 const placeZ = z.object({ imageId: z.string(), kind: z.string(), x: z.number(), y: z.number(), w: z.number(), h: z.number(), reading: z.string() });
-const readZ = z.object({ books: z.array(bookZ).default([]), places: z.array(placeZ).default([]), condition: z.string().default("") });
+const readZ = z.object({ books: z.array(bookZ).default([]), places: z.array(placeZ).default([]), condition: z.string().default(""), flyleaves: z.array(z.string()).default([]) });
 const expertZ = z.object({
   places: z.array(z.object({ crop: z.number(), type: z.string(), text: z.string(), sure: z.boolean() })).default([]),
   ideas: z.string().default(""),
@@ -128,7 +131,7 @@ async function search(s: CheapSettings, userText: string) {
   }
 }
 
-async function write(s: CheapSettings, m: CheapMaterials, confirmed: { point: string; text: string }[]) {
+export async function writeCheapText(s: CheapSettings, m: CheapMaterials, confirmed: { point: string; text: string }[]) {
   const checked = confirmed.length
     ? `\n\n## אדם בדק בצילום ואישר\n${confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n")}\nאלה עובדות ודאיות. הן גוברות על כל קריאה אחרת למטה (גם על שם שסומן בספק), נכתבות בלי הסתייגות, ואם הן משנות את עיקר הפריט - הכותרת והפתיחה נפתחות בהן.`
     : "";
@@ -138,9 +141,9 @@ ${m.context}
 אין תמונות: כתוב מהממצאים שלמטה. כותרת ותיאור בסגנון דוגמאות הכתיבה, 180-300 מילים, בטון בטוח ומוכר.
 - בכותרת: מה שמעלה את מחיר הפריט, ושל מי הוא (אדם ידוע או קשר אליו קודם לחותמות, להגהות ולפרטי דפוס), בעד 12 מילים, ואחריו שם הספר או הכרך. גם הפסקה הראשונה פותחת בזה.
 - כל חותמת, חתימה ורישום בעלות שנקרא - נכנס לכתבה עם נוסחו. אל תשמיט ממצא.
-- כתוב בביטחון את מה שנקרא. הסתייגות אחת לכל היותר ("ככל הנראה"), ורק על ייחוס לאדם ידוע שאינו מפורש. שם אדם או מקום שמסומן בקריאה [?] או sure=false ולא אושר בידי אדם - אל תכתוב אותו כלל. רמז קרבה (זקני, אבי) מותר לכתוב עם ההסתייגות.
+- כתוב בביטחון את מה שנקרא. הסתייגות אחת לכל היותר ("ככל הנראה"), ורק על ייחוס לאדם ידוע שאינו מפורש. שם אדם או מקום שמסומן בקריאה [?] או sure=false ולא אושר בידי אדם - אל תכתוב אותו כלל. יוצא מן הכלל: כשהשם והתואר או הקהילה שברישום מתאימים, לפי "מהרשת", לאדם ידוע אחד - כתוב אותו, פתח בו, והוסף "ככל הנראה" פעם אחת. אם יש ברישומים גם בנו או אביו - כתוב את שניהם ואת הקשר. רמז קרבה (זקני, אבי) מותר לכתוב עם ההסתייגות.
 - בלי משפטי מילוי ובלי טעויות דפוס של השער: כל משפט צריך לעזור למכור את הפריט. שמות מדפיסים בדיוק כפי שהם ברשימת הספרים.
-- בלי הערות פנימיות. אל תוסיף עובדות שאינן בממצאים. כל חיבור בכרך - עם מקום ושנת הדפוס שלו.
+- לא לכתוב תרגולי קולמוס וספרות, שרבוטים, ציורים ומילים בודדות בלועזית. בציטוט רישום אין סוגריים [...] או [?]: צטט רק את החלק הרצוף שנקרא. מהגהות - לתאר בקצרה, בלי לצטט.\n- מהדורה ראשונה, ומה שנדפס כאן לראשונה (למשל הגהות הגר"א) - אם זה בממצאים, כתוב במפורש.\n- לא לקשור את ההגהות לאדם, לחיבור או לתחום שלו, ולא לתאר לאן הן מפנות, אלא לפי מה שכתוב בהן עצמן.\n- בעלים או אביו הידוע בשם ספרו - הכינוי "בעל ה..." בכותרת.\n- בלי הערות פנימיות. אל תוסיף עובדות שאינן בממצאים. כל חיבור בכרך - עם מקום ושנת הדפוס שלו.
 - פסקה אחרונה: מצב, בסגנון קטלוג ובעד 30 מילים, רק מתוך "תיאור המצב" (כתמים, קרעים, כריכה).${checked}
 
 ## הספרים בכרך
@@ -169,7 +172,7 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
       "cheap_read",
       READ_SCHEMA,
       "אתה מקטלג ספרים עבריים ויודאיקה. אתה רק אוסף ממצאים מהצילומים, בלי לכתוב כתבה.",
-      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה).\n2. places: כל מקום עם כתב יד או חותמת, עד 14, החשובים קודם (בעלות, חתימה, הקדשה, הגהה). חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".`,
+      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה ראשונה, ומה לפי השער או ההקדמה נדפס כאן לראשונה).\n2. places: כל מקום עם כתב יד או חותמת, עד 14, החשובים קודם (בעלות, חתימה, הקדשה, הגהה). חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".\n4. flyleaves: מזהי התמונות שבהן דף מגן, דף ריק, פנים הכריכה או שער עם כתב יד או חותמת, עד 6, העמוסות בכתב קודם.`,
       images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: "high" as const, width: i.width, height: i.height })),
     ),
   );
@@ -206,6 +209,18 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
     }
   }
 
+  // the flyleaves and title pages again, piece by piece: a faded owner's line disappears on a whole page
+  const written_on = [...read.flyleaves, ...read.places.filter((p) => p.kind === "ownership").map((p) => p.imageId)];
+  const pages = [...new Set(written_on)].flatMap((id) => images.filter((i) => i.id === id && !i.zoomBox));
+  const deep = new ClaudeProvider(s.expertModel, s.anthropicKey, "medium");
+  const scan = await scanForOwners((req) => deep.generate(req), pages, load);
+  if (scan.usages.length) parts.push({ step: "קלוד מחפש רישומי בעלות דהויים בדפי המגן", usd: scan.usages.reduce((sum, u) => sum + usdOf(s.expertModel, u), 0) });
+  const scanned = scan.tiles.map((t) => {
+    shown.push(t.data);
+    add(`קטע ${shown.length}, רבע דף`, t.data, t.width, t.height);
+    return `קטע ${shown.length}: ${t.found.map((f) => f.text).join(" | ")}`;
+  });
+
   let expert: z.infer<typeof expertZ> = { places: [], ideas: "", checklist: [] };
   if (shown.length) {
     const res = await new ClaudeProvider(s.expertModel, s.anthropicKey, "high").generate(
@@ -213,7 +228,7 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
         "cheap_expert",
         EXPERT_SCHEMA,
         "אתה מומחה בקריאת כתב יד עברי, חתימות, חותמות ורישומי בעלות.",
-        `הספרים בכרך: ${read.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\n\nאלה קטעים מהצילום המקורי. רישומי בעלות הם החשובים ביותר: קרא אותם אות באות, כולל כתב דהוי ודק, שם אחרי שם.\n- places: לכל קטע, תמלל (מילה מסופקת [?]), ואמור מה הוא (בעלות, חתימה, חותמת, הקדשה, הגהה, רישום סתמי). sure=true רק כשכל השמות נקראו בבירור.\n- ideas: מה מעניין כאן לקונה ולמה (קשרי משפחה, אדם ידוע, רישום היסטורי). רק ממה שקראת; השערה סמן כהשערה.\n- checklist: עד 4 שאלות קצרות לאדם, רק על מה שמשפיע על ערך הפריט ובכללן כל שם שקראת בספק ושאם יאומת יעלה את הערך. guess = הקריאה הטובה ביותר שלך, בקצרה.\n\nקריאה ראשונית של אחר (אולי שגויה):\n${firstReadings.join("\n")}`,
+        `הספרים בכרך: ${read.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\n\nאלה קטעים מהצילום המקורי. רישומי בעלות הם החשובים ביותר: קרא אותם אות באות, כולל כתב דהוי ודק, שם אחרי שם.\n- places: לכל קטע, תמלל (מילה מסופקת [?]), ואמור מה הוא (בעלות, חתימה, חותמת, הקדשה, הגהה, רישום סתמי). sure=true רק כשכל השמות נקראו בבירור.\n- ideas: מה מעניין כאן לקונה ולמה (קשרי משפחה, אדם ידוע, רישום היסטורי). רק ממה שקראת; השערה סמן כהשערה.\n- checklist: עד 4 שאלות קצרות לאדם, רק על מה שמשפיע על ערך הפריט ובכללן כל שם שקראת בספק ושאם יאומת יעלה את הערך. guess = הקריאה הטובה ביותר שלך, בקצרה.\nאם יש בעלות של תלמיד חכם ידוע ויש הגהות בספר, שאל ב-checklist אם ההגהות בכתב ידו.\n\nקריאה ראשונית של אחר (אולי שגויה):\n${firstReadings.join("\n")}${scanned.length ? `\n\nקריאת רישומי הבעלות מרבעי הדפים (קרובים יותר מהקטעים האחרים, אבל ודא בעצמך בתמונה):\n${scanned.join("\n")}` : ""}`,
         cuts,
       ),
     );
@@ -221,11 +236,11 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
     parts.push({ step: "קלוד קורא את קטעי כתב היד", usd: usdOf(s.expertModel, res.usage) });
   }
 
-  const web = await search(s, `חפש ברשת רק את האנשים ואת ההפניות שברישומים שלהלן (לא את הספרים הנפוצים), בעד 4 חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
+  const web = await search(s, `חפש ברשת רק את האנשים ואת ההפניות שברישומים שלהלן (לא את הספרים הנפוצים), בעד 4 חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות. רישום עם שם, תואר וקהילה גם אם שם המשפחה חסר: חפש מי כיהן שם בשם זה, ומה הקשר בינו לשאר השמות ברישומים ולחיבורים שבכרך.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
   parts.push({ step: "ג'ימיני חוקר ברשת", usd: web.usd });
 
   const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: read.condition };
-  const written = await write(s, materials, []);
+  const written = await writeCheapText(s, materials, []);
   parts.push({ step: "כתיבה", usd: written.usd });
 
   const questions: CheapQuestion[] = await Promise.all(
@@ -242,6 +257,6 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
 export async function rewriteCheapRoute(s: CheapSettings, materials: CheapMaterials, confirmed: { point: string; text: string }[]) {
   const web = await search(s, `אדם קרא בצילום של ספר עברי את הפרטים הבאים. חפש ברשת את האנשים והמקומות, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות.\n\nהפרטים: ${confirmed.map((c) => c.text).join("; ")}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}`);
   const next: CheapMaterials = { ...materials, web: web.text ? `${materials.web}\n\n${web.text}` : materials.web };
-  const written = await write(s, next, confirmed);
+  const written = await writeCheapText(s, next, confirmed);
   return { ...written.text, materials: next, parts: [{ step: "בדיקת השם שאושר ברשת", usd: web.usd }, { step: "כתיבה מחדש", usd: written.usd }] };
 }
