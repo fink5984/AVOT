@@ -1,6 +1,6 @@
 import { authenticateUser } from "@/server/auth/principal";
 import { json, parseJson, route } from "@/server/http";
-import { assertLabPassword, getLabState, labSchema, runLab } from "@/server/services/ai-lab";
+import { assertLabPassword, getLabState, labSchema, rewriteCheap, runCheap, runLab } from "@/server/services/ai-lab";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -11,5 +11,7 @@ export const POST = route<Ctx>(async (req, { params }) => {
   const input = await parseJson(req, labSchema);
   assertLabPassword(user.userId, input.password);
   if (input.action === "run") await runLab(user, id, input.addendum?.trim() || null);
+  if (input.action === "cheap") await runCheap(user, id);
+  if (input.action === "rewrite") await rewriteCheap(user, id, input.answers ?? []);
   return json(await getLabState(user, id));
 });

@@ -1,0 +1,247 @@
+import "server-only";
+import sharp from "sharp";
+import { z } from "zod";
+import { log } from "../log";
+import { computeCost } from "./pricing";
+import { parseAnswer } from "./schema";
+import { cropOf } from "./lab-run";
+import { LAB_SEARCH_PRICE_USD } from "./lab-research";
+import { webSearch } from "./research-providers";
+import { ClaudeProvider } from "./providers/claude";
+import { GeminiProvider } from "./providers/gemini";
+import type { ProviderImage, ProviderRequest, ProviderResponse } from "./providers/types";
+
+/*
+ * The experiment's economical route. Gemini reads all the pages once and boxes the handwriting; only those cut-outs go
+ * to Claude; Gemini checks names on the web; the model the system writes with today writes from what was found. What the
+ * engines could not read for sure is handed to a person with its cut-out: the typed answer is checked on the web and the
+ * text is written again from the same findings, without sending a single photo a second time.
+ */
+
+const PLACES_FOR_EXPERT = 12;
+const PAD_X = 0.07;
+const PAD_Y = 0.04;
+
+const str = { type: "string" };
+const num = { type: "number" };
+const list = (items: unknown) => ({ type: "array", items });
+const object = (properties: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+
+const READ_SCHEMA = object({
+  books: list(object({ title: str, author: str, place: str, year: str, printer: str, note: str })),
+  places: list(object({ imageId: str, kind: { type: "string", enum: ["ownership", "gloss", "other"] }, x: num, y: num, w: num, h: num, reading: str })),
+  condition: str,
+});
+const EXPERT_SCHEMA = object({
+  places: list(object({ crop: num, type: str, text: str, sure: { type: "boolean" } })),
+  ideas: str,
+  checklist: list(object({ point: str, guess: str, crop: num })),
+});
+const WRITE_SCHEMA = object({ headline: str, description: str, boldPhrases: list(str) });
+
+const bookZ = z.object({ title: z.string(), author: z.string(), place: z.string(), year: z.string(), printer: z.string(), note: z.string() });
+const placeZ = z.object({ imageId: z.string(), kind: z.string(), x: z.number(), y: z.number(), w: z.number(), h: z.number(), reading: z.string() });
+const readZ = z.object({ books: z.array(bookZ).default([]), places: z.array(placeZ).default([]), condition: z.string().default("") });
+const expertZ = z.object({
+  places: z.array(z.object({ crop: z.number(), type: z.string(), text: z.string(), sure: z.boolean() })).default([]),
+  ideas: z.string().default(""),
+  checklist: z.array(z.object({ point: z.string(), guess: z.string().default(""), crop: z.number() })).default([]),
+});
+const writeZ = z.object({ headline: z.string(), description: z.string(), boldPhrases: z.array(z.string()).default([]) });
+
+/** what the text is written from; kept with the result so it can be written again without the photos */
+export interface CheapMaterials {
+  context: string;
+  books: z.infer<typeof bookZ>[];
+  places: z.infer<typeof expertZ>["places"];
+  ideas: string;
+  web: string;
+  condition: string;
+}
+export interface CheapQuestion {
+  point: string;
+  guess: string;
+  /** JPEG, base64: the cut-out the question is about */
+  image: string | null;
+}
+export interface CheapPart {
+  step: string;
+  usd: number;
+}
+export interface CheapImage {
+  id: string;
+  label: string;
+  data: Buffer;
+  mime: ProviderImage["mime"];
+  width: number;
+  height: number;
+  sourceKey: string;
+  rotation: number;
+  zoomBox: { x: number; y: number; w: number; h: number } | null;
+}
+export interface CheapSettings {
+  geminiKey: string;
+  anthropicKey: string;
+  geminiUrl: string;
+  readerModel: string;
+  expertModel: string;
+  writerModel: string;
+  /** the instructions and style examples the system writes with today */
+  writerInstructions: string;
+}
+export interface CheapText {
+  headline: string;
+  description: string;
+  boldPhrases: string[];
+}
+
+// the price is looked up by the model that was asked for: the one reported back can carry a version suffix with no price
+const usdOf = (model: string, usage: ProviderResponse["usage"]) => computeCost(model, usage, { usageReported: !!usage }).costUsd ?? 0;
+const request = (name: string, schema: unknown, instructions: string, userText: string, images: ProviderImage[] = []): ProviderRequest => ({
+  instructions,
+  cacheKey: `avot-cheap-${name}`,
+  userText,
+  images,
+  schemaName: name,
+  schema: schema as Record<string, unknown>,
+  maxOutputTokens: 32_000,
+  timeoutMs: 10 * 60 * 1000,
+  inlineBytes: 18 * 1024 * 1024,
+});
+
+async function search(s: CheapSettings, userText: string) {
+  const ask = () =>
+    webSearch({ provider: "gemini", model: s.readerModel, apiKey: s.geminiKey, baseUrl: s.geminiUrl, instructions: "", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, schema: {}, schemaName: "cheap_search", jsonHint: "", maxSearches: 4, maxOutputTokens: 6000, timeoutMs: 5 * 60 * 1000 });
+  const cost = (r: Awaited<ReturnType<typeof ask>>) => usdOf(s.readerModel, r.usage) + r.searches * LAB_SEARCH_PRICE_USD.gemini;
+  try {
+    let found = await ask();
+    let usd = cost(found);
+    if (!found.searches) {
+      found = await ask();
+      usd += cost(found);
+    }
+    // an answer without a single search is from memory: not used
+    return { text: found.searches ? found.text : "", usd };
+  } catch (err) {
+    log.warn("cheap route search failed", { err });
+    return { text: "", usd: 0 };
+  }
+}
+
+async function write(s: CheapSettings, m: CheapMaterials, confirmed: { point: string; text: string }[]) {
+  const checked = confirmed.length
+    ? `\n\n## אדם בדק בצילום ואישר\n${confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n")}\nאלה עובדות ודאיות. הן גוברות על כל קריאה אחרת למטה (גם על שם שסומן בספק), נכתבות בלי הסתייגות, ואם הן משנות את עיקר הפריט - הכותרת והפתיחה נפתחות בהן.`
+    : "";
+  const userText = `# משימת כתיבה
+${m.context}
+
+אין תמונות: כתוב מהממצאים שלמטה. כותרת ותיאור בסגנון דוגמאות הכתיבה, 180-300 מילים, בטון בטוח ומוכר.
+- בכותרת: מה שמעלה את מחיר הפריט, ושל מי הוא (אדם ידוע או קשר אליו קודם לחותמות, להגהות ולפרטי דפוס), בעד 12 מילים, ואחריו שם הספר או הכרך. גם הפסקה הראשונה פותחת בזה.
+- כל חותמת, חתימה ורישום בעלות שנקרא - נכנס לכתבה עם נוסחו. אל תשמיט ממצא.
+- כתוב בביטחון את מה שנקרא. הסתייגות אחת לכל היותר ("ככל הנראה"), ורק על ייחוס לאדם ידוע שאינו מפורש. שם אדם או מקום שמסומן בקריאה [?] או sure=false ולא אושר בידי אדם - אל תכתוב אותו כלל. רמז קרבה (זקני, אבי) מותר לכתוב עם ההסתייגות.
+- בלי משפטי מילוי ובלי טעויות דפוס של השער: כל משפט צריך לעזור למכור את הפריט. שמות מדפיסים בדיוק כפי שהם ברשימת הספרים.
+- בלי הערות פנימיות. אל תוסיף עובדות שאינן בממצאים. כל חיבור בכרך - עם מקום ושנת הדפוס שלו.
+- פסקה אחרונה: מצב, בסגנון קטלוג ובעד 30 מילים, רק מתוך "תיאור המצב" (כתמים, קרעים, כריכה).${checked}
+
+## הספרים בכרך
+${JSON.stringify(m.books)}
+
+## כתב יד וחותמות
+${JSON.stringify(m.places)}
+
+## מה מעניין
+${m.ideas}
+
+## מהרשת
+${m.web}
+
+## תיאור המצב
+${m.condition}`;
+  const res = await new GeminiProvider(s.writerModel, s.geminiKey, s.geminiUrl, "high").generate(request("cheap_write", WRITE_SCHEMA, s.writerInstructions, userText));
+  return { text: parseAnswer(res.text, writeZ) as CheapText, usd: usdOf(s.writerModel, res.usage) };
+}
+
+export async function runCheapRoute(s: CheapSettings, context: string, imageList: string, images: CheapImage[], load: (key: string) => Promise<Buffer>) {
+  const parts: CheapPart[] = [];
+
+  const readRes = await new GeminiProvider(s.readerModel, s.geminiKey, s.geminiUrl, "medium").generate(
+    request(
+      "cheap_read",
+      READ_SCHEMA,
+      "אתה מקטלג ספרים עבריים ויודאיקה. אתה רק אוסף ממצאים מהצילומים, בלי לכתוב כתבה.",
+      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה).\n2. places: כל מקום עם כתב יד או חותמת, עד 14, החשובים קודם (בעלות, חתימה, הקדשה, הגהה). חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".`,
+      images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: "high" as const, width: i.width, height: i.height })),
+    ),
+  );
+  const read = parseAnswer(readRes.text, readZ);
+  parts.push({ step: "ג'ימיני קורא את כל הדפים", usd: usdOf(s.readerModel, readRes.usage) });
+
+  // ownership first; the reader's boxes are tight or slightly off, so the writing gets room around it
+  const picks = [...read.places].sort((a, b) => (a.kind === "ownership" ? 0 : 1) - (b.kind === "ownership" ? 0 : 1)).slice(0, PLACES_FOR_EXPERT);
+  const cuts: ProviderImage[] = [];
+  const shown: Buffer[] = [];
+  const firstReadings: string[] = [];
+  const add = (label: string, data: Buffer, width: number, height: number) => cuts.push({ id: `cut-${cuts.length + 1}`, label, data, mime: "image/jpeg", detail: "high", width, height });
+  for (const p of picks) {
+    const img = images.find((i) => i.id === p.imageId);
+    if (!img) continue;
+    const z = img.zoomBox;
+    const box = z ? { x: z.x + p.x * z.w, y: z.y + p.y * z.h, w: p.w * z.w, h: p.h * z.h } : { x: p.x, y: p.y, w: p.w, h: p.h };
+    const x = Math.max(0, box.x - PAD_X);
+    const y = Math.max(0, box.y - PAD_Y);
+    const source = await load(img.sourceKey);
+    const cut = await cropOf(source, img.rotation, { x, y, w: Math.min(1 - x, box.w + 2 * PAD_X), h: Math.min(1 - y, box.h + 2 * PAD_Y) });
+    if (!cut) continue;
+    shown.push(cut.data);
+    const n = shown.length;
+    firstReadings.push(`קטע ${n}: ${p.reading}`);
+    add(`קטע ${n}`, cut.data, cut.info.width, cut.info.height);
+    if (box.h > box.w * 3) {
+      // writing that runs down the page (along the fold) cannot be read sideways: it is sent turned both ways
+      for (const turn of [90, 270]) add(`קטע ${n}, מסובב (כתב לאורך)`, await sharp(cut.data).rotate(turn).jpeg({ quality: 92 }).toBuffer(), cut.info.height, cut.info.width);
+    } else if (p.kind === "ownership") {
+      // ownership decides the price: the same place again, cut tight so the writing is large, with stronger contrast
+      const near = await cropOf(source, img.rotation, box);
+      if (near) add(`קטע ${n}, מקרוב ובניגוד מוגבר`, await sharp(near.data).resize({ width: 2000, height: 2000, fit: "inside" }).grayscale().normalize().sharpen({ sigma: 1.2 }).jpeg({ quality: 92 }).toBuffer(), near.info.width, near.info.height);
+    }
+  }
+
+  let expert: z.infer<typeof expertZ> = { places: [], ideas: "", checklist: [] };
+  if (shown.length) {
+    const res = await new ClaudeProvider(s.expertModel, s.anthropicKey, "high").generate(
+      request(
+        "cheap_expert",
+        EXPERT_SCHEMA,
+        "אתה מומחה בקריאת כתב יד עברי, חתימות, חותמות ורישומי בעלות.",
+        `הספרים בכרך: ${read.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\n\nאלה קטעים מהצילום המקורי. רישומי בעלות הם החשובים ביותר: קרא אותם אות באות, כולל כתב דהוי ודק, שם אחרי שם.\n- places: לכל קטע, תמלל (מילה מסופקת [?]), ואמור מה הוא (בעלות, חתימה, חותמת, הקדשה, הגהה, רישום סתמי). sure=true רק כשכל השמות נקראו בבירור.\n- ideas: מה מעניין כאן לקונה ולמה (קשרי משפחה, אדם ידוע, רישום היסטורי). רק ממה שקראת; השערה סמן כהשערה.\n- checklist: עד 4 שאלות קצרות לאדם, רק על מה שמשפיע על ערך הפריט ובכללן כל שם שקראת בספק ושאם יאומת יעלה את הערך. guess = הקריאה הטובה ביותר שלך, בקצרה.\n\nקריאה ראשונית של אחר (אולי שגויה):\n${firstReadings.join("\n")}`,
+        cuts,
+      ),
+    );
+    expert = parseAnswer(res.text, expertZ);
+    parts.push({ step: "קלוד קורא את קטעי כתב היד", usd: usdOf(s.expertModel, res.usage) });
+  }
+
+  const web = await search(s, `חפש ברשת רק את האנשים ואת ההפניות שברישומים שלהלן (לא את הספרים הנפוצים), בעד 4 חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
+  parts.push({ step: "ג'ימיני חוקר ברשת", usd: web.usd });
+
+  const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: read.condition };
+  const written = await write(s, materials, []);
+  parts.push({ step: "כתיבה", usd: written.usd });
+
+  const questions: CheapQuestion[] = await Promise.all(
+    expert.checklist.slice(0, 5).map(async (q) => {
+      const cut = shown[q.crop - 1];
+      const image = cut ? (await sharp(cut).resize({ width: 1100, height: 1100, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString("base64") : null;
+      return { point: q.point, guess: q.guess, image };
+    }),
+  );
+  return { ...written.text, materials, questions, parts };
+}
+
+/** a person read what the engines could not: check it on the web and write again from the same findings */
+export async function rewriteCheapRoute(s: CheapSettings, materials: CheapMaterials, confirmed: { point: string; text: string }[]) {
+  const web = await search(s, `אדם קרא בצילום של ספר עברי את הפרטים הבאים. חפש ברשת את האנשים והמקומות, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות.\n\nהפרטים: ${confirmed.map((c) => c.text).join("; ")}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}`);
+  const next: CheapMaterials = { ...materials, web: web.text ? `${materials.web}\n\n${web.text}` : materials.web };
+  const written = await write(s, next, confirmed);
+  return { ...written.text, materials: next, parts: [{ step: "בדיקת השם שאושר ברשת", usd: web.usd }, { step: "כתיבה מחדש", usd: written.usd }] };
+}

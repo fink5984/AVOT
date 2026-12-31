@@ -9,7 +9,7 @@ import { api, errorMessage } from "@/lib/api";
 import type { LabState } from "@/server/services/ai-lab";
 
 const NAMES = { gemini: "ג'ימיני", openai: "OpenAI", claude: "קלוד" } as const;
-type Tab = keyof typeof NAMES | "current";
+type Tab = keyof typeof NAMES | "cheap" | "current";
 
 /** the description as written, with the phrases the model marked shown in bold */
 function Bolded({ text, phrases }: { text: string; phrases: string[] }) {
@@ -24,14 +24,14 @@ export function AiLabButton({ itemId }: { itemId: string }) {
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [state, setState] = useState<LabState | null>(null);
-  const [tab, setTab] = useState<Tab>("gemini");
+  const [tab, setTab] = useState<Tab>("cheap");
   const [improve, setImprove] = useState(true);
   const [addendum, setAddendum] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const call = useCallback(
-    (action: "state" | "run", extra: { addendum?: string | null } = {}) => api<LabState>(`/api/inventory/${itemId}/ai/lab`, { method: "POST", json: { action, password, ...extra } }),
+    (action: "state" | "run" | "cheap" | "rewrite", extra: { addendum?: string | null; answers?: { index: number; text: string }[] } = {}) => api<LabState>(`/api/inventory/${itemId}/ai/lab`, { method: "POST", json: { action, password, ...extra } }),
     [itemId, password],
   );
 
@@ -61,7 +61,19 @@ export function AiLabButton({ itemId }: { itemId: string }) {
     }
   };
 
-  const running = !!state?.running;
+  const start = async (action: "cheap" | "rewrite", answers?: { index: number; text: string }[]) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setState(await call(action, { answers }));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const running = !!state?.running || !!state?.cheap.running;
   // The dialog opens itself after it renders, so the field is focused from here.
   const passwordRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -104,8 +116,8 @@ export function AiLabButton({ itemId }: { itemId: string }) {
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
-              <Button variant="primary" loading={busy || running} onClick={run}>
-                {running ? "מנתח..." : hasResults ? "להריץ שוב" : "לנתח עם 3 המנועים"}
+              <Button variant="primary" loading={busy || !!state.running} onClick={run}>
+                {state.running ? "מנתח..." : hasResults ? "להריץ שוב" : "לנתח עם 3 המנועים"}
               </Button>
               <label className="flex items-center gap-1.5 text-[13px]">
                 <input type="checkbox" checked={improve} onChange={(e) => setImprove(e.target.checked)} />
@@ -127,11 +139,14 @@ export function AiLabButton({ itemId }: { itemId: string }) {
               onChange={setTab}
               label="תוצאות לפי מנוע"
               items={[
+                { value: "cheap" as Tab, label: "המסלול החסכוני", adornment: state.cheap.running ? <Loader2 className="size-3.5 animate-spin" /> : undefined },
                 ...state.engines.map((e) => ({ value: e.engine as Tab, label: NAMES[e.engine], adornment: e.pending ? <Loader2 className="size-3.5 animate-spin" /> : undefined })),
                 { value: "current", label: "מה שבספר היום" },
               ]}
             />
-            {tab === "current" ? (
+            {tab === "cheap" ? (
+              <Cheap cheap={state.cheap} busy={busy} onRun={() => void start("cheap")} onRewrite={(answers) => void start("rewrite", answers)} />
+            ) : tab === "current" ? (
               <Answer headline={state.current.headline} description={state.current.description} empty="לספר עדיין אין כותרת ותיאור." />
             ) : engine ? (
               <div className="space-y-3">
@@ -162,6 +177,76 @@ export function AiLabButton({ itemId }: { itemId: string }) {
         {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
       </Dialog>
     </>
+  );
+}
+
+/** the economical route: its text, what it cost, and the places a person should read for it */
+function Cheap({ cheap, busy, onRun, onRewrite }: { cheap: LabState["cheap"]; busy: boolean; onRun: () => void; onRewrite: (answers: { index: number; text: string }[]) => void }) {
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const given = Object.entries(answers)
+    .map(([index, text]) => ({ index: Number(index), text: text.trim() }))
+    .filter((a) => a.text);
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="primary" loading={busy || cheap.running} disabled={!!cheap.missingKeys.length} onClick={onRun}>
+          {cheap.running ? "עובד..." : cheap.description ? "לנתח מחדש" : "לנתח במסלול החסכוני"}
+        </Button>
+        {cheap.costUsd !== null && (
+          <span className="text-[12px] text-muted">
+            ${cheap.costUsd.toFixed(2)}
+            {cheap.seconds !== null && ` · ${cheap.seconds} שניות`}
+          </span>
+        )}
+      </div>
+      {!!cheap.missingKeys.length && (
+        <p className="text-[13px] text-warn">
+          חסר מפתח בשרת: <span dir="ltr" className="font-mono">{cheap.missingKeys.join(", ")}</span>
+        </p>
+      )}
+      {cheap.error && <p className="text-[13px] text-danger">{cheap.error}</p>}
+      {!cheap.error && <Answer headline={cheap.headline} description={cheap.description} phrases={cheap.boldPhrases} empty={cheap.running ? "זה לוקח כמה דקות." : "עדיין לא הורץ."} />}
+      {!!cheap.parts.length && (
+        <details className="text-[13px]">
+          <summary className="cursor-pointer text-muted">פירוט המחיר</summary>
+          <ul className="mt-1">
+            {cheap.parts.map((p, i) => (
+              <li key={i}>
+                {p.step}: ${p.usd.toFixed(3)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {!!cheap.questions.length && (
+        <form
+          className="space-y-3 border-t border-rule-strong pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onRewrite(given);
+          }}
+        >
+          <h4 className="text-[14px] font-semibold">לבדיקה שלך: מה שהמנועים לא קראו בוודאות</h4>
+          {cheap.questions.map((q, i) => {
+            const done = cheap.confirmed.find((c) => c.point === q.point);
+            return (
+              <div key={q.point} className="space-y-1 text-[13px]">
+                <label className="block">
+                  {q.point}
+                  {q.guess && <span className="text-muted"> (קריאת המנוע: {q.guess})</span>}
+                  <input value={answers[i] ?? done?.text ?? ""} onChange={(e) => setAnswers((a) => ({ ...a, [i]: e.target.value }))} placeholder="מה כתוב? (אפשר להשאיר ריק)" className="mt-1 h-9 w-full rounded-md border border-rule-strong bg-paper px-3" />
+                </label>
+                {/* eslint-disable-next-line @next/next/no-img-element -- a generated cut-out, not a stored file */}
+                {q.image && <img src={`data:image/jpeg;base64,${q.image}`} alt="הקטע מהצילום" className="max-h-80 rounded-md border border-rule-strong" />}
+              </div>
+            );
+          })}
+          <Button type="submit" variant="primary" loading={busy || cheap.running} disabled={!given.length}>
+            לכתוב מחדש לפי מה שהקלדתי
+          </Button>
+        </form>
+      )}
+    </div>
   );
 }
 

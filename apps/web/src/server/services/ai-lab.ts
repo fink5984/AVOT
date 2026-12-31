@@ -13,6 +13,7 @@ import { prepareImages } from "../ai/images";
 import { buildAnalysisText, buildInstructions } from "../ai/prompt-builder";
 import { ANALYSIS_JSON_SCHEMA } from "../ai/schema";
 import { LAB_PAGE_EDGE, readWithCloserLook } from "../ai/lab-run";
+import { rewriteCheapRoute, runCheapRoute, type CheapImage, type CheapMaterials, type CheapPart, type CheapQuestion, type CheapSettings } from "../ai/lab-cheap";
 import { LAB_SEARCH_PRICE_USD, researchAnswer, type LabResearch } from "../ai/lab-research";
 import { storage } from "../storage";
 import { ensureParagraphs, stripImageIds, stripMeasurements } from "../ai/mapper";
@@ -53,8 +54,13 @@ const MAX_OUTPUT = 48_000;
 const TIMEOUT_MS = 12 * 60 * 1000;
 const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 
+/** the economical route's rows (provider column) */
+const CHEAP = "cheap";
+
 export const labSchema = z.object({
-  action: z.enum(["state", "run"]),
+  action: z.enum(["state", "run", "cheap", "rewrite"]),
+  /** "rewrite": what a person read, by the question's place in the list */
+  answers: z.array(z.object({ index: z.number().int().min(0).max(9), text: z.string().trim().max(300) })).max(10).optional(),
   password: z.string().max(100),
   /** null / omitted = the regular instructions only */
   addendum: z.string().max(8000).nullish(),
@@ -82,7 +88,8 @@ async function ownItem(user: UserPrincipal, itemId: string) {
 
 export async function getLabState(user: UserPrincipal, itemId: string) {
   const item = await ownItem(user, itemId);
-  const rows = await db.inventoryAnalysis.findMany({ where: { organizationId: user.organizationId, inventoryItemId: itemId, kind: LAB_KIND }, orderBy: { createdAt: "desc" }, take: 30 });
+  const all = await db.inventoryAnalysis.findMany({ where: { organizationId: user.organizationId, inventoryItemId: itemId, kind: LAB_KIND }, orderBy: { createdAt: "desc" }, take: 40 });
+  const rows = all.filter((r) => r.provider !== CHEAP);
   const active = running.get(itemId);
   const labId = active?.labId ?? (rows[0]?.input as { labId?: string } | null)?.labId ?? null;
   const last = rows.filter((r) => (r.input as { labId?: string } | null)?.labId === labId);
@@ -90,6 +97,7 @@ export async function getLabState(user: UserPrincipal, itemId: string) {
     current: { headline: item.catalogHeadline, description: item.catalogDescription },
     defaultAddendum: LAB_ADDENDUM,
     addendum: (last[0]?.input as { addendum?: string | null } | undefined)?.addendum,
+    cheap: cheapState(all.find((r) => r.provider === CHEAP), runningCheap.get(itemId)),
     running: !!active,
     startedAt: active ? new Date(active.startedAt).toISOString() : null,
     engines: ENGINES.map((engine) => {
@@ -213,4 +221,132 @@ export async function runLab(user: UserPrincipal, itemId: string, addendum: stri
     running.delete(itemId);
     throw err;
   }
+}
+
+/* ---------------- the economical route ---------------- */
+
+interface CheapResult {
+  headline: string;
+  description: string;
+  boldPhrases: string[];
+  materials: CheapMaterials;
+  questions: CheapQuestion[];
+  parts: CheapPart[];
+  confirmed: { point: string; text: string }[];
+}
+
+const runningCheap = new Map<string, number>();
+
+function cheapState(row: { result: unknown; error: string | null; costUsd: unknown; durationMs: number | null } | undefined, startedAt: number | undefined) {
+  const out = (row?.result ?? null) as CheapResult | null;
+  return {
+    running: startedAt !== undefined,
+    missingKeys: ["GEMINI_API_KEY", "ANTHROPIC_API_KEY"].filter((k) => !process.env[k]),
+    headline: out?.headline ?? null,
+    description: out?.description ?? null,
+    boldPhrases: out?.boldPhrases ?? [],
+    questions: out?.questions ?? [],
+    confirmed: out?.confirmed ?? [],
+    parts: out?.parts ?? [],
+    costUsd: row?.costUsd == null ? null : Number(row.costUsd),
+    seconds: row?.durationMs ? Math.round(row.durationMs / 1000) : null,
+    error: row?.error ?? null,
+  };
+}
+
+async function cheapSettings(organizationId: string): Promise<CheapSettings> {
+  const settings = await getAiSettings(organizationId);
+  return {
+    geminiKey: process.env.GEMINI_API_KEY!,
+    anthropicKey: process.env.ANTHROPIC_API_KEY!,
+    geminiUrl: settings.cfg.BOOK_AI_GEMINI_BASE_URL,
+    readerModel: model("gemini"),
+    expertModel: model("claude"),
+    writerModel: settings.cfg.BOOK_AI_GEMINI_MODEL,
+    writerInstructions: buildInstructions(settings.lib, settings.parts),
+  };
+}
+
+const tidyText = <T extends { headline: string; description: string }>(t: T): T => ({
+  ...t,
+  headline: cleanAiText(stripImageIds(t.headline), 300) ?? "",
+  description: cleanAiText(ensureParagraphs(stripMeasurements(stripImageIds(t.description))), 20_000) ?? "",
+});
+
+/** starts the work and returns at once; the outcome (or the error) becomes one "ai_lab" row */
+function startCheap(user: UserPrincipal, itemId: string, imageCount: number, job: () => Promise<CheapResult>, spentBefore: number) {
+  const started = Date.now();
+  runningCheap.set(itemId, started);
+  const row = { organizationId: user.organizationId, inventoryItemId: itemId, kind: LAB_KIND, provider: CHEAP, model: CHEAP, requestKey: randomUUID(), imageCount, requestCount: 4, input: asJson({}), startedAt: new Date(started) };
+  void (async () => {
+    try {
+      const result = await job();
+      const costUsd = spentBefore + result.parts.reduce((n, p) => n + p.usd, 0);
+      await db.inventoryAnalysis.create({ data: { ...row, status: "COMPLETED", result: asJson(result), costUsd, costEstimated: false, durationMs: Date.now() - started, finishedAt: new Date() } });
+    } catch (err) {
+      log.warn("ai lab cheap route failed", { itemId, err });
+      const message = err instanceof Error ? err.message : "שגיאה";
+      await db.inventoryAnalysis.create({ data: { ...row, status: "FAILED", error: message.slice(0, 1000), durationMs: Date.now() - started, finishedAt: new Date() } });
+    } finally {
+      runningCheap.delete(itemId);
+    }
+  })().catch((err) => log.warn("ai lab cheap route could not be saved", { itemId, err }));
+}
+
+function assertCheapKeys() {
+  const missing = ["GEMINI_API_KEY", "ANTHROPIC_API_KEY"].filter((k) => !process.env[k]);
+  if (missing.length) throw new AppError("CONFLICT", `חסר מפתח בשרת: ${missing.join(", ")}`);
+}
+
+export async function runCheap(user: UserPrincipal, itemId: string) {
+  const item = await ownItem(user, itemId);
+  if (runningCheap.has(itemId)) return;
+  assertCheapKeys();
+  rateLimit(`ai-lab-run:${user.organizationId}`, 30, 60 * 60 * 1000);
+
+  const settings = await getAiSettings(user.organizationId);
+  const baseline = await ensureBaseline(item.id);
+  const context = contextFromBaseline(baseline, item);
+  const manuscript = ["MANUSCRIPT", "LETTER", "DOCUMENT"].includes(baseline.fields.itemType ?? "");
+  const prepared = await prepareImages(user.organizationId, item.id, { ...settings.cfg, BOOK_AI_IMAGE_MAX_EDGE: 2048 }, { manuscript });
+  if (!prepared.images.length) throw new AppError("CONFLICT", "אין לספר תמונות לניתוח");
+  const rotations = new Map((await db.photoAsset.findMany({ where: { inventoryItemId: item.id }, select: { id: true, rotation: true } })).map((a) => [a.id, a.rotation]));
+  const images: CheapImage[] = prepared.images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, width: i.width, height: i.height, sourceKey: i.sourceKey, rotation: rotations.get(i.assetId) ?? 0, zoomBox: i.zoomBox }));
+  const store = storage();
+  const cheap = await cheapSettings(user.organizationId);
+  startCheap(
+    user,
+    item.id,
+    prepared.images.filter((i) => !i.zoomOf).length,
+    async () => {
+      const out = await runCheapRoute(cheap, buildAnalysisText(context, [], { skipped: [] }), buildAnalysisText(context, prepared.images, { skipped: [] }), images, (k) => store.getBuffer(k));
+      return { ...tidyText(out), confirmed: [] };
+    },
+    0,
+  );
+}
+
+export async function rewriteCheap(user: UserPrincipal, itemId: string, answers: { index: number; text: string }[]) {
+  await ownItem(user, itemId);
+  if (runningCheap.has(itemId)) return;
+  assertCheapKeys();
+  const last = await db.inventoryAnalysis.findFirst({ where: { organizationId: user.organizationId, inventoryItemId: itemId, kind: LAB_KIND, provider: CHEAP, status: "COMPLETED" }, orderBy: { createdAt: "desc" } });
+  const before = (last?.result ?? null) as CheapResult | null;
+  if (!last || !before) throw new AppError("CONFLICT", "צריך קודם להריץ את המסלול החסכוני");
+  const given = answers.flatMap((a) => (a.text && before.questions[a.index] ? [{ point: before.questions[a.index]!.point, text: a.text }] : []));
+  if (!given.length) throw new AppError("CONFLICT", "לא הוקלדה אף תשובה");
+  rateLimit(`ai-lab-run:${user.organizationId}`, 30, 60 * 60 * 1000);
+  const cheap = await cheapSettings(user.organizationId);
+  // an answer given now replaces an earlier one to the same question
+  const confirmed = [...before.confirmed.filter((c) => !given.some((g) => g.point === c.point)), ...given];
+  startCheap(
+    user,
+    itemId,
+    last.imageCount ?? 0,
+    async () => {
+      const out = await rewriteCheapRoute(cheap, before.materials, confirmed);
+      return { ...tidyText(out), questions: before.questions, parts: [...before.parts, ...out.parts], confirmed };
+    },
+    0,
+  );
 }
