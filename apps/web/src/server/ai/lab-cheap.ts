@@ -39,6 +39,7 @@ const EXPERT_SCHEMA = object({
   ideas: str,
   checklist: list(object({ point: str, guess: str, crop: num })),
 });
+const REVIEW_SCHEMA = object({ headline: str, notes: list(str) });
 const WRITE_SCHEMA = object({ headline: str, description: str, boldPhrases: list(str) });
 
 const bookZ = z.object({ title: z.string(), author: z.string(), place: z.string(), year: z.string(), printer: z.string(), note: z.string() });
@@ -49,6 +50,7 @@ const expertZ = z.object({
   ideas: z.string().default(""),
   checklist: z.array(z.object({ point: z.string(), guess: z.string().default(""), crop: z.number() })).default([]),
 });
+const reviewZ = z.object({ headline: z.string(), notes: z.array(z.string()).default([]) });
 const writeZ = z.object({ headline: z.string(), description: z.string(), boldPhrases: z.array(z.string()).default([]) });
 
 /** what the text is written from; kept with the result so it can be written again without the photos */
@@ -59,6 +61,8 @@ export interface CheapMaterials {
   ideas: string;
   web: string;
   condition: string;
+  /** what the chief editor asked to correct in the draft */
+  notes?: string[];
 }
 export interface CheapQuestion {
   point: string;
@@ -146,6 +150,10 @@ ${m.context}
 - רק מה שבממצאים. לא לשער היכן בספר נמצא רישום, מי כתב אותו, מתי, או למה הוא קשור.
 - ציטוט מועתק מילה במילה, רק מהחלק הרצוף שנקרא, בלי סוגריים ובלי [?].
 - בלי משפטי מילוי, בלי טעויות דפוס ובלי הערות פנימיות. שמות כפי שהם ברשימת הספרים. כל חיבור בכרך - עם מקום ושנת הדפוס שלו, ומה שנדפס בו לראשונה אם זה בממצאים.
+- זה טקסט מכירה לקונה, לא דוח מחקר: לא כותבים מה לא נמצא, לא אומת, לא נקבע או לא צולם, ולא מנמקים ספקות. עובדה מסופקת - "ככל הנראה" אחד, או שאינה נכתבת. בלי סוגריים מרובעים.
+- כשאין שער בצילומים: מקום, שנה ומהדורה שמקורם בחקירה נכתבים רק עם "ככל הנראה", ו"מהדורה ראשונה" אינה נכתבת.
+- מה שמקורו בפורום או באתר של תוכן משתמשים אינו נכתב כעובדה.
+- מי שליקט, ערך, הוסיף פירוש או הוציא לאור את המהדורה - משפט או שניים עליו, אם החקירה מצאה.
 - בראשי תיבות השתמש בגרשיים העבריים (״) ולא במירכאות.
 - פסקה אחרונה: מצב, בסגנון קטלוג ובעד 30 מילים, רק מתוך "תיאור המצב" (כתמים, קרעים, כריכה).${checked}
 
@@ -162,7 +170,7 @@ ${m.ideas}
 ${m.web}
 
 ## תיאור המצב
-${m.condition}`;
+${m.condition}${m.notes?.length ? `\n\n## הערות העורך הראשי - לתקן לפיהן\n${m.notes.map((n) => `- ${n}`).join("\n")}` : ""}`;
   const writer = new GeminiProvider(s.writerModel, s.geminiKey, s.geminiUrl, "high");
   let usd = 0;
   let text: CheapText = { headline: "", description: "", boldPhrases: [] };
@@ -175,6 +183,48 @@ ${m.condition}`;
   }
   const quotes = (t: string) => t.replace(/״/g, '"');
   return { text: { headline: quotes(text.headline), description: quotes(text.description), boldPhrases: text.boldPhrases.map(quotes) }, usd };
+}
+
+type Cut = { crop: number; image: Buffer };
+const asImage = async (c: Cut): Promise<ProviderImage> => {
+  const m = await sharp(c.image).metadata();
+  return { id: `cut-${c.crop}`, label: `קטע ${c.crop}`, data: c.image, mime: "image/jpeg", detail: "high", width: m.width ?? 0, height: m.height ?? 0 };
+};
+
+async function reviewText(s: CheapSettings, m: CheapMaterials, draft: CheapText, cuts: Cut[]) {
+  try {
+    const res = await new ClaudeProvider(s.expertModel, s.anthropicKey, "high").generate(
+      request(
+        "cheap_review",
+        REVIEW_SCHEMA,
+        `אתה העורך הראשי של קטלוג מכירות ספרים. כך נכתבים הקטלוגים שלנו:\n${s.writerInstructions}`,
+        `לפניך טיוטה, כל הממצאים, וקטעי הצילום של רישומי הבעלות.\n- headline: כותרת אחת. היא נפתחת במה שמייחד את העותק או המהדורה הזאת לעומת עותקים אחרים של אותו ספר, מה שיגרום לאספן לעצור: רישום, בעלים, חתימה, כתב יד, מהדורה ראשונה, מסורת מיוחדת. לא בהכרח שם המחבר. עד 12 מילים, ואחריה שם הספר. בלי לטעון יותר ממה שידוע.\n- notes: הכתבה היא טקסט מכירה לקונה ולא דוח מחקר. תיקון של טענה שאינה מבוססת הוא מחיקה שלה או "ככל הנראה" אחד, ולעולם לא הוספת הסבר, הסתייגות או אמירה על מה שלא נמצא, לא אומת או לא צולם. הערה על משפט כזה בטיוטה: למחוק אותו. רק תיקונים ממשיים לגוף הכתבה: טענה בלי בסיס בממצאים; השערה או מידע מפורום שנכתבו כעובדה; ממצא חשוב שהושמט; שם או מקום ברישום שלפי הצילום והחקירה צריך להיקרא אחרת (כתוב מה); משפט מילוי או פרט שאינו מלמד את הקונה. אם אין - רשימה ריקה.\n\n## הטיוטה\n${draft.headline}\n${draft.description}\n\n## הממצאים\n${JSON.stringify({ books: m.books, places: m.places, ideas: m.ideas, condition: m.condition })}\n\n## מהרשת\n${m.web}`,
+        await Promise.all(cuts.map(asImage)),
+      ),
+    );
+    const answer = parseAnswer(res.text, reviewZ);
+    return { headline: answer.headline, notes: answer.notes, usd: usdOf(s.expertModel, res.usage) };
+  } catch (err) {
+    log.warn("cheap route review failed", { err });
+    return { headline: "", notes: [] as string[], usd: 0 };
+  }
+}
+
+/** draft, the chief editor's headline and remarks, and a second writing when there are remarks */
+export async function editedText(s: CheapSettings, materials: CheapMaterials, cuts: Cut[]) {
+  const draft = await writeCheapText(s, materials, []);
+  const parts: CheapPart[] = [{ step: "כתיבה", usd: draft.usd }];
+  const review = await reviewText(s, materials, draft.text, cuts);
+  parts.push({ step: "קלוד עורך ראשי: כותרת והערות", usd: review.usd });
+  let text = draft.text;
+  const next = { ...materials, notes: review.notes };
+  if (review.notes.length) {
+    const again = await writeCheapText(s, next, []);
+    parts.push({ step: "כתיבה לפי ההערות", usd: again.usd });
+    text = again.text;
+  }
+  if (review.headline) text = { ...text, headline: review.headline };
+  return { text, materials: next, parts };
 }
 
 export async function runCheapRoute(s: CheapSettings, context: string, imageList: string, images: CheapImage[], load: (key: string) => Promise<Buffer>) {
@@ -255,12 +305,14 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
     parts.push({ step: "קלוד קורא את קטעי כתב היד", usd: usdOf(s.expertModel, res.usage) });
   }
 
-  const web = await search(s, `לפניך ספר עברי ישן שעומד למכירה: החיבורים שבו והרישומים שבעותק. חקור ברשת את שני הדברים, בעד ${SEARCHES} חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות, עם המקור.\n1. כל חיבור: מי המחבר (ובמיוחד כשאין שער או שפרט חסר), איזו מהדורה זו, מי הוציא אותה לאור, האם היא הראשונה, ומה מייחד אותה או את מחברה בעיני אספנים.\n2. האנשים וההפניות שברישומים. רישום שחסר בו פרט מזהה - נסה להשלים אותו לפי מה שכן נקרא (שם, תואר, מקום, קרוב משפחה), ובדוק אם יש קשר בין האנשים, וביניהם לבין החיבור.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
+  const owners = expert.places.filter((p) => /בעלות|חתימ|חותמ|הקדש/.test(p.type) && shown[p.crop - 1]);
+
+  const web = await search(s, `לפניך ספר עברי ישן שעומד למכירה: החיבורים שבו והרישומים שבעותק. חקור ברשת את שני הדברים, בעד ${SEARCHES} חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות, עם המקור.\n1. כל חיבור: מי המחבר (ובמיוחד כשאין שער או שפרט חסר), איזו מהדורה זו, מי הוציא אותה לאור, האם היא הראשונה, ומה מייחד אותה או את מחברה בעיני אספנים.\n2. האנשים וההפניות שברישומים. רישום שחסר בו פרט מזהה - נסה להשלים אותו לפי מה שכן נקרא (שם, תואר, מקום, קרוב משפחה), ובדוק אם יש קשר בין האנשים, וביניהם לבין החיבור.\n3. כל מי שתרם למהדורה (מלקט, מפרש, מגיה, מוציא לאור): מי היה, בקצרה.\nליד כל ממצא ציין אם המקור הוא קטלוג, ספרייה או מחקר, או פורום ותוכן משתמשים.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
   parts.push({ step: "קלוד חוקר ברשת", usd: web.usd });
 
   const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: read.condition };
-  const written = await writeCheapText(s, materials, []);
-  parts.push({ step: "כתיבה", usd: written.usd });
+  const edited = await editedText(s, materials, [...new Set(owners.map((p) => p.crop))].slice(0, 6).map((crop) => ({ crop, image: shown[crop - 1]! })));
+  parts.push(...edited.parts);
 
   const questions: CheapQuestion[] = await Promise.all(
     expert.checklist.slice(0, 5).map(async (q) => {
@@ -269,13 +321,14 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
       return { point: q.point, guess: q.guess, image };
     }),
   );
-  return { ...written.text, materials, questions, parts };
+  return { ...edited.text, materials: edited.materials, questions, parts };
 }
 
 /** a person read what the engines could not: check it on the web and write again from the same findings */
 export async function rewriteCheapRoute(s: CheapSettings, materials: CheapMaterials, confirmed: { point: string; text: string }[]) {
   const web = await search(s, `אדם קרא בצילום של ספר עברי את הפרטים הבאים. חפש ברשת את האנשים והמקומות, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות.\n\nהפרטים: ${confirmed.map((c) => c.text).join("; ")}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}`);
-  const next: CheapMaterials = { ...materials, web: web.text ? `${materials.web}\n\n${web.text}` : materials.web };
+  // the editor's notes were about the reading before the person checked it
+  const next: CheapMaterials = { ...materials, notes: [], web: web.text ? `${materials.web}\n\n${web.text}` : materials.web };
   const written = await writeCheapText(s, next, confirmed);
   return { ...written.text, materials: next, parts: [{ step: "בדיקת השם שאושר ברשת", usd: web.usd }, { step: "כתיבה מחדש", usd: written.usd }] };
 }
