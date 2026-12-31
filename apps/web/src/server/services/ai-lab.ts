@@ -11,7 +11,9 @@ import { getAiSettings } from "../ai/settings";
 import { ensureBaseline } from "../ai/baseline";
 import { prepareImages } from "../ai/images";
 import { buildAnalysisText, buildInstructions } from "../ai/prompt-builder";
-import { ANALYSIS_JSON_SCHEMA, parseAnswer } from "../ai/schema";
+import { ANALYSIS_JSON_SCHEMA } from "../ai/schema";
+import { readWithCloserLook } from "../ai/lab-run";
+import { storage } from "../storage";
 import { ensureParagraphs, stripImageIds, stripMeasurements } from "../ai/mapper";
 import { cleanAiText } from "../ai/text";
 import { computeCost } from "../ai/pricing";
@@ -117,8 +119,6 @@ function generate(engine: Engine, req: ProviderRequest, urls: { openai: string; 
   return new OpenAiProvider(model(engine), key, urls.openai, "high", "original").generate(req);
 }
 
-const answerZ = z.object({ catalog: z.object({ headline: z.string().nullable(), description: z.string().nullable(), boldPhrases: z.array(z.string()).optional() }) });
-
 export async function runLab(user: UserPrincipal, itemId: string, addendum: string | null) {
   await ownItem(user, itemId);
   if (running.has(itemId)) return;
@@ -151,6 +151,10 @@ export async function runLab(user: UserPrincipal, itemId: string, addendum: stri
     };
     const urls = { openai: settings.cfg.BOOK_AI_OPENAI_BASE_URL, gemini: settings.cfg.BOOK_AI_GEMINI_BASE_URL };
     const imageCount = prepared.images.filter((i) => !i.zoomOf).length;
+    // for the closer look: the file and the view rotation behind each sent picture
+    const rotations = new Map((await db.photoAsset.findMany({ where: { inventoryItemId: item.id }, select: { id: true, rotation: true } })).map((a) => [a.id, a.rotation]));
+    const sources = prepared.images.map((i) => ({ id: i.id, sourceKey: i.sourceKey, rotation: rotations.get(i.assetId) ?? 0, zoomBox: i.zoomBox }));
+    const store = storage();
 
     const one = async (engine: Engine) => {
       const started = Date.now();
@@ -161,13 +165,13 @@ export async function runLab(user: UserPrincipal, itemId: string, addendum: stri
         provider: engine,
         requestKey: randomUUID(),
         imageCount,
-        requestCount: 1,
+        requestCount: 2,
         input: asJson({ labId, addendum }),
         startedAt: new Date(started),
       };
       try {
-        const res = await generate(engine, req, urls);
-        const answer = parseAnswer(res.text, answerZ);
+        const res = await readWithCloserLook((r) => generate(engine, r, urls), req, sources, (k) => store.getBuffer(k));
+        const answer = res;
         const cost = computeCost(res.model, res.usage, { usageReported: !!res.usage });
         const description = cleanAiText(ensureParagraphs(stripMeasurements(stripImageIds(answer.catalog.description))), 20_000);
         await db.inventoryAnalysis.create({
