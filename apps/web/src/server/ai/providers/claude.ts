@@ -98,6 +98,7 @@ export class ClaudeProvider {
     };
     const finish = message.stop_reason ?? "unknown";
     if (finish === "refusal") throw new ProviderError("refused", "Claude: המודל סירב לענות", { usage });
+    if ((finish as string) === "schema_enforcement_failed") throw new ProviderError("server", "Claude: התשובה לא יצאה במבנה הנדרש, כדאי להריץ שוב", { usage });
     if (finish === "max_tokens") throw new ProviderError("truncated", "Claude: התשובה נקטעה (max_tokens)", { usage });
     const text = message.content
       .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")

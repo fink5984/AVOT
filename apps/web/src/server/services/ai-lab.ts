@@ -33,12 +33,15 @@ export const LAB_KIND = "ai_lab";
 export const ENGINES = ["gemini", "openai", "claude"] as const;
 export type Engine = (typeof ENGINES)[number];
 
-/* the strongest model of each company that reads photos, checked on their model pages 2026-12-31 */
+/*
+ * A mid-priced model of each company, chosen 2026-12-31 after a trial on real books. The strongest Gemini (gemini-4-carbon)
+ * and gpt-6.1-sol did not answer within the 300 seconds that a plain fetch waits, so do not set them here as they are.
+ */
 const model = (e: Engine) =>
   ({
-    gemini: process.env.AI_LAB_GEMINI_MODEL || "gemini-4-carbon",
-    openai: process.env.AI_LAB_OPENAI_MODEL || "gpt-6.3-astra",
-    claude: process.env.AI_LAB_CLAUDE_MODEL || "claude-fable-5-2",
+    gemini: process.env.AI_LAB_GEMINI_MODEL || "gemini-4-helium",
+    openai: process.env.AI_LAB_OPENAI_MODEL || "gpt-6.2-sol",
+    claude: process.env.AI_LAB_CLAUDE_MODEL || "claude-opus-5-6",
   })[e];
 
 const keyName: Record<Engine, string> = { gemini: "GEMINI_API_KEY", openai: "OPENAI_API_KEY", claude: "ANTHROPIC_API_KEY" };
