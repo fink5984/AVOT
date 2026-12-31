@@ -19,6 +19,8 @@ import type { ProviderImage, ProviderRequest, ProviderResponse } from "./provide
  * text is written again from the same findings, without sending a single photo a second time.
  */
 
+// handwriting is read by the expert model; research and editing go to the half-price one
+const HELPER = "claude-sonnet-5-6";
 const PLACES_FOR_EXPERT = 16;
 const PAD_X = 0.07;
 const PAD_Y = 0.04;
@@ -32,6 +34,7 @@ const READ_SCHEMA = object({
   books: list(object({ title: str, author: str, place: str, year: str, printer: str, note: str })),
   places: list(object({ imageId: str, kind: { type: "string", enum: ["ownership", "record", "gloss", "other"] }, x: num, y: num, w: num, h: num, reading: str })),
   condition: str,
+  missing: str,
   flyleaves: list(str),
 });
 const EXPERT_SCHEMA = object({
@@ -44,7 +47,7 @@ const WRITE_SCHEMA = object({ headline: str, description: str, boldPhrases: list
 
 const bookZ = z.object({ title: z.string(), author: z.string(), place: z.string(), year: z.string(), printer: z.string(), note: z.string() });
 const placeZ = z.object({ imageId: z.string(), kind: z.string(), x: z.number(), y: z.number(), w: z.number(), h: z.number(), reading: z.string() });
-const readZ = z.object({ books: z.array(bookZ).default([]), places: z.array(placeZ).default([]), condition: z.string().default(""), flyleaves: z.array(z.string()).default([]) });
+const readZ = z.object({ books: z.array(bookZ).default([]), places: z.array(placeZ).default([]), condition: z.string().default(""), missing: z.string().default(""), flyleaves: z.array(z.string()).default([]) });
 const expertZ = z.object({
   places: z.array(z.object({ crop: z.number(), type: z.string(), text: z.string(), sure: z.boolean() })).default([]),
   ideas: z.string().default(""),
@@ -115,12 +118,12 @@ const request = (name: string, schema: unknown, instructions: string, userText: 
   inlineBytes: 18 * 1024 * 1024,
 });
 
-const SEARCHES = 8;
+const SEARCHES = 5;
 
 async function search(s: CheapSettings, userText: string) {
   try {
-    const found = await new ClaudeProvider(s.expertModel, s.anthropicKey).search({ instructions: "אתה חוקר ביבליוגרפיה ויודאיקה. אתה מדווח רק מה שמצאת במקורות.", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, maxSearches: SEARCHES, maxOutputTokens: 24_000, timeoutMs: 10 * 60 * 1000 });
-    const usd = usdOf(s.expertModel, found.usage) + found.searches * LAB_SEARCH_PRICE_USD.claude;
+    const found = await new ClaudeProvider(HELPER, s.anthropicKey).search({ instructions: "אתה חוקר ביבליוגרפיה ויודאיקה. אתה מדווח רק מה שמצאת במקורות.", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, maxSearches: SEARCHES, maxOutputTokens: 24_000, timeoutMs: 10 * 60 * 1000 });
+    const usd = usdOf(HELPER, found.usage) + found.searches * LAB_SEARCH_PRICE_USD.claude;
     // an answer without a single search is from memory: not used
     return { text: found.searches ? found.text : "", usd };
   } catch (err) {
@@ -152,6 +155,7 @@ ${m.context}
 - בלי משפטי מילוי, בלי טעויות דפוס ובלי הערות פנימיות. שמות כפי שהם ברשימת הספרים. כל חיבור בכרך - עם מקום ושנת הדפוס שלו, ומה שנדפס בו לראשונה אם זה בממצאים.
 - זה טקסט מכירה לקונה, לא דוח מחקר: לא כותבים מה לא נמצא, לא אומת, לא נקבע או לא צולם, ולא מנמקים ספקות. עובדה מסופקת - "ככל הנראה" אחד, או שאינה נכתבת. בלי סוגריים מרובעים.
 - כשאין שער בצילומים: מקום, שנה ומהדורה שמקורם בחקירה נכתבים רק עם "ככל הנראה", ו"מהדורה ראשונה" אינה נכתבת.
+- שם שנקרא בכתב יד קשה ודומה לשם שבחותמת או ברישום אחר אינו ראיה לקרבה ביניהם: קרבה כותבים רק כשהיא כתובה במפורש.
 - מה שמקורו בפורום או באתר של תוכן משתמשים אינו נכתב כעובדה.
 - מי שליקט, ערך, הוסיף פירוש או הוציא לאור את המהדורה - משפט או שניים עליו, אם החקירה מצאה.
 - בראשי תיבות השתמש בגרשיים העבריים (״) ולא במירכאות.
@@ -193,7 +197,7 @@ const asImage = async (c: Cut): Promise<ProviderImage> => {
 
 async function reviewText(s: CheapSettings, m: CheapMaterials, draft: CheapText, cuts: Cut[]) {
   try {
-    const res = await new ClaudeProvider(s.expertModel, s.anthropicKey, "high").generate(
+    const res = await new ClaudeProvider(HELPER, s.anthropicKey, "high").generate(
       request(
         "cheap_review",
         REVIEW_SCHEMA,
@@ -203,7 +207,7 @@ async function reviewText(s: CheapSettings, m: CheapMaterials, draft: CheapText,
       ),
     );
     const answer = parseAnswer(res.text, reviewZ);
-    return { headline: answer.headline, notes: answer.notes, usd: usdOf(s.expertModel, res.usage) };
+    return { headline: answer.headline, notes: answer.notes, usd: usdOf(HELPER, res.usage) };
   } catch (err) {
     log.warn("cheap route review failed", { err });
     return { headline: "", notes: [] as string[], usd: 0 };
@@ -235,7 +239,7 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
       "cheap_read",
       READ_SCHEMA,
       "אתה מקטלג ספרים עבריים ויודאיקה. אתה רק אוסף ממצאים מהצילומים, בלי לכתוב כתבה.",
-      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה ראשונה, מה לפי השער או ההקדמה נדפס כאן לראשונה, וכל אמרה, סיפור או המלצה שנדפסו בשער).\n2. places: כל מקום עם כתב יד או חותמת, עד 24, החשובים קודם (בעלות, חתימה, הקדשה, רישום היסטורי, הגהה). kind=record לרישום שמוסר ידיעה - משהו שקרה, תאריך, או עדות של הכותב - גם כשאינו על בעלות; רישום כזה יכול להיות בכל מקום פנוי בספר, ואסור להחמיץ אף אחד. חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".\n4. flyleaves: מזהי התמונות שבהן דף מגן, דף ריק, פנים הכריכה או שער עם כתב יד או חותמת, עד 6, העמוסות בכתב קודם.`,
+      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה ראשונה, מה לפי השער או ההקדמה נדפס כאן לראשונה, וכל אמרה, סיפור או המלצה שנדפסו בשער).\n2. places: כל מקום עם כתב יד או חותמת, עד 24, החשובים קודם (בעלות, חתימה, הקדשה, רישום היסטורי, הגהה). kind=record לרישום שמוסר ידיעה - משהו שקרה, תאריך, או עדות של הכותב - גם כשאינו על בעלות; רישום כזה יכול להיות בכל מקום פנוי בספר, ואסור להחמיץ אף אחד. חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".\n4. missing: דפים חסרים שהצילומים מוכיחים: כשהדף שאחרי השער או תחילת חיבור מצולם ומספרו אינו הראשון, כשחסר שער, או כשהטקסט קטוע בסוף - כתוב מה חסר. דפים שלא צולמו אינם חסרים. אם אי אפשר לדעת - ריק. בדוק את מספר הדף בכל תחילת חיבור.\n5. flyleaves: מזהי התמונות שבהן דף מגן, דף ריק, פנים הכריכה או שער עם כתב יד או חותמת, עד 6, העמוסות בכתב קודם.`,
       images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: "high" as const, width: i.width, height: i.height })),
     ),
   );
@@ -310,7 +314,7 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
   const web = await search(s, `לפניך ספר עברי ישן שעומד למכירה: החיבורים שבו והרישומים שבעותק. חקור ברשת את שני הדברים, בעד ${SEARCHES} חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות, עם המקור.\n1. כל חיבור: מי המחבר (ובמיוחד כשאין שער או שפרט חסר), איזו מהדורה זו, מי הוציא אותה לאור, האם היא הראשונה, ומה מייחד אותה או את מחברה בעיני אספנים.\n2. האנשים וההפניות שברישומים. רישום שחסר בו פרט מזהה - נסה להשלים אותו לפי מה שכן נקרא (שם, תואר, מקום, קרוב משפחה), ובדוק אם יש קשר בין האנשים, וביניהם לבין החיבור.\n3. כל מי שתרם למהדורה (מלקט, מפרש, מגיה, מוציא לאור): מי היה, בקצרה.\nליד כל ממצא ציין אם המקור הוא קטלוג, ספרייה או מחקר, או פורום ותוכן משתמשים.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
   parts.push({ step: "קלוד חוקר ברשת", usd: web.usd });
 
-  const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: read.condition };
+  const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: [read.missing, read.condition].filter(Boolean).join(" ") };
   const edited = await editedText(s, materials, [...new Set(owners.map((p) => p.crop))].slice(0, 6).map((crop) => ({ crop, image: shown[crop - 1]! })));
   parts.push(...edited.parts);
 

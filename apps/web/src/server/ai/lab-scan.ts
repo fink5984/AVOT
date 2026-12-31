@@ -11,7 +11,7 @@ import type { ProviderRequest, ProviderResponse } from "./providers/types";
  * with the dark ink painted over so the faded layer stands out. No name is suggested to the reader.
  */
 
-const PAGES = 6;
+const PAGES = 3;
 const AT_ONCE = 5;
 
 const SCHEMA = {
