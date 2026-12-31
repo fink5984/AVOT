@@ -150,7 +150,10 @@ export function AiLabButton({ itemId }: { itemId: string }) {
                 ) : engine.error ? (
                   <p className="text-[13px] text-danger">{engine.error}</p>
                 ) : (
-                  <Answer headline={engine.headline} description={engine.description} phrases={engine.boldPhrases} empty="עדיין לא הורץ." />
+                  <>
+                    <Answer headline={engine.headline} description={engine.description} phrases={engine.boldPhrases} empty="עדיין לא הורץ." />
+                    {engine.research && <Research research={engine.research} />}
+                  </>
                 )}
               </div>
             ) : null}
@@ -159,6 +162,58 @@ export function AiLabButton({ itemId }: { itemId: string }) {
         {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
       </Dialog>
     </>
+  );
+}
+
+const VERDICTS: Record<string, string> = { confirmed: "אומת", corrected: "תוקן", added: "נוסף", unverified: "לא אומת" };
+
+/** what the engine checked on the web: its findings, the pages the search returned and the text from before */
+function Research({ research }: { research: NonNullable<LabState["engines"][number]["research"]> }) {
+  return (
+    <div className="space-y-2 border-t border-rule-strong pt-3 text-[13px]">
+      {research.error ? (
+        <p className="text-danger">החקר ברשת נכשל, מוצג הנוסח שלפניו: {research.error}</p>
+      ) : (
+        <p className="text-muted">
+          חקר ברשת: {research.searches} חיפושים, {research.seconds} שניות
+        </p>
+      )}
+      {!!research.findings.length && (
+        <details>
+          <summary className="cursor-pointer text-muted">מה נבדק ({research.findings.length})</summary>
+          <ul className="mt-1 space-y-1">
+            {research.findings.map((f, i) => (
+              <li key={i}>
+                <strong>{VERDICTS[f.verdict] ?? f.verdict}:</strong> {f.claim}
+                {f.source && <span className="text-muted"> ({f.source})</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {!!research.sources.length && (
+        <details>
+          <summary className="cursor-pointer text-muted">מקורות ({research.sources.length})</summary>
+          <ul className="mt-1 space-y-1">
+            {research.sources
+              .filter((s) => /^https?:\/\//i.test(s.url))
+              .map((s) => (
+                <li key={s.url}>
+                  <a href={s.url} target="_blank" rel="noopener noreferrer" className="underline" dir="auto">
+                    {s.title || s.url}
+                  </a>
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
+      <details>
+        <summary className="cursor-pointer text-muted">הנוסח שלפני החקר</summary>
+        <div className="mt-2">
+          <Answer headline={research.before.headline} description={research.before.description} empty="" />
+        </div>
+      </details>
+    </div>
   );
 }
 

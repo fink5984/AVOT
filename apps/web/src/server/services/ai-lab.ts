@@ -13,6 +13,7 @@ import { prepareImages } from "../ai/images";
 import { buildAnalysisText, buildInstructions } from "../ai/prompt-builder";
 import { ANALYSIS_JSON_SCHEMA } from "../ai/schema";
 import { LAB_PAGE_EDGE, readWithCloserLook } from "../ai/lab-run";
+import { LAB_SEARCH_PRICE_USD, researchAnswer, type LabResearch } from "../ai/lab-research";
 import { storage } from "../storage";
 import { ensureParagraphs, stripImageIds, stripMeasurements } from "../ai/mapper";
 import { cleanAiText } from "../ai/text";
@@ -28,7 +29,8 @@ import { contextFromBaseline } from "./ai-analysis";
  * "ניסוי מנועים": the same photos, the same item data and the same instructions go to three engines at once, and their
  * headline and description are shown side by side. NOTHING on the book changes: each answer is only kept as a run of
  * kind "ai_lab" (no other screen reads that kind), with its cost. Opening it needs an admin AND the lab password.
- * The research and composition steps of the regular analysis are not run: this compares reading and writing.
+ * After reading, each engine checks its own text with its own web search (lab-research.ts). The research and
+ * composition steps of the regular analysis are not run.
  */
 
 export const LAB_KIND = "ai_lab";
@@ -92,7 +94,7 @@ export async function getLabState(user: UserPrincipal, itemId: string) {
     startedAt: active ? new Date(active.startedAt).toISOString() : null,
     engines: ENGINES.map((engine) => {
       const r = last.find((x) => x.provider === engine);
-      const out = (r?.result ?? null) as { headline: string | null; description: string | null; boldPhrases: string[] } | null;
+      const out = (r?.result ?? null) as { headline: string | null; description: string | null; boldPhrases: string[]; research?: LabResearch } | null;
       return {
         engine,
         model: r?.model ?? model(engine),
@@ -102,6 +104,7 @@ export async function getLabState(user: UserPrincipal, itemId: string) {
         headline: out?.headline ?? null,
         description: out?.description ?? null,
         boldPhrases: out?.boldPhrases ?? [],
+        research: out?.research ?? null,
         error: r?.error ?? null,
         seconds: r?.durationMs ? Math.round(r.durationMs / 1000) : null,
         costUsd: r?.costUsd == null ? null : Number(r.costUsd),
@@ -165,27 +168,33 @@ export async function runLab(user: UserPrincipal, itemId: string, addendum: stri
         provider: engine,
         requestKey: randomUUID(),
         imageCount,
-        requestCount: 2,
+        requestCount: 3,
         input: asJson({ labId, addendum }),
         startedAt: new Date(started),
       };
       try {
         const res = await readWithCloserLook((r) => generate(engine, r, urls), req, sources, (k) => store.getBuffer(k));
-        const answer = res;
-        const cost = computeCost(res.model, res.usage, { usageReported: !!res.usage });
-        const description = cleanAiText(ensureParagraphs(stripMeasurements(stripImageIds(answer.catalog.description))), 20_000);
+        const searcher = { engine, model: model(engine), apiKey: process.env[keyName[engine]]!, baseUrl: engine === "claude" ? "" : urls[engine] };
+        const { answer, research } = await researchAnswer(searcher, res, buildAnalysisText(context, [], { skipped: [] }));
+        const read = computeCost(res.model, res.usage, { usageReported: !!res.usage });
+        const looked = computeCost(res.model, research.usage, { usageReported: !!research.usage });
+        const costUsd = read.costUsd === null ? null : read.costUsd + (looked.costUsd ?? 0) + research.searches * LAB_SEARCH_PRICE_USD[engine];
+        const tidy = (d: string | null) => cleanAiText(ensureParagraphs(stripMeasurements(stripImageIds(d))), 20_000);
+        const description = tidy(answer.catalog.description);
+        research.before.description = tidy(research.before.description);
+        const tokens = (k: "inputTokens" | "cachedInputTokens" | "outputTokens" | "reasoningTokens") => (res.usage ? res.usage[k] + (research.usage?.[k] ?? 0) : undefined);
         await db.inventoryAnalysis.create({
           data: {
             ...row,
             status: "COMPLETED",
             model: res.model,
-            result: asJson({ headline: cleanAiText(stripImageIds(answer.catalog.headline), 300), description, boldPhrases: answer.catalog.boldPhrases ?? [] }),
-            inputTokens: res.usage?.inputTokens,
-            cachedInputTokens: res.usage?.cachedInputTokens,
-            outputTokens: res.usage?.outputTokens,
-            reasoningTokens: res.usage?.reasoningTokens,
-            costUsd: cost.costUsd,
-            costEstimated: cost.estimated,
+            result: asJson({ headline: cleanAiText(stripImageIds(answer.catalog.headline), 300), description, boldPhrases: answer.catalog.boldPhrases ?? [], research }),
+            inputTokens: tokens("inputTokens"),
+            cachedInputTokens: tokens("cachedInputTokens"),
+            outputTokens: tokens("outputTokens"),
+            reasoningTokens: tokens("reasoningTokens"),
+            costUsd,
+            costEstimated: read.estimated || looked.estimated,
             durationMs: Date.now() - started,
             finishedAt: new Date(),
           },

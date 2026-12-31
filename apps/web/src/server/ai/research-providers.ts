@@ -26,7 +26,7 @@ export interface WebSearchRequest {
   maxOutputTokens: number;
   timeoutMs: number;
   reasoning?: string;
-  /** how the JSON should look, for a provider that takes no schema with search (default: the research sources) */
+  /** how the JSON should look, for a provider that takes no schema with search (default: the research sources); "" asks for free text */
   jsonHint?: string;
 }
 
@@ -132,8 +132,8 @@ async function geminiSearch(req: WebSearchRequest): Promise<WebSearchResponse> {
   const url = `${req.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(req.model)}:generateContent`;
   // grounding with a response schema is not offered by every model: the answer is asked for as JSON in the prompt
   const body = {
-    systemInstruction: { parts: [{ text: req.instructions }] },
-    contents: [{ role: "user", parts: [{ text: `${req.userText}\n\nהחזר רק אובייקט JSON אחד (בלי טקסט נוסף ובלי גדרות קוד) במבנה הבא:\n${JSON.stringify(req.schema.properties ? Object.fromEntries(Object.keys(req.schema.properties as object).map((k) => [k, "..."])) : {})}\n${req.jsonHint ?? "כל מקור ב-sources: url, title, siteName, kind, refersTo, learned, relevance, contradicts, needsVerification."}` }] }],
+    ...(req.instructions ? { systemInstruction: { parts: [{ text: req.instructions }] } } : {}),
+    contents: [{ role: "user", parts: [{ text: req.jsonHint === "" ? req.userText : `${req.userText}\n\nהחזר רק אובייקט JSON אחד (בלי טקסט נוסף ובלי גדרות קוד) במבנה הבא:\n${JSON.stringify(req.schema.properties ? Object.fromEntries(Object.keys(req.schema.properties as object).map((k) => [k, "..."])) : {})}\n${req.jsonHint ?? "כל מקור ב-sources: url, title, siteName, kind, refersTo, learned, relevance, contradicts, needsVerification."}` }] }],
     tools: [{ google_search: {} }],
     generationConfig: { maxOutputTokens: req.maxOutputTokens, ...(req.reasoning ? { thinkingConfig: { thinkingLevel: req.reasoning } } : {}) },
   };
