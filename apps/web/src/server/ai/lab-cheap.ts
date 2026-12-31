@@ -6,7 +6,6 @@ import { computeCost } from "./pricing";
 import { parseAnswer } from "./schema";
 import { cropOf } from "./lab-run";
 import { LAB_SEARCH_PRICE_USD } from "./lab-research";
-import { webSearch } from "./research-providers";
 import { scanForOwners } from "./lab-scan";
 import { ClaudeProvider } from "./providers/claude";
 import { GeminiProvider } from "./providers/gemini";
@@ -15,7 +14,7 @@ import type { ProviderImage, ProviderRequest, ProviderResponse } from "./provide
 /*
  * The experiment's economical route. Gemini reads all the pages once and boxes the handwriting; the flyleaves and title
  * pages are searched again piece by piece for owners' names (lab-scan.ts); only the cut-outs and those pieces go to
- * Claude; Gemini checks names on the web; the model the system writes with today writes from what was found. What the
+ * Claude, which also researches the book and the names on the web; the model the system writes with today writes from what was found. What the
  * engines could not read for sure is handed to a person with its cut-out: the typed answer is checked on the web and the
  * text is written again from the same findings, without sending a single photo a second time.
  */
@@ -112,17 +111,12 @@ const request = (name: string, schema: unknown, instructions: string, userText: 
   inlineBytes: 18 * 1024 * 1024,
 });
 
+const SEARCHES = 8;
+
 async function search(s: CheapSettings, userText: string) {
-  const ask = () =>
-    webSearch({ provider: "gemini", model: s.readerModel, apiKey: s.geminiKey, baseUrl: s.geminiUrl, instructions: "", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, schema: {}, schemaName: "cheap_search", jsonHint: "", maxSearches: 4, maxOutputTokens: 6000, timeoutMs: 5 * 60 * 1000 });
-  const cost = (r: Awaited<ReturnType<typeof ask>>) => usdOf(s.readerModel, r.usage) + r.searches * LAB_SEARCH_PRICE_USD.gemini;
   try {
-    let found = await ask();
-    let usd = cost(found);
-    if (!found.searches) {
-      found = await ask();
-      usd += cost(found);
-    }
+    const found = await new ClaudeProvider(s.expertModel, s.anthropicKey).search({ instructions: "אתה חוקר ביבליוגרפיה ויודאיקה. אתה מדווח רק מה שמצאת במקורות.", userText: `${userText}\n\nעליך להפעיל את כלי החיפוש. אל תענה מהזיכרון.`, maxSearches: SEARCHES, maxOutputTokens: 24_000, timeoutMs: 10 * 60 * 1000 });
+    const usd = usdOf(s.expertModel, found.usage) + found.searches * LAB_SEARCH_PRICE_USD.claude;
     // an answer without a single search is from memory: not used
     return { text: found.searches ? found.text : "", usd };
   } catch (err) {
@@ -130,6 +124,9 @@ async function search(s: CheapSettings, userText: string) {
     return { text: "", usd: 0 };
   }
 }
+
+/** the structured answer closes a string at an unescaped quote mark: the text then ends in the middle of a sentence */
+const looksCut = (t: CheapText) => t.description.length < 300 || !/[.!?:"'׳״”)]\s*$/.test(t.description);
 
 export async function writeCheapText(s: CheapSettings, m: CheapMaterials, confirmed: { point: string; text: string }[]) {
   const checked = confirmed.length
@@ -141,11 +138,15 @@ ${m.context}
 אין תמונות: כתוב מהממצאים שלמטה. כותרת ותיאור בסגנון דוגמאות הכתיבה, 180-300 מילים, בטון בטוח ומוכר.
 - מה מוכר, לפי הסדר: אדם הקשור לעותק הזה (בבעלות, בחתימה, או לפי מה שכותב רישום מספר על עצמו); מה שיש רק בעותק הזה (כל רישום בכתב יד שמוסר ידיעה); מה שמיוחד במהדורה; ואחר כך פרטי הדפוס. הכותרת (עד 12 מילים, ואחריה שם הספר או הכרך) והפסקה הראשונה פותחות בדבר החשוב ביותר שנמצא. אדם ידוע נקרא בכותרת גם בשם שבו הוא מוכר לקונים.
 - כל ממצא שמלמד את הקונה משהו על העותק, על בעליו או על המהדורה - נכנס. כתיבה שאינה מלמדת דבר - לא נזכרת.
-- ודאות: מה שנקרא בבירור - בלי הסתייגות. מה שמסופק (קריאה [?], sure=false, זיהוי לפי הרשת) נכתב רק אם הוא מכריע את ערך הפריט, ועם "ככל הנראה" אחד; שם מסופק שאינו כזה - לא כותבים אותו, אלא מתארים את הרישום בלעדיו.
+- ודאות: מה שנקרא בבירור - בלי הסתייגות. מה שמסופק (קריאה [?], sure=false, זיהוי לפי הרשת) נכתב רק אם הוא מכריע את ערך הפריט, ועם "ככל הנראה" אחד.
+- בעלים, חותם ומקדיש: השם המלא כפי שנקרא, עם שם האב, המשפחה והמקום. חלק שנקרא בספק נכתב עם "ככל הנראה" ואינו מושמט; מה שלא נקרא כלל אינו מנוחש.
+- המחבר הוא מי שנדפס בשער, או מי שהחקירה אימתה. שם שבחתימה, בהקדמה או ברישום אינו המחבר בלי אימות.
+- עובדה על החיבור או המהדורה שהחקירה מצאה במקור (מהדורה ראשונה, מי הוציא לאור, מה מייחד אותה) היא ממצא לכל דבר.
 - מה שרישום אומר על כותבו (קרבה, תפקיד, מקום) הוא ממצא: כתוב וצטט. כשיש ברישומים כמה אנשים הקשורים זה לזה - כתוב את הקשר.
 - רק מה שבממצאים. לא לשער היכן בספר נמצא רישום, מי כתב אותו, מתי, או למה הוא קשור.
 - ציטוט מועתק מילה במילה, רק מהחלק הרצוף שנקרא, בלי סוגריים ובלי [?].
 - בלי משפטי מילוי, בלי טעויות דפוס ובלי הערות פנימיות. שמות כפי שהם ברשימת הספרים. כל חיבור בכרך - עם מקום ושנת הדפוס שלו, ומה שנדפס בו לראשונה אם זה בממצאים.
+- בראשי תיבות השתמש בגרשיים העבריים (״) ולא במירכאות.
 - פסקה אחרונה: מצב, בסגנון קטלוג ובעד 30 מילים, רק מתוך "תיאור המצב" (כתמים, קרעים, כריכה).${checked}
 
 ## הספרים בכרך
@@ -162,8 +163,18 @@ ${m.web}
 
 ## תיאור המצב
 ${m.condition}`;
-  const res = await new GeminiProvider(s.writerModel, s.geminiKey, s.geminiUrl, "high").generate(request("cheap_write", WRITE_SCHEMA, s.writerInstructions, userText));
-  return { text: parseAnswer(res.text, writeZ) as CheapText, usd: usdOf(s.writerModel, res.usage) };
+  const writer = new GeminiProvider(s.writerModel, s.geminiKey, s.geminiUrl, "high");
+  let usd = 0;
+  let text: CheapText = { headline: "", description: "", boldPhrases: [] };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await writer.generate(request("cheap_write", WRITE_SCHEMA, s.writerInstructions, userText));
+    usd += usdOf(s.writerModel, res.usage);
+    const answer = parseAnswer(res.text, writeZ) as CheapText;
+    if (answer.description.length > text.description.length) text = answer;
+    if (!looksCut(answer)) break;
+  }
+  const quotes = (t: string) => t.replace(/״/g, '"');
+  return { text: { headline: quotes(text.headline), description: quotes(text.description), boldPhrases: text.boldPhrases.map(quotes) }, usd };
 }
 
 export async function runCheapRoute(s: CheapSettings, context: string, imageList: string, images: CheapImage[], load: (key: string) => Promise<Buffer>) {
@@ -174,7 +185,7 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
       "cheap_read",
       READ_SCHEMA,
       "אתה מקטלג ספרים עבריים ויודאיקה. אתה רק אוסף ממצאים מהצילומים, בלי לכתוב כתבה.",
-      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה ראשונה, ומה לפי השער או ההקדמה נדפס כאן לראשונה).\n2. places: כל מקום עם כתב יד או חותמת, עד 24, החשובים קודם (בעלות, חתימה, הקדשה, רישום היסטורי, הגהה). kind=record לרישום שמוסר ידיעה - משהו שקרה, תאריך, או עדות של הכותב - גם כשאינו על בעלות; רישום כזה יכול להיות בכל מקום פנוי בספר, ואסור להחמיץ אף אחד. חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".\n4. flyleaves: מזהי התמונות שבהן דף מגן, דף ריק, פנים הכריכה או שער עם כתב יד או חותמת, עד 6, העמוסות בכתב קודם.`,
+      `${imageList}\n\nעבור על כל תמונה, עמוד אחר עמוד.\n1. books: כל חיבור בכרך לפי שערו: שם, מחבר, מקום, שנה, מדפיס כפי שנדפסו, ופרט מיוחד (הסכמות, מהדורה ראשונה, מה לפי השער או ההקדמה נדפס כאן לראשונה, וכל אמרה, סיפור או המלצה שנדפסו בשער).\n2. places: כל מקום עם כתב יד או חותמת, עד 24, החשובים קודם (בעלות, חתימה, הקדשה, רישום היסטורי, הגהה). kind=record לרישום שמוסר ידיעה - משהו שקרה, תאריך, או עדות של הכותב - גם כשאינו על בעלות; רישום כזה יכול להיות בכל מקום פנוי בספר, ואסור להחמיץ אף אחד. חפש במפורש גם בשוליים, לאורך הקפל שבין העמודים, כתב אנכי או הפוך, בראש השער ובדפי המגן. x,y,w,h שברים 0..1 של התמונה, סביב כל הכתב כולל כל שורותיו. אותו טקסט פעם אחת. reading = תמלול המילים עצמן, לא תיאור של הרישום. הגהה למדנית בשוליים או בתחתית עמוד היא ממצא חשוב: אל תדלג עליה.\n3. condition: פסקת מצב קטלוגית קצרה שמתחילה ב"מצב".\n4. flyleaves: מזהי התמונות שבהן דף מגן, דף ריק, פנים הכריכה או שער עם כתב יד או חותמת, עד 6, העמוסות בכתב קודם.`,
       images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: "high" as const, width: i.width, height: i.height })),
     ),
   );
@@ -244,8 +255,8 @@ export async function runCheapRoute(s: CheapSettings, context: string, imageList
     parts.push({ step: "קלוד קורא את קטעי כתב היד", usd: usdOf(s.expertModel, res.usage) });
   }
 
-  const web = await search(s, `חפש ברשת רק את האנשים ואת ההפניות שברישומים שלהלן (לא את הספרים הנפוצים), בעד 4 חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות. רישום שחסר בו פרט מזהה - נסה להשלים אותו לפי מה שכן נקרא (שם, תואר, מקום, קרוב משפחה), ובדוק אם יש קשר בין האנשים שברישומים.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
-  parts.push({ step: "ג'ימיני חוקר ברשת", usd: web.usd });
+  const web = await search(s, `לפניך ספר עברי ישן שעומד למכירה: החיבורים שבו והרישומים שבעותק. חקור ברשת את שני הדברים, בעד ${SEARCHES} חיפושים, וכתוב בקצרה רק מה שמצאת ומתאים בוודאות, עם המקור.\n1. כל חיבור: מי המחבר (ובמיוחד כשאין שער או שפרט חסר), איזו מהדורה זו, מי הוציא אותה לאור, האם היא הראשונה, ומה מייחד אותה או את מחברה בעיני אספנים.\n2. האנשים וההפניות שברישומים. רישום שחסר בו פרט מזהה - נסה להשלים אותו לפי מה שכן נקרא (שם, תואר, מקום, קרוב משפחה), ובדוק אם יש קשר בין האנשים, וביניהם לבין החיבור.\n\nספרים: ${JSON.stringify(read.books)}\nרישומים: ${JSON.stringify(expert.places)}\nרעיונות: ${expert.ideas}`);
+  parts.push({ step: "קלוד חוקר ברשת", usd: web.usd });
 
   const materials: CheapMaterials = { context, books: read.books, places: expert.places, ideas: expert.ideas, web: web.text, condition: read.condition };
   const written = await writeCheapText(s, materials, []);
