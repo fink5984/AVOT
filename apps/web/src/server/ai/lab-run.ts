@@ -71,7 +71,7 @@ ${first}
 - חפש במיוחד שמות, שמות משפחה, שם עיר, שמות ספרים שהכותב מפנה אליהם, ורמזי קרבה כמו "זקני", "אבי", "חותני": הם שקובעים את הייחוס.
 - החזר את הכותרת והתיאור המתוקנים לפי הקריאה החדשה, באותם כללים ובאותו אורך מוגבל. מה שלא השתנה השאר כמו שהוא. ייחוס שלא נתמך בקטעים - הסר או כתוב "ככל הנראה".`;
 
-async function cropOf(source: Buffer, rotation: number, box: { x: number; y: number; w: number; h: number }) {
+export async function cropOf(source: Buffer, rotation: number, box: { x: number; y: number; w: number; h: number }) {
   const oriented = await sharp(source).rotate().toBuffer();
   const full = rotation ? await sharp(oriented).rotate(rotation).toBuffer() : oriented;
   const meta = await sharp(full).metadata();
