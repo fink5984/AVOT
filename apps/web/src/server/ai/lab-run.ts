@@ -31,7 +31,7 @@ const FIRST_SCHEMA = {
     inscriptions: {
       type: "array",
       description: `up to ${MAX_CROPS} places with handwriting or a stamp that matter most (ownership, signature, dedication, glosses), to be looked at again from close up. Include them even when you believe you read them. x,y,w,h are fractions 0..1 of the image with this id as seen (origin top-left), never pixels`,
-      items: object({ imageId: str, x: num, y: num, w: num, h: num, reading: { type: "string", description: "what you read there, [?] for doubtful words" } }),
+      items: object({ imageId: str, kind: { type: "string", enum: ["ownership", "gloss", "other"], description: "ownership = a place that says whose copy this is or was (inscription, signature, stamp, dedication, deed of sale)" }, x: num, y: num, w: num, h: num, reading: { type: "string", description: "what you read there, [?] for doubtful words" } }),
     },
   },
 };
@@ -42,7 +42,7 @@ const SECOND_SCHEMA = object({
 });
 
 const answerZ = z.object({ catalog: z.object({ headline: z.string().nullable(), description: z.string().nullable(), boldPhrases: z.array(z.string()).optional() }) });
-const inscriptionsZ = z.object({ inscriptions: z.array(z.object({ imageId: z.string(), x: z.number(), y: z.number(), w: z.number(), h: z.number(), reading: z.string() })).default([]) });
+const inscriptionsZ = z.object({ inscriptions: z.array(z.object({ imageId: z.string(), kind: z.string().default("other"), x: z.number(), y: z.number(), w: z.number(), h: z.number(), reading: z.string() })).default([]) });
 const readingsZ = z.object({ readings: z.array(z.object({ crop: z.number(), text: z.string() })).default([]) });
 
 export interface LabImage {
@@ -59,6 +59,8 @@ export interface LabAnswer {
   usage: ProviderResponse["usage"];
   /** what was read in each close-up (empty when there was nothing to look at) */
   readings: string[];
+  /** where the close-ups were cut, in fractions of the original picture */
+  places: { sourceKey: string; rotation: number; kind: string; box: { x: number; y: number; w: number; h: number } }[];
 }
 
 const SECOND_TEXT = (first: string) => `# מבט שני מקרוב
@@ -93,7 +95,7 @@ export async function readWithCloserLook(
 ): Promise<LabAnswer> {
   const first = await generate({ ...req, schema: FIRST_SCHEMA as unknown as Record<string, unknown> });
   const catalog = parseAnswer(first.text, answerZ).catalog;
-  const done: LabAnswer = { catalog, model: first.model, usage: first.usage, readings: [] };
+  const done: LabAnswer = { catalog, model: first.model, usage: first.usage, readings: [], places: [] };
   try {
     const found = parseAnswer(first.text, inscriptionsZ).inscriptions.slice(0, MAX_CROPS);
     const crops: ProviderRequest["images"] = [];
@@ -105,6 +107,7 @@ export async function readWithCloserLook(
       const box = z ? { x: z.x + f.x * z.w, y: z.y + f.y * z.h, w: f.w * z.w, h: f.h * z.h } : f;
       const cut = await cropOf(await load(img.sourceKey), img.rotation, box);
       if (!cut) continue;
+      done.places.push({ sourceKey: img.sourceKey, rotation: img.rotation, kind: f.kind, box });
       const id = `crop-${crops.length + 1}`;
       crops.push({ id, label: `${id} · קטע מתוך ${img.id}`, data: cut.data, mime: "image/jpeg", detail: "high", width: cut.info.width, height: cut.info.height });
       notes.push(`${id}: ${f.reading}`);
