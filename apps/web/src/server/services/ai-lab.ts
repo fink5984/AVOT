@@ -63,6 +63,8 @@ export const labSchema = z.object({
   answers: z.array(z.object({ index: z.number().int().min(0).max(9), text: z.string().trim().max(300), unreadable: z.boolean().optional() })).max(10).optional(),
   /** "finish": what the person says is the most interesting thing about the copy */
   focus: z.string().trim().max(300).optional(),
+  /** "finish": anything else the person knows about the book */
+  note: z.string().trim().max(800).optional(),
   password: z.string().max(100),
   /** null / omitted = the regular instructions only */
   addendum: z.string().max(8000).nullish(),
@@ -325,16 +327,13 @@ export async function runCheap(user: UserPrincipal, itemId: string) {
     prepared.images.filter((i) => !i.zoomOf).length,
     async () => {
       const found = await prepareCheapRoute(cheap, buildAnalysisText(context, [], { skipped: [] }), buildAnalysisText(context, prepared.images, { skipped: [] }), images, (k) => store.getBuffer(k));
-      if (found.questions.length || found.angles.length) return { ...found, headline: "", description: "", boldPhrases: [] };
-      // nothing to ask: written right away
-      const out = await finishCheapRoute(cheap, found.materials, { confirmed: [], unread: [] }, []);
-      return { ...tidyText(out), questions: [], angles: [], parts: [...found.parts, ...out.parts] };
+      return { ...found, headline: "", description: "", boldPhrases: [] };
     },
   );
 }
 
 /** the second half: the person's answers are researched and the text is written; the book itself is not touched */
-export async function finishCheap(user: UserPrincipal, itemId: string, answers: { index: number; text: string; unreadable?: boolean }[], focus: string | undefined) {
+export async function finishCheap(user: UserPrincipal, itemId: string, answers: { index: number; text: string; unreadable?: boolean }[], focus: string | undefined, note: string | undefined) {
   await ownItem(user, itemId);
   if (runningCheap.has(itemId)) return;
   assertCheapKeys();
@@ -343,6 +342,7 @@ export async function finishCheap(user: UserPrincipal, itemId: string, answers: 
   if (!last || !before) throw new AppError("CONFLICT", "צריך קודם להריץ את הניתוח");
   const asked = answers.flatMap((a) => (before.questions[a.index] ? [{ ...a, point: before.questions[a.index]!.point }] : []));
   const confirmed = asked.filter((a) => a.text && !a.unreadable).map((a) => ({ point: a.point, text: a.text }));
+  if (note) confirmed.push({ point: "מידע נוסף שמסר העורך", text: note });
   const unread = asked.filter((a) => a.unreadable).map((a) => a.point);
   rateLimit(`ai-lab-run:${user.organizationId}`, 30, 60 * 60 * 1000);
   const cheap = await cheapSettings(user.organizationId);

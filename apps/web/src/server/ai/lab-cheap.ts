@@ -42,8 +42,8 @@ const EXPERT_SCHEMA = object({
   ideas: str,
   checklist: list(object({ point: str, options: list(str), crop: num, box: list(num) })),
 });
-const ASK_SCHEMA = object({ keep: list(num), angles: list(str) });
-const askZ = z.object({ keep: z.array(z.number()).default([]), angles: z.array(z.string()).default([]) });
+const ASK_SCHEMA = object({ keep: list(num), extra: list(object({ point: str, options: list(str) })), angles: list(str) });
+const askZ = z.object({ keep: z.array(z.number()).default([]), extra: z.array(z.object({ point: z.string(), options: z.array(z.string()).default([]) })).default([]), angles: z.array(z.string()).default([]) });
 const REVIEW_SCHEMA = object({ headline: str, notes: list(str) });
 const WRITE_SCHEMA = object({ headline: str, description: str, boldPhrases: list(str) });
 
@@ -153,7 +153,7 @@ const looksCut = (t: CheapText) => t.description.length < 300 || !/[.!?:"'׳״�
 const humanWord = (m: CheapMaterials) =>
   [
     m.focus ? `\n\n## העורך קבע מה הכי מעניין בעותק הזה\n${m.focus}\nהכותרת והפתיחה נפתחות בזה.` : "",
-    m.unread?.length ? `\n\n## אדם בדק בצילום ולא הצליח לקרוא\n${m.unread.map((u) => `- ${u}`).join("\n")}\nאל תכתוב שם, מילה או קשר שנשענים על ניחוש בעניינים האלה.` : "",
+    m.unread?.length ? `\n\n## העורך נשאל ולא ידע או לא הצליח לקרוא\n${m.unread.map((u) => `- ${u}`).join("\n")}\nאל תכתוב שם, מילה או קשר שנשענים על ניחוש בעניינים האלה.` : "",
   ].join("");
 
 export async function writeCheapText(s: CheapSettings, m: CheapMaterials) {
@@ -349,6 +349,13 @@ export async function prepareCheapRoute(s: CheapSettings, context: string, image
         return { point: q.point, options: q.options.filter(Boolean).slice(0, 3), image };
       }),
   );
+  if (ask.extra.length) {
+    // the title page, not the binding, which is usually photographed first
+    const title = images.find((i) => !i.zoomBox && i.label.includes("· שער ·")) ?? images.find((i) => !i.zoomBox);
+    const page = title ? await cropOf(await load(title.sourceKey), title.rotation, { x: 0, y: 0, w: 1, h: 1 }) : null;
+    const image = page ? (await sharp(page.data).resize({ width: 1800, height: 1800, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString("base64") : null;
+    for (const q of ask.extra.slice(0, Math.max(0, 4 - questions.length))) questions.push({ point: q.point, options: q.options.filter(Boolean).slice(0, 3), image });
+  }
   return { materials, questions, angles: ask.angles, parts };
 }
 
@@ -366,22 +373,22 @@ async function around(cut: Buffer, box: number[]) {
   return w > 40 && h > 20 ? sharp(cut).extract({ left, top, width: w, height: h }).toBuffer() : cut;
 }
 
-/** after the research: which of the drafted questions still matter, and whether "what is most interesting" is a real choice */
-async function worthAsking(s: CheapSettings, m: CheapMaterials, questions: string[]) {
+/** after the research: what to ask the editor before writing. There is always something: it steers the second research */
+export async function worthAsking(s: CheapSettings, m: CheapMaterials, questions: string[]) {
   try {
     const res = await new ClaudeProvider(HELPER, s.anthropicKey, "medium").generate(
       request(
         "cheap_ask",
         ASK_SCHEMA,
-        "אתה העורך הראשי של קטלוג מכירות ספרים. זמנו של העורך יקר: שואלים אותו רק מה שהכרחי.",
-        `לפניך הממצאים והשאלות שהוצעו לעורך.\n- keep: מספרי השאלות שבאמת צריך לשאול. להשאיר רק שאלה שהתשובה עליה משנה את הכתבה במהותה, שאפשר לענות עליה מתוך הכתוב בצילום, ושהחקירה לא פתרה. שאלה תיאורטית, שאלת ידע או פרט שולי - להשמיט. אפשר שלא נשאר דבר.\n- angles: בדרך כלל ריק. רק כשיש באמת שתיים-שלוש אפשרויות שקולות למה הכי מעניין בעותק לאספן, ואי אפשר להכריע ביניהן - כתוב אותן, כל אחת משפט עד 12 מילים; כשיש דבר אחד בולט - ריק.\n\n## השאלות\n${questions.join("\n") || "(אין)"}\n\n## הממצאים\n${JSON.stringify({ books: m.books, places: m.places, ideas: m.ideas })}\n\n## מהרשת\n${m.web}`,
+        "אתה העורך הראשי של קטלוג מכירות ספרים. לפני הכתיבה אתה שואל את העורך את מה שיכוון את החקירה והכתבה.",
+        `לפניך הממצאים ושאלות על כתב היד שהוצעו. אחרי התשובות תתבצע חקירה נוספת לפיהן.\n- keep: מספרי שאלות כתב היד שהתשובה עליהן משנה את הכתבה, שאפשר לענות עליהן מתוך הצילום, ושהחקירה לא פתרה. אפשר שלא נשאר דבר.\n- extra: שאלות נוספות לעורך, שמחזיק את הספר ומכיר את התחום: על המחבר, המהדורה, המדפיס, שלמות העותק, מקורו, או מה שידוע לו ומייחד אותו. רק שאלה שהתשובה עליה תכוון את החקירה או תשנה את הכתבה, על הספר הזה דווקא (לפי מה שחסר, מסופק או מעניין בממצאים) - לא שאלה כללית שמתאימה לכל ספר ולא מה שכבר ברור. לפחות אחת; ביחד עם keep עד 3. options = עד 3 תשובות אפשריות לפי החקירה, קצרות.\n- angles: תמיד 2-3 אפשרויות למה הכתבה תתמקד, החזקה ראשונה, כל אחת משפט עד 12 מילים, רק ממה שבממצאים.\n\n## שאלות כתב היד\n${questions.join("\n") || "(אין)"}\n\n## הממצאים\n${JSON.stringify({ books: m.books, places: m.places, ideas: m.ideas, condition: m.condition })}\n\n## מהרשת\n${m.web}`,
       ),
     );
     const answer = parseAnswer(res.text, askZ);
-    return { keep: answer.keep, angles: answer.angles.length > 1 ? answer.angles.slice(0, 3) : [], usd: usdOf(HELPER, res.usage) };
+    return { keep: answer.keep, extra: answer.extra, angles: answer.angles.slice(0, 3), usd: usdOf(HELPER, res.usage) };
   } catch (err) {
-    log.warn("cheap route question filter failed", { err });
-    return { keep: questions.map((_, i) => i + 1), angles: [] as string[], usd: 0 };
+    log.warn("cheap route questions failed", { err });
+    return { keep: questions.map((_, i) => i + 1), extra: [] as { point: string; options: string[] }[], angles: [] as string[], usd: 0 };
   }
 }
 
@@ -389,10 +396,11 @@ async function worthAsking(s: CheapSettings, m: CheapMaterials, questions: strin
 export async function finishCheapRoute(s: CheapSettings, materials: CheapMaterials, human: { confirmed: Answer[]; unread: string[]; focus?: string }, cuts: Cut[]) {
   const parts: CheapPart[] = [];
   let web = materials.web;
-  if (human.confirmed.length) {
-    const found = await search(s, `אדם קרא בצילום של ספר עברי את הפרטים הבאים, והם ודאיים. חקור ברשת כל אדם ומקום שבהם: מי היה, תולדותיו, מה מייחד אותו, ומה הקשר בינו לבין הספר ושאר האנשים שברישומים. כתוב רק מה שמצאת ומתאים בוודאות, עם המקור.\n\nהפרטים:\n${human.confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n")}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\nהרישומים: ${JSON.stringify(materials.places)}`, FOLLOW_UP_SEARCHES);
-    parts.push({ step: "חקירה על מה שאישרת", usd: found.usd });
-    if (found.text) web = `${web}\n\n## חקירה על מה שאדם אישר\n${found.text}`;
+  if (human.confirmed.length || human.focus) {
+    const answers = human.confirmed.map((c) => `- ${c.point} -> ${c.text}`).join("\n");
+    const found = await search(s, `העורך, שמחזיק את הספר, מסר את הפרטים הבאים. חקור ברשת לפיהם: כל אדם, מקום, מהדורה ועניין שבהם - מי ומה, מה מייחד אותם בעיני אספנים, ומה הקשר לספר ולאנשים שברישומים. כתוב רק מה שמצאת ומתאים בוודאות, עם המקור.\n\nתשובות העורך:\n${answers || "(אין)"}${human.focus ? `\nהכתבה תתמקד ב: ${human.focus}` : ""}\nהספרים: ${materials.books.map((b) => `${b.title} (${b.place} ${b.year})`).join("; ")}\nהרישומים: ${JSON.stringify(materials.places)}`, FOLLOW_UP_SEARCHES);
+    parts.push({ step: "חקירה לפי תשובות העורך", usd: found.usd });
+    if (found.text) web = `${web}\n\n## חקירה לפי תשובות העורך\n${found.text}`;
   }
   const edited = await editedText(s, { ...materials, ...human, web, notes: [] }, cuts);
   return { ...edited.text, materials: edited.materials, parts: [...parts, ...edited.parts] };

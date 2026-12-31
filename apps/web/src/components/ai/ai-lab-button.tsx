@@ -10,6 +10,7 @@ import type { LabState } from "@/server/services/ai-lab";
 interface Finish {
   answers: { index: number; text: string; unreadable?: boolean }[];
   focus?: string;
+  note?: string;
 }
 
 /** the description as written, with the phrases the model marked shown in bold */
@@ -80,7 +81,7 @@ export function AiLabButton({ itemId }: { itemId: string }) {
             </Button>
           </form>
         ) : (
-          <Experiment state={state} busy={busy} onRun={() => void send("cheap")} onFinish={(extra) => void send("finish", extra)} />
+          <Experiment itemId={itemId} state={state} busy={busy} onRun={() => void send("cheap")} onFinish={(extra) => void send("finish", extra)} />
         )}
         {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
       </Dialog>
@@ -88,7 +89,8 @@ export function AiLabButton({ itemId }: { itemId: string }) {
   );
 }
 
-function Experiment({ state: { cheap, current }, busy, onRun, onFinish }: { state: LabState; busy: boolean; onRun: () => void; onFinish: (extra: Finish) => void }) {
+function Experiment({ itemId, state: { cheap, current }, busy, onRun, onFinish }: { itemId: string; state: LabState; busy: boolean; onRun: () => void; onFinish: (extra: Finish) => void }) {
+  const keep = `ai-lab:${itemId}:${cheap.questions.map((q) => q.point).join("|")}`;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -106,7 +108,7 @@ function Experiment({ state: { cheap, current }, busy, onRun, onFinish }: { stat
         </p>
       )}
       {cheap.error && <p className="text-[13px] text-danger">{cheap.error}</p>}
-      {cheap.waiting && !cheap.running && <Questions key={cheap.questions.map((q) => q.point).join()} cheap={cheap} busy={busy} onFinish={onFinish} />}
+      {cheap.waiting && !cheap.running && <Questions key={keep} keep={keep} cheap={cheap} busy={busy} onFinish={onFinish} />}
       {!!cheap.description && !cheap.running && (
         <div className="grid gap-4 md:grid-cols-2">
           <section>
@@ -127,33 +129,60 @@ const OTHER = "__other";
 const UNREADABLE = "__unreadable";
 const field = "h-9 w-full rounded-md border border-rule-strong bg-paper px-3";
 
-/** one question: the engine's suggestions, the editor's own words, or "cannot be read" */
+/** one question: the engine's suggestions, a field for the editor's own words, or "cannot be read" */
 function Choice({ name, options, choice, typed, unreadable, onChoice, onTyped }: { name: string; options: string[]; choice: string; typed: string; unreadable: string; onChoice: (v: string) => void; onTyped: (v: string) => void }) {
+  const radio = (value: string, label: string) => (
+    <label key={value} className="flex items-center gap-2">
+      <input type="radio" name={name} checked={choice === value} onChange={() => onChoice(value)} />
+      {label}
+    </label>
+  );
   return (
     <div className="space-y-1">
-      {[...options.map((o) => [o, o]), [OTHER, "אחר (לכתוב)"], [UNREADABLE, unreadable]].map(([value, label]) => (
-        <label key={value} className="flex items-center gap-2">
-          <input type="radio" name={name} checked={choice === value} onChange={() => onChoice(value!)} />
-          {label}
-        </label>
-      ))}
-      {choice === OTHER && <input autoFocus value={typed} onChange={(e) => onTyped(e.target.value)} placeholder="לכתוב כאן" className={field} />}
+      {options.map((o) => radio(o, o))}
+      <div className="flex items-center gap-2">
+        <input type="radio" name={name} aria-label="תשובה אחרת" checked={choice === OTHER} onChange={() => onChoice(OTHER)} />
+        {/* writing in the field, or entering it, is choosing it */}
+        <input value={typed} onFocus={() => onChoice(OTHER)} onChange={(e) => onTyped(e.target.value)} maxLength={300} aria-label="תשובה אחרת" placeholder="תשובה אחרת - לכתוב כאן" className={field} />
+      </div>
+      {radio(UNREADABLE, unreadable)}
     </div>
   );
 }
 
-function Questions({ cheap, busy, onFinish }: { cheap: LabState["cheap"]; busy: boolean; onFinish: (extra: Finish) => void }) {
-  const [choice, setChoice] = useState<Record<string, string>>({});
-  const [typed, setTyped] = useState<Record<string, string>>({});
+/** what was filled in, kept in this browser until the questions change: closing the window loses nothing */
+function useKept<T>(key: string, empty: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem(key) ?? "null") as T | null) ?? empty;
+    } catch {
+      return empty;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // a full or blocked storage only means nothing is remembered
+    }
+  }, [key, value]);
+  return [value, setValue] as const;
+}
+
+function Questions({ keep, cheap, busy, onFinish }: { keep: string; cheap: LabState["cheap"]; busy: boolean; onFinish: (extra: Finish) => void }) {
+  const [choice, setChoice] = useKept<Record<string, string>>(`${keep}:choice`, {});
+  const [typed, setTyped] = useKept<Record<string, string>>(`${keep}:typed`, {});
   const [zoom, setZoom] = useState<string | null>(null);
+  const [note, setNote] = useKept(`${keep}:note`, "");
 
   const value = (key: string) => (choice[key] === OTHER ? (typed[key] ?? "").trim() : choice[key] === UNREADABLE ? "" : (choice[key] ?? ""));
-  const keys = [...cheap.questions.map((_, i) => String(i)), ...(cheap.angles.length ? ["focus"] : [])];
+  const keys = [...cheap.questions.map((_, i) => String(i)), "focus"];
   const answered = keys.filter((k) => choice[k] === UNREADABLE || value(k)).length;
   const finish = (skip: boolean) =>
     onFinish({
       answers: skip ? [] : cheap.questions.map((_, i) => ({ index: i, text: value(String(i)), unreadable: choice[String(i)] === UNREADABLE })),
       focus: skip ? undefined : value("focus") || undefined,
+      note: skip ? undefined : note.trim() || undefined,
     });
   const set = (key: string) => ({ choice: choice[key] ?? "", typed: typed[key] ?? "", onChoice: (v: string) => setChoice((c) => ({ ...c, [key]: v })), onTyped: (v: string) => setTyped((t) => ({ ...t, [key]: v })) });
 
@@ -180,12 +209,14 @@ function Questions({ cheap, busy, onFinish }: { cheap: LabState["cheap"]; busy: 
           <Choice name={`q${i}`} options={q.options} unreadable="לא קריא / לא יודע" {...set(String(i))} />
         </fieldset>
       ))}
-      {!!cheap.angles.length && (
-        <fieldset className="space-y-2 text-[13px]">
-          <legend className="font-medium">מה הכי מעניין בספר הזה?</legend>
-          <Choice name="focus" options={cheap.angles} unreadable="שהמערכת תחליט" {...set("focus")} />
-        </fieldset>
-      )}
+      <fieldset className="space-y-2 text-[13px]">
+        <legend className="font-medium">במה להתמקד? מה הכי מעניין בספר הזה?</legend>
+        <Choice name="focus" options={cheap.angles} unreadable="שהמערכת תחליט" {...set("focus")} />
+      </fieldset>
+      <label className="block text-[13px]">
+        <span className="font-medium">עוד משהו שידוע לך על הספר? (לא חובה)</span>
+        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={800} className="mt-1 w-full rounded-md border border-rule-strong bg-paper p-3" />
+      </label>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" variant="primary" loading={busy} disabled={answered < keys.length}>
           לכתוב את הכתבה

@@ -12,6 +12,6 @@ export const POST = route<Ctx>(async (req, { params }) => {
   assertLabPassword(user.userId, input.password);
   if (input.action === "run") await runLab(user, id, input.addendum?.trim() || null);
   if (input.action === "cheap") await runCheap(user, id);
-  if (input.action === "finish") await finishCheap(user, id, input.answers ?? [], input.focus);
+  if (input.action === "finish") await finishCheap(user, id, input.answers ?? [], input.focus, input.note);
   return json(await getLabState(user, id));
 });
