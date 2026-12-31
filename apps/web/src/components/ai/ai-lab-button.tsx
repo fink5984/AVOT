@@ -1,0 +1,178 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FlaskConical, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Tabs } from "@/components/ui/tabs";
+import { api, errorMessage } from "@/lib/api";
+import type { LabState } from "@/server/services/ai-lab";
+
+const NAMES = { gemini: "ג'ימיני", openai: "OpenAI", claude: "קלוד" } as const;
+type Tab = keyof typeof NAMES | "current";
+
+/** the description as written, with the phrases the model marked shown in bold */
+function Bolded({ text, phrases }: { text: string; phrases: string[] }) {
+  const marks = phrases.filter((p) => p && text.includes(p));
+  if (!marks.length) return <>{text}</>;
+  const escaped = marks.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return <>{text.split(new RegExp(`(${escaped.join("|")})`, "g")).map((part, i) => (marks.includes(part) ? <strong key={i}>{part}</strong> : part))}</>;
+}
+
+/** "ניסוי מנועים": asks for the password, runs the three engines on this book and shows each answer in its own tab. */
+export function AiLabButton({ itemId }: { itemId: string }) {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [state, setState] = useState<LabState | null>(null);
+  const [tab, setTab] = useState<Tab>("gemini");
+  const [improve, setImprove] = useState(true);
+  const [addendum, setAddendum] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const call = useCallback(
+    (action: "state" | "run", extra: { addendum?: string | null } = {}) => api<LabState>(`/api/inventory/${itemId}/ai/lab`, { method: "POST", json: { action, password, ...extra } }),
+    [itemId, password],
+  );
+
+  const enter = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const s = await call("state");
+      setState(s);
+      setAddendum(s.addendum || s.defaultAddendum);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setState(await call("run", { addendum: improve ? addendum : null }));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const running = !!state?.running;
+  // The dialog opens itself after it renders, so the field is focused from here.
+  const passwordRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (open) passwordRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !running) return;
+    const timer = setInterval(() => {
+      call("state").then(setState, (e) => setError(errorMessage(e)));
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [open, running, call]);
+
+  const engine = state?.engines.find((e) => e.engine === tab);
+  const hasResults = !!state?.engines.some((e) => e.description || e.error);
+
+  return (
+    <>
+      <Button size="sm" icon={<FlaskConical />} onClick={() => setOpen(true)}>
+        ניסוי מנועים
+      </Button>
+      <Dialog open={open} onClose={() => setOpen(false)} title="ניסוי 3 מנועי AI" description="אותן תמונות ואותן הנחיות לשלושתם. שום דבר בספר לא משתנה." width="xl">
+        {!state ? (
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void enter();
+            }}
+          >
+            <label className="grid gap-1 text-[13px]">
+              סיסמה
+              <input type="password" inputMode="numeric" autoComplete="off" ref={passwordRef} value={password} onChange={(e) => setPassword(e.target.value)} className="h-9 rounded-md border border-rule-strong bg-paper px-3" />
+            </label>
+            <Button type="submit" variant="primary" loading={busy} disabled={!password}>
+              כניסה
+            </Button>
+          </form>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button variant="primary" loading={busy || running} onClick={run}>
+                {running ? "מנתח..." : hasResults ? "להריץ שוב" : "לנתח עם 3 המנועים"}
+              </Button>
+              <label className="flex items-center gap-1.5 text-[13px]">
+                <input type="checkbox" checked={improve} onChange={(e) => setImprove(e.target.checked)} />
+                עם תוספת השיפורים
+              </label>
+              {running && <span className="text-[13px] text-muted">זה לוקח כמה דקות. אפשר לסגור את החלון ולחזור.</span>}
+            </div>
+            {improve && (
+              <details className="text-[13px]">
+                <summary className="cursor-pointer text-muted">מה נוסף להנחיות (אפשר לערוך לפני ההרצה)</summary>
+                <textarea value={addendum} onChange={(e) => setAddendum(e.target.value)} rows={12} className="mt-2 w-full rounded-md border border-rule-strong bg-paper p-3 leading-relaxed" />
+                <button type="button" className="mt-1 text-muted underline" onClick={() => setAddendum(state.defaultAddendum)}>
+                  חזרה לנוסח המקורי
+                </button>
+              </details>
+            )}
+            <Tabs<Tab>
+              value={tab}
+              onChange={setTab}
+              label="תוצאות לפי מנוע"
+              items={[
+                ...state.engines.map((e) => ({ value: e.engine as Tab, label: NAMES[e.engine], adornment: e.pending ? <Loader2 className="size-3.5 animate-spin" /> : undefined })),
+                { value: "current", label: "מה שבספר היום" },
+              ]}
+            />
+            {tab === "current" ? (
+              <Answer headline={state.current.headline} description={state.current.description} empty="לספר עדיין אין כותרת ותיאור." />
+            ) : engine ? (
+              <div className="space-y-3">
+                <p className="text-[12px] text-muted">
+                  <span dir="ltr" className="font-mono">{engine.model}</span>
+                  {engine.seconds !== null && ` · ${engine.seconds} שניות`}
+                  {engine.costUsd !== null && ` · $${engine.costUsd.toFixed(2)}`}
+                  {engine.images !== null && ` · ${engine.images} תמונות`}
+                </p>
+                {!engine.hasKey ? (
+                  <p className="text-[13px] text-warn">
+                    חסר מפתח בשרת: <span dir="ltr" className="font-mono">{engine.keyName}</span>
+                  </p>
+                ) : engine.pending ? (
+                  <p className="text-[13px] text-muted">עדיין עובד...</p>
+                ) : engine.error ? (
+                  <p className="text-[13px] text-danger">{engine.error}</p>
+                ) : (
+                  <Answer headline={engine.headline} description={engine.description} phrases={engine.boldPhrases} empty="עדיין לא הורץ." />
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+        {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
+      </Dialog>
+    </>
+  );
+}
+
+function Answer({ headline, description, phrases = [], empty }: { headline: string | null; description: string | null; phrases?: string[]; empty: string }) {
+  if (!headline && !description) return <p className="text-[13px] text-muted">{empty}</p>;
+  return (
+    <article className="space-y-3">
+      <h3 className="text-[16px] font-semibold">{headline}</h3>
+      <p className="whitespace-pre-wrap text-[14px] leading-7">
+        <Bolded text={description ?? ""} phrases={phrases} />
+      </p>
+      <Button size="sm" onClick={() => void navigator.clipboard.writeText(`${headline ?? ""}\n\n${description ?? ""}`)}>
+        העתקה
+      </Button>
+    </article>
+  );
+}

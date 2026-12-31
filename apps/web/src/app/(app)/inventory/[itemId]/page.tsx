@@ -13,6 +13,7 @@ import { PageHeader, Panel } from "@/components/ui/misc";
 import { HouseMark } from "@/components/house-mark";
 import { fmt, t } from "@/i18n";
 import { Gallery } from "../../lots/[lotId]/gallery/gallery-client";
+import { AiLabButton } from "@/components/ai/ai-lab-button";
 import { InventoryItemActions } from "@/components/inventory/item-actions";
 import { PhotographerNotes } from "@/components/photographer-notes";
 import { locationLabel } from "@/server/services/location-label";
@@ -91,6 +92,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
         }
         actions={
           <>
+            {can(user.role, "ai.settings") && <AiLabButton itemId={item.id} />}
             <InventoryItemActions
               context="page"
               subject={{

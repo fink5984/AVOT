@@ -33,6 +33,7 @@ import { ITEM_FORMAT_FIELDS, readTextFormat, segmentsFor } from "@/lib/rich-text
 import { getItemDetail } from "@/server/services/inventory";
 import { getAiState } from "@/server/services/ai-analysis";
 import { draftComparison, lotOpenForCatalogText } from "@/server/services/lot-sync";
+import { AiLabButton } from "@/components/ai/ai-lab-button";
 import { BookWorkspace } from "@/components/inventory/book-workspace";
 import { ReviewNotesButton } from "@/components/review-notes/review-notes-button";
 import { listReviewNotes } from "@/server/services/review-notes";
@@ -186,6 +187,7 @@ export default async function LotPage({ params, searchParams }: { params: Promis
             </div>
             )}
             {/* the same AI button as the book page / the catalog table: disabled, with the reason, until photography is complete */}
+            {can(user.role, "ai.settings") && <AiLabButton itemId={lot.inventoryItemId} />}
             {can(user.role, "ai.analyze") && lot.assignmentStatus === "ACTIVE" && (
               <AiAnalyzeButton
                 itemId={lot.inventoryItemId}
