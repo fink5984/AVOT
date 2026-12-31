@@ -12,7 +12,9 @@ import type { ProviderRequest, ProviderResponse } from "./providers/types";
  * again, not only the ones the engine doubts: it can be sure and wrong. A failed second look keeps the first answer.
  */
 
-const MAX_CROPS = 8;
+/** every page goes in at this size (the most Claude reads), not only the title page: handwriting on inner pages is small */
+export const LAB_PAGE_EDGE = 2576;
+const MAX_CROPS = 16;
 /** room left around the engine's box: its boxes are often tight or slightly off */
 const PAD = 0.25;
 

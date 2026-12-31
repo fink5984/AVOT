@@ -12,7 +12,7 @@ import { ensureBaseline } from "../ai/baseline";
 import { prepareImages } from "../ai/images";
 import { buildAnalysisText, buildInstructions } from "../ai/prompt-builder";
 import { ANALYSIS_JSON_SCHEMA } from "../ai/schema";
-import { readWithCloserLook } from "../ai/lab-run";
+import { LAB_PAGE_EDGE, readWithCloserLook } from "../ai/lab-run";
 import { storage } from "../storage";
 import { ensureParagraphs, stripImageIds, stripMeasurements } from "../ai/mapper";
 import { cleanAiText } from "../ai/text";
@@ -134,7 +134,7 @@ export async function runLab(user: UserPrincipal, itemId: string, addendum: stri
     const baseline = await ensureBaseline(item.id);
     const context = contextFromBaseline(baseline, item);
     const manuscript = ["MANUSCRIPT", "LETTER", "DOCUMENT"].includes(baseline.fields.itemType ?? "");
-    const prepared = await prepareImages(user.organizationId, item.id, settings.cfg, { manuscript });
+    const prepared = await prepareImages(user.organizationId, item.id, { ...settings.cfg, BOOK_AI_IMAGE_MAX_EDGE: LAB_PAGE_EDGE }, { manuscript });
     if (!prepared.images.length) throw new AppError("CONFLICT", "אין לספר תמונות לניתוח");
     const skipped = prepared.report.filter((r) => r.status === "skipped").map((r) => ({ label: `${r.category} ${r.sequence}`, reason: r.reason ?? "" }));
     const base = buildInstructions(settings.lib, settings.parts);
@@ -142,7 +142,7 @@ export async function runLab(user: UserPrincipal, itemId: string, addendum: stri
       instructions: addendum ? `${base}\n\n${addendum}` : base,
       cacheKey: `avot-lab-${settings.instructionHash}`,
       userText: buildAnalysisText(context, prepared.images, { skipped }),
-      images: prepared.images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: i.detail, width: i.width, height: i.height })),
+      images: prepared.images.map((i) => ({ id: i.id, label: i.label, data: i.data, mime: i.mime, detail: "high" as const, width: i.width, height: i.height })),
       schemaName: "item_analysis",
       schema: ANALYSIS_JSON_SCHEMA as unknown as Record<string, unknown>,
       maxOutputTokens: MAX_OUTPUT,
